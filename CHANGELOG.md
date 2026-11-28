@@ -27,6 +27,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   header and Continue button fill the space left, so the field you were
   typing in could not be seen. The steps now scroll as one piece then, and
   the field scrolls into view.
+* Turning the phone with the sign in sheet open and the keyboard up left the
+  password field under the keyboard. It now scrolls back into view.
 
 ## [0.36.10] (2026-11-28)
 

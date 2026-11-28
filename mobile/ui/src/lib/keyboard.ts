@@ -31,6 +31,12 @@ export function wantsKeyboardRoom(el: Element | null): el is HTMLElement {
  */
 export const SHORT_VIEW = 360;
 
+/**
+ * How close together a blur of a field and a turn of the phone must come to
+ * count as the turn taking the focus. A slow phone takes seconds to turn.
+ */
+export const TURN_MS = 4000;
+
 export function keyboardLeavesLittleRoom(focused: Element | null, visibleHeight: number): boolean {
   return wantsKeyboardRoom(focused) && visibleHeight < SHORT_VIEW;
 }
@@ -90,7 +96,7 @@ export function installKeyboardRoom(win: Window = window): () => void {
     const a = win.document.activeElement;
     if (a && a !== win.document.body) return;
     const now = Date.now();
-    if (now - lost.at > 1500 || now - turnedAt > 1500) return;
+    if (now - lost.at > TURN_MS || now - turnedAt > TURN_MS) return;
     const el = lost.el;
     lost = null;
     el.focus({ preventScroll: true });
@@ -100,7 +106,7 @@ export function installKeyboardRoom(win: Window = window): () => void {
     setTimeout(short, 0);
     if (wantsKeyboardRoom(e.target as Element)) {
       lost = { el: e.target as HTMLElement, at: Date.now() };
-      setTimeout(refocus, 700);
+      for (const ms of [700, 2000, 3500]) setTimeout(refocus, ms);
     }
   };
   win.document.addEventListener("focusin", onFocus);

@@ -61,6 +61,7 @@ import { Sheet as SessionSheet } from "./ui/Sheet";
 import { CertificateSheet } from "../components/sheets/CertificateSheet";
 import { CredentialSheet } from "../components/sheets/CredentialSheet";
 import { LAYER, useBack } from "../lib/back";
+import { TURN_MS } from "../lib/keyboard";
 import { holdDarkCover, sessionCoversDark } from "../lib/systemBars";
 import { sessionBackStep } from "./back";
 import { readPrefs, setPrefs, usePrefs } from "../lib/prefs";
@@ -353,7 +354,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       const t = Math.max(tallest.get(w) ?? 0, h);
       tallest.set(w, t);
       const a = document.activeElement;
-      const editing = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || (a instanceof HTMLElement && a.isContentEditable);
+      const editing = wantKeyboard.current || a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || (a instanceof HTMLElement && a.isContentEditable);
       const { shown, overlay: kb } = keyboardShown({
         width: w,
         height: h,
@@ -496,7 +497,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     const a = document.activeElement;
     if (a && a !== document.body) return;
     const now = performance.now();
-    if (now - lostFocusAt.current > 1500 || now - turnedAt.current > 1500) return;
+    if (now - lostFocusAt.current > TURN_MS || now - turnedAt.current > TURN_MS) return;
     openKeyboard(true);
   }, [openKeyboard]);
   const regainRef = useRef(regainFocus);
@@ -1105,7 +1106,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
           // key. Nobody asked for that blur, so take the focus back.
           if (wantKeyboard.current) {
             lostFocusAt.current = performance.now();
-            setTimeout(() => regainRef.current(), 700);
+            for (const ms of [700, 2000, 3500]) setTimeout(() => regainRef.current(), ms);
           }
         }}
         onInput={onInput}
