@@ -972,7 +972,14 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const ringStyle = ring ? { left: ring.x, top: ring.y } : undefined;
 
   return (
-    <div ref={rootRef} className={`dv-session mode-${mode}${keyBarVisible ? " has-keybar" : ""}${keyButtonVisible ? " has-keybtn" : ""}`}>
+    // kb-open and kb-tight are set straight on the element as the keyboard
+    // moves, and named here too: React writes the whole class list whenever
+    // it changes (the key bar showing does), which wiped them, and the stage
+    // went back to its size without the keyboard until the next resize.
+    <div
+      ref={rootRef}
+      className={`dv-session mode-${mode}${keyBarVisible ? " has-keybar" : ""}${keyButtonVisible ? " has-keybtn" : ""}${kb.shown ? " kb-open" : ""}${kb.tight ? " kb-tight" : ""}`}
+    >
       <div ref={safeProbeRef} className="dv-s-safe-probe" aria-hidden="true" />
       <div ref={stageRef} className="dv-s-stage" aria-label="The computer's screen" role="application">
         <canvas ref={s.attachCanvas} className="dv-s-canvas" />

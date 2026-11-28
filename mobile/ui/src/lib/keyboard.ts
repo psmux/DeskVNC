@@ -63,7 +63,16 @@ export function installKeyboardRoom(win: Window = window): () => void {
     // The keyboard animates in over about a quarter of a second.
     timers = [setTimeout(reveal, 120), setTimeout(reveal, 400)];
   };
-  const onResize = (): void => reveal();
+  // A turn of the phone resizes the page several times while the sheet or
+  // screen under the field is still being laid out, and a smooth scroll
+  // started then is cut short: the sign in sheet held sideways stayed
+  // scrolled to its title with the password field under the keyboard. Look
+  // again once things have settled, as after a focus.
+  const onResize = (): void => {
+    reveal();
+    timers.forEach(clearTimeout);
+    timers = [setTimeout(reveal, 150), setTimeout(reveal, 500), setTimeout(reveal, 1000)];
+  };
   const onBlur = (): void => {
     // Focus moves on after focusout; look once it has landed.
     setTimeout(short, 0);
