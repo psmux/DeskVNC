@@ -164,6 +164,11 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const kbNow = useRef({ shown: false, tight: false, safeTop: 0 });
   const kbMeasured = useRef(false);
   const kbRead = useRef<() => void>(() => {});
+  // Whether the person last asked for the keyboard (rather than closed it),
+  // and when the typing field last lost its focus and the phone last turned.
+  const wantKeyboard = useRef(false);
+  const lostFocusAt = useRef(-Infinity);
+  const turnedAt = useRef(-Infinity);
   const viewBeforeKb = useRef<View | null>(null);
   const safeProbeRef = useRef<HTMLDivElement | null>(null);
 
@@ -336,9 +341,15 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     // only shows as the page being shorter than it is at this width without
     // the keyboard (input/viewport.ts, keyboardShown).
     const tallest = new Map<number, number>();
+    let lastWidth = window.innerWidth;
     const update = (): void => {
       const w = window.innerWidth;
       const h = window.innerHeight;
+      if (w !== lastWidth) {
+        lastWidth = w;
+        turnedAt.current = performance.now();
+        regainRef.current();
+      }
       const t = Math.max(tallest.get(w) ?? 0, h);
       tallest.set(w, t);
       const a = document.activeElement;
@@ -464,6 +475,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const openKeyboard = useCallback((open: boolean) => {
     const el = inputRef.current;
     if (!el) return;
+    wantKeyboard.current = open;
     if (open) {
       hidden.current.open();
       el.focus({ preventScroll: true });
@@ -476,6 +488,19 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       el.blur();
     }
   }, []);
+
+  /** Focus the typing field again when a turn of the phone took it away. */
+  const regainFocus = useCallback(() => {
+    const el = inputRef.current;
+    if (!el || !wantKeyboard.current || document.activeElement === el) return;
+    const a = document.activeElement;
+    if (a && a !== document.body) return;
+    const now = performance.now();
+    if (now - lostFocusAt.current > 1500 || now - turnedAt.current > 1500) return;
+    openKeyboard(true);
+  }, [openKeyboard]);
+  const regainRef = useRef(regainFocus);
+  regainRef.current = regainFocus;
 
   const handle = useCallback(
     (acts: GestureAction[]) => {
@@ -1074,6 +1099,14 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
         onBlur={() => {
           setKeyboardOn(false);
           s.sender.current?.flush();
+          // Turning the phone with the keyboard up, Android's WebView can
+          // drop the field's focus while the keyboard stays on screen: the
+          // key bar went away and the keyboard read as closed until the next
+          // key. Nobody asked for that blur, so take the focus back.
+          if (wantKeyboard.current) {
+            lostFocusAt.current = performance.now();
+            setTimeout(() => regainRef.current(), 700);
+          }
         }}
         onInput={onInput}
         onKeyDown={onKeyDown}
