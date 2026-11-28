@@ -35,11 +35,15 @@ import {
   fbToScreen,
   initialView,
   isFit,
+  KEYBAR_COMPACT,
+  KEYBAR_FULL,
+  keyboardIsTight,
   lerpView,
   momentumStep,
   panBy,
   placement,
   screenToFb,
+  viewForStage,
   zoomAt,
   type Size,
   type View,
@@ -106,8 +110,6 @@ const SCROLL_STEP = 22;
 const FOLLOW_MARGIN = 44;
 /** A finger this close to an edge while dragging pans a zoomed view. */
 const EDGE_ZONE = 36;
-/** The key bar's height; matches `--s-keybar-h` in session.css. */
-const KEYBAR_H = 100;
 
 const NAMED_KEYS = new Set<string>([
   "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown",
@@ -155,7 +157,13 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const [askLeave, setAskLeave] = useState(false);
   /** The phone keyboard as last measured: pixels it overlays the page by
    *  (iOS; 0 on Android, which shrinks the page) and whether it is up. */
-  const [kb, setKb] = useState({ px: 0, shown: false });
+  const [kb, setKb] = useState({ px: 0, shown: false, tight: false });
+  // The same, for the stage measure: what the keyboard was at the last
+  // measure, and the view to go back to when it closes.
+  const kbNow = useRef({ shown: false, tight: false, safeTop: 0 });
+  const kbMeasured = useRef(false);
+  const viewBeforeKb = useRef<View | null>(null);
+  const safeProbeRef = useRef<HTMLDivElement | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -277,11 +285,33 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       const rect = el.getBoundingClientRect();
       const w = Math.round(rect.width);
       const h = Math.round(rect.height);
+      const from = stageSize.current;
       stageSize.current = { w, h };
       setStage((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
       const dpr = window.devicePixelRatio || 1;
       s.renderer.current?.setCanvasSize(Math.round(w * dpr), Math.round(h * dpr));
-      view.current = clampView(view.current, stageSize.current, fb.current);
+      // The keyboard opening or closing changes the stage: keep the picture
+      // its size and the spot being typed into on screen (input/viewport.ts).
+      const k = kbNow.current;
+      const next = viewForStage({
+        view: view.current,
+        from,
+        to: stageSize.current,
+        fb: fb.current,
+        kbBefore: kbMeasured.current,
+        kbAfter: k.shown,
+        saved: viewBeforeKb.current,
+        spot: pointer.current,
+        topInset: k.tight ? k.safeTop : 0,
+        margin: FOLLOW_MARGIN,
+      });
+      // Before the first picture there is no desktop to place, so the
+      // keyboard's state waits for one.
+      if (fb.current.w > 0 && w > 0 && h > 0) {
+        kbMeasured.current = k.shown;
+        viewBeforeKb.current = next.saved;
+      }
+      view.current = next.view;
       applyView();
     };
     measure();
@@ -310,9 +340,15 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       const kb = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
       const px = Math.round(kb);
       const shown = kb > 40 || tallest - window.innerHeight > 120;
+      // How far down the status bar reaches, read off an element placed at
+      // the safe area's top edge.
+      const safeTop = safeProbeRef.current?.offsetTop ?? 0;
+      const tight = keyboardIsTight(shown, vv.height, safeTop, root.classList.contains("has-keybar"));
+      kbNow.current = { shown, tight, safeTop };
       root.style.setProperty("--s-kb", `${px}px`);
       root.classList.toggle("kb-open", shown);
-      setKb((prev) => (prev.px === px && prev.shown === shown ? prev : { px, shown }));
+      root.classList.toggle("kb-tight", tight);
+      setKb((prev) => (prev.px === px && prev.shown === shown && prev.tight === tight ? prev : { px, shown, tight }));
     };
     update();
     vv.addEventListener("resize", update);
@@ -917,6 +953,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
 
   return (
     <div ref={rootRef} className={`dv-session mode-${mode}${keyBarVisible ? " has-keybar" : ""}${keyButtonVisible ? " has-keybtn" : ""}`}>
+      <div ref={safeProbeRef} className="dv-s-safe-probe" aria-hidden="true" />
       <div ref={stageRef} className="dv-s-stage" aria-label="The computer's screen" role="application">
         <canvas ref={s.attachCanvas} className="dv-s-canvas" />
         {showDesktop ? (
@@ -962,7 +999,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
             onToggle={() => setToolbarOpen((v) => !v)}
             onAction={onTool}
           />
-          {zoomed ? (
+          {zoomed && !kb.shown ? (
             <button type="button" className="dv-s-zoomchip" onClick={() => {
               anim.current = { raf: 0, kind: "zoom", vx: 0, vy: 0, from: { ...view.current }, to: clampView(initialView(fb.current), stageSize.current, fb.current), t0: performance.now() };
               runAnim();
@@ -973,13 +1010,13 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
           {keyButtonVisible ? (
             <KeyButton
               pos={prefs.keyButtonPos}
-              bottomInset={kb.px + (keyBarVisible ? KEYBAR_H : 0)}
+              bottomInset={kb.px + (keyBarVisible ? (kb.tight ? KEYBAR_COMPACT : KEYBAR_FULL) : 0)}
               open={keyboardOn && kb.shown}
               onTap={onKeyButton}
               onMoved={(keyButtonPos) => setPrefs({ keyButtonPos })}
             />
           ) : null}
-          {sidewaysHint && !zoomed ? (
+          {sidewaysHint && !zoomed && !kb.shown ? (
             <button type="button" className="dv-s-hint" onClick={() => setSidewaysHint(false)}>
               <IconRotate size={30} />
               <span>

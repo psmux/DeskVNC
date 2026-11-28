@@ -72,6 +72,41 @@
   --s-safe-b: 0px;
 }
 
+/*
+ * The keyboard leaves little height (a phone held sideways): the key bar
+ * keeps only its row of keys, the picture runs up under the status bar, and
+ * the toolbar pill and connection badge step aside until the keyboard closes.
+ * viewForStage keeps the spot being typed into below the status bar.
+ */
+.dv-session.has-keybar.kb-tight {
+  --s-keybar-h: 56px;
+}
+
+.dv-session.kb-tight .dv-s-stage {
+  top: 0;
+}
+
+.dv-session.kb-tight .dv-s-keybar {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.dv-session.kb-tight .dv-s-keybar-tabs,
+.dv-session.kb-tight .dv-s-toolbar:not(.is-open),
+.dv-session.kb-tight .dv-s-quality {
+  display: none;
+}
+
+/* Marks where the safe area starts, for the keyboard measure. */
+.dv-s-safe-probe {
+  position: absolute;
+  top: var(--s-safe-t);
+  left: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
 .dv-session .sr-only {
   position: absolute;
   width: 1px;
