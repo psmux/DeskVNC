@@ -44,7 +44,7 @@ emulator), never only with adb key events: those never bring the keyboard up,
 so a screen that goes black behind it passes. `qa/glassqa.config.json` is a
 GlassQA devices journey that does this. It needs the app installed on the
 devices, and a test VNC desktop with the background `#2f6f9f` and a window
-coloured `#ffd6e8` in the middle, under where the pointer starts, that takes
+coloured `#ffb84d` in the middle, under where the pointer starts, that takes
 the typing. `DVQA_VNC` is its address and port, `DVQA_VNCPASS` its password:
 
 ```
