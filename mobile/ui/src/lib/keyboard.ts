@@ -69,13 +69,39 @@ export function installKeyboardRoom(win: Window = window): () => void {
   // scrolled to its title with the password field under the keyboard. Look
   // again once things have settled, as after a focus.
   const onResize = (): void => {
+    if (win.innerWidth !== width) {
+      width = win.innerWidth;
+      turnedAt = Date.now();
+      refocus();
+    }
     reveal();
     timers.forEach(clearTimeout);
     timers = [setTimeout(reveal, 150), setTimeout(reveal, 500), setTimeout(reveal, 1000)];
   };
-  const onBlur = (): void => {
+  // Turning the phone with the keyboard up, Android's WebView can drop the
+  // field's focus while the keyboard stays on screen, and the field was then
+  // not scrolled into the strip left above it. A field that lost its focus
+  // to nothing around a turn gets it back.
+  let width = win.innerWidth;
+  let turnedAt = -Infinity;
+  let lost: { el: HTMLElement; at: number } | null = null;
+  const refocus = (): void => {
+    if (!lost || !lost.el.isConnected) return;
+    const a = win.document.activeElement;
+    if (a && a !== win.document.body) return;
+    const now = Date.now();
+    if (now - lost.at > 1500 || now - turnedAt > 1500) return;
+    const el = lost.el;
+    lost = null;
+    el.focus({ preventScroll: true });
+  };
+  const onBlur = (e: FocusEvent): void => {
     // Focus moves on after focusout; look once it has landed.
     setTimeout(short, 0);
+    if (wantsKeyboardRoom(e.target as Element)) {
+      lost = { el: e.target as HTMLElement, at: Date.now() };
+      setTimeout(refocus, 700);
+    }
   };
   win.document.addEventListener("focusin", onFocus);
   win.document.addEventListener("focusout", onBlur);

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
-import { keyboardLeavesLittleRoom, wantsKeyboardRoom } from "./keyboard";
+import { describe, expect, it, vi } from "vitest";
+import { installKeyboardRoom, keyboardLeavesLittleRoom, wantsKeyboardRoom } from "./keyboard";
 
 function make(html: string): HTMLElement {
   document.body.innerHTML = html;
@@ -34,5 +34,33 @@ describe("a screen squeezed by the keyboard", () => {
   it("is not short for the session's hidden field or nothing in focus", () => {
     expect(keyboardLeavesLittleRoom(make('<div class="dv-session"><input id="it" class="dv-s-hidden-input"></div>'), 150)).toBe(false);
     expect(keyboardLeavesLittleRoom(null, 150)).toBe(false);
+  });
+});
+
+describe("a turn of the phone that drops the field's focus", () => {
+  it("gives the field its focus back", () => {
+    vi.useFakeTimers();
+    const stop = installKeyboardRoom(window);
+    const field = make('<input id="it">');
+    field.focus();
+    // The WebView blurs the field as the phone turns, then the page gets wider.
+    field.blur();
+    expect(document.activeElement).toBe(document.body);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: window.innerWidth + 400 });
+    window.dispatchEvent(new Event("resize"));
+    expect(document.activeElement).toBe(field);
+    stop();
+    vi.useRealTimers();
+  });
+  it("leaves a field alone that was left on purpose, with no turn", () => {
+    vi.useFakeTimers();
+    const stop = installKeyboardRoom(window);
+    const field = make('<input id="it">');
+    field.focus();
+    field.blur();
+    vi.advanceTimersByTime(1000);
+    expect(document.activeElement).toBe(document.body);
+    stop();
+    vi.useRealTimers();
   });
 });
