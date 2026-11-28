@@ -218,6 +218,40 @@ export function viewForStage(c: StageChange): { view: View; saved: View | null }
   return { view: viewWithSpotAt(scale, to, fb, spot, sx, sy), saved };
 }
 
+export interface PageSize {
+  /** window.innerWidth and innerHeight. */
+  width: number;
+  height: number;
+  /** The tallest the page has been at this width. */
+  tallest: number;
+  /** The visual viewport's height and offset from the top. */
+  vvHeight: number;
+  vvTop: number;
+  /** window.screen.width and height, in CSS pixels. */
+  screenW: number;
+  screenH: number;
+  /** Whether a field that takes typing has focus. */
+  editing: boolean;
+}
+
+/**
+ * Whether the phone keyboard is up, and how far it lies over the page (iOS;
+ * 0 on Android, which shrinks the page for it instead).
+ *
+ * On Android the only sign is a page shorter than it is at this width
+ * without the keyboard. The tallest height seen at a width is not enough on
+ * its own: turned sideways with the keyboard up, the page has never been
+ * seen at that width without it, and the keyboard read as closed. So while a
+ * field has focus, the screen's own height for that way round counts too.
+ */
+export function keyboardShown(p: PageSize): { shown: boolean; overlay: number } {
+  const overlay = Math.max(0, p.height - (p.vvHeight + p.vvTop));
+  const sideways = p.width > p.height;
+  const screenTall = sideways ? Math.min(p.screenW, p.screenH) : Math.max(p.screenW, p.screenH);
+  const full = Math.max(p.tallest, p.editing ? screenTall : 0);
+  return { shown: overlay > 40 || full - p.height > 120, overlay };
+}
+
 /** The key bar's height with its tabs, and without them when room is short. */
 export const KEYBAR_FULL = 100;
 export const KEYBAR_COMPACT = 56;

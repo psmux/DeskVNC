@@ -5,6 +5,7 @@ import {
   initialView,
   isFit,
   keyboardIsTight,
+  keyboardShown,
   scaleOf,
   viewForStage,
   zoomAt,
@@ -155,5 +156,28 @@ describe("room left by the keyboard", () => {
     expect(keyboardIsTight(true, 578, 45, true)).toBe(false);
     expect(keyboardIsTight(true, 470, 24, true)).toBe(false);
     expect(keyboardIsTight(false, 150, 24, true)).toBe(false);
+  });
+});
+
+describe("telling that the keyboard is up", () => {
+  // Pixel 7 sized: 412 by 915 CSS pixels.
+  const page = { screenW: 412, screenH: 915, vvTop: 0 };
+  it("upright on Android: the page got shorter than it was at this width", () => {
+    expect(keyboardShown({ ...page, width: 412, height: 578, tallest: 915, vvHeight: 578, editing: true }).shown).toBe(true);
+    expect(keyboardShown({ ...page, width: 412, height: 915, tallest: 915, vvHeight: 915, editing: true }).shown).toBe(false);
+  });
+  it("turned sideways with the keyboard up, before the page was ever seen sideways without it", () => {
+    // The old rule only knew the tallest height at this width, which is the height now.
+    const p = { ...page, width: 915, height: 150, tallest: 150, vvHeight: 150, editing: true };
+    expect(keyboardShown(p).shown).toBe(true);
+    // Sideways without the keyboard is not taken for it.
+    expect(keyboardShown({ ...p, height: 412, tallest: 412, vvHeight: 412 }).shown).toBe(false);
+  });
+  it("does not guess from the screen when nothing takes typing (a window in split screen)", () => {
+    expect(keyboardShown({ ...page, width: 412, height: 450, tallest: 450, vvHeight: 450, editing: false }).shown).toBe(false);
+  });
+  it("on iOS the keyboard lies over the page and the visual viewport shrinks", () => {
+    const r = keyboardShown({ screenW: 390, screenH: 844, width: 390, height: 844, tallest: 844, vvHeight: 508, vvTop: 0, editing: true });
+    expect(r).toEqual({ shown: true, overlay: 336 });
   });
 });

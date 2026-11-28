@@ -38,6 +38,7 @@ import {
   KEYBAR_COMPACT,
   KEYBAR_FULL,
   keyboardIsTight,
+  keyboardShown,
   lerpView,
   momentumStep,
   panBy,
@@ -162,6 +163,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   // measure, and the view to go back to when it closes.
   const kbNow = useRef({ shown: false, tight: false, safeTop: 0 });
   const kbMeasured = useRef(false);
+  const kbRead = useRef<() => void>(() => {});
   const viewBeforeKb = useRef<View | null>(null);
   const safeProbeRef = useRef<HTMLDivElement | null>(null);
 
@@ -292,6 +294,9 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       s.renderer.current?.setCanvasSize(Math.round(w * dpr), Math.round(h * dpr));
       // The keyboard opening or closing changes the stage: keep the picture
       // its size and the spot being typed into on screen (input/viewport.ts).
+      // Read the keyboard now rather than trust the last resize event, which
+      // may not have come yet when the phone turns with the keyboard up.
+      kbRead.current();
       const k = kbNow.current;
       const next = viewForStage({
         view: view.current,
@@ -328,18 +333,27 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     // Two ways a keyboard shows. iOS overlays it, so the visual viewport
     // shrinks inside the layout one. Android, where MainActivity pads the
     // WebView by the keyboard's height, shrinks the whole page instead, which
-    // only shows as the page being shorter than it was at this width.
-    let width = window.innerWidth;
-    let tallest = window.innerHeight;
+    // only shows as the page being shorter than it is at this width without
+    // the keyboard (input/viewport.ts, keyboardShown).
+    const tallest = new Map<number, number>();
     const update = (): void => {
-      if (window.innerWidth !== width) {
-        width = window.innerWidth;
-        tallest = window.innerHeight;
-      }
-      tallest = Math.max(tallest, window.innerHeight);
-      const kb = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const t = Math.max(tallest.get(w) ?? 0, h);
+      tallest.set(w, t);
+      const a = document.activeElement;
+      const editing = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || (a instanceof HTMLElement && a.isContentEditable);
+      const { shown, overlay: kb } = keyboardShown({
+        width: w,
+        height: h,
+        tallest: t,
+        vvHeight: vv.height,
+        vvTop: vv.offsetTop,
+        screenW: window.screen.width,
+        screenH: window.screen.height,
+        editing,
+      });
       const px = Math.round(kb);
-      const shown = kb > 40 || tallest - window.innerHeight > 120;
       // How far down the status bar reaches, read off an element placed at
       // the safe area's top edge.
       const safeTop = safeProbeRef.current?.offsetTop ?? 0;
@@ -351,13 +365,19 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       setKb((prev) => (prev.px === px && prev.shown === shown && prev.tight === tight ? prev : { px, shown, tight }));
     };
     update();
+    kbRead.current = update;
     vv.addEventListener("resize", update);
     vv.addEventListener("scroll", update);
     window.addEventListener("resize", update);
+    document.addEventListener("focusin", update);
+    document.addEventListener("focusout", update);
     return () => {
+      kbRead.current = () => {};
       window.removeEventListener("resize", update);
       vv.removeEventListener("resize", update);
       vv.removeEventListener("scroll", update);
+      document.removeEventListener("focusin", update);
+      document.removeEventListener("focusout", update);
     };
   }, []);
 

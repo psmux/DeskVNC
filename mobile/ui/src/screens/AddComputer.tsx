@@ -95,7 +95,7 @@ export function AddComputer({ initial }: { initial: WizardState }) {
 
   return (
     <motion.div
-      className="fixed inset-0 z-40 flex flex-col bg-bg"
+      className="dv-kb-flow fixed inset-0 z-40 flex flex-col bg-bg"
       initial={{ y: "100%" }}
       animate={{ y: 0 }}
       exit={{ y: "100%" }}
@@ -122,7 +122,7 @@ export function AddComputer({ initial }: { initial: WizardState }) {
         </div>
       </div>
 
-      <div className="relative flex-1 overflow-y-auto overflow-x-hidden">
+      <div className="dv-kb-scroll relative flex-1 overflow-y-auto overflow-x-hidden">
         <AnimatePresence mode="popLayout" custom={dir} initial={false}>
           <motion.div
             key={s.step}

@@ -233,3 +233,20 @@ button {
     animation: none !important;
   }
 }
+
+/*
+ * A phone held sideways with the keyboard up leaves a strip about 150px
+ * tall. A screen with a fixed header and footer (the add computer wizard)
+ * had no room left between them, so the field being typed in was out of
+ * sight. With html.kb-short (lib/keyboard.ts) such a screen scrolls as one
+ * piece, and the field scrolls into the strip.
+ */
+html.kb-short .dv-kb-flow {
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+html.kb-short .dv-kb-flow > .dv-kb-scroll {
+  overflow: visible;
+}

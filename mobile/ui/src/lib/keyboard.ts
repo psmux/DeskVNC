@@ -23,10 +23,27 @@ export function wantsKeyboardRoom(el: Element | null): el is HTMLElement {
   return el.isContentEditable === true;
 }
 
+/**
+ * Below this much visible height, with a field being typed in (a phone held
+ * sideways with the keyboard up), a screen with a fixed header and footer
+ * leaves no room between them for the field. Such screens mark themselves
+ * `dv-kb-flow` and then scroll as one piece (index.css).
+ */
+export const SHORT_VIEW = 360;
+
+export function keyboardLeavesLittleRoom(focused: Element | null, visibleHeight: number): boolean {
+  return wantsKeyboardRoom(focused) && visibleHeight < SHORT_VIEW;
+}
+
 /** Scroll the focused field into the middle of what is left, and again as the keyboard settles. */
 export function installKeyboardRoom(win: Window = window): () => void {
   let timers: ReturnType<typeof setTimeout>[] = [];
+  const short = (): void => {
+    const h = win.visualViewport ? win.visualViewport.height : win.innerHeight;
+    win.document.documentElement.classList.toggle("kb-short", keyboardLeavesLittleRoom(win.document.activeElement, h));
+  };
   const reveal = (): void => {
+    short();
     const el = win.document.activeElement;
     if (!wantsKeyboardRoom(el)) return;
     el.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -40,18 +57,26 @@ export function installKeyboardRoom(win: Window = window): () => void {
     }
   };
   const onFocus = (e: FocusEvent): void => {
+    short();
     if (!wantsKeyboardRoom(e.target as Element)) return;
     timers.forEach(clearTimeout);
     // The keyboard animates in over about a quarter of a second.
     timers = [setTimeout(reveal, 120), setTimeout(reveal, 400)];
   };
   const onResize = (): void => reveal();
+  const onBlur = (): void => {
+    // Focus moves on after focusout; look once it has landed.
+    setTimeout(short, 0);
+  };
   win.document.addEventListener("focusin", onFocus);
+  win.document.addEventListener("focusout", onBlur);
   win.addEventListener("resize", onResize);
   win.visualViewport?.addEventListener("resize", onResize);
   return () => {
     timers.forEach(clearTimeout);
     win.document.removeEventListener("focusin", onFocus);
+    win.document.removeEventListener("focusout", onBlur);
+    win.document.documentElement.classList.remove("kb-short");
     win.removeEventListener("resize", onResize);
     win.visualViewport?.removeEventListener("resize", onResize);
   };
