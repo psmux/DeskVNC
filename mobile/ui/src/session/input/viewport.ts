@@ -137,3 +137,133 @@ export function momentumStep(vx: number, vy: number, dtMs: number): { vx: number
   const done = Math.hypot(nvx, nvy) < 0.02;
   return { vx: done ? 0 : nvx, vy: done ? 0 : nvy, dx: vx * dtMs, dy: vy * dtMs };
 }
+
+/*
+ * The phone keyboard and the remote screen.
+ *
+ * When the keyboard opens, the stage loses the bottom half of the phone, or
+ * nearly all of it on a phone held sideways. `zoom` is relative to fitting
+ * the stage, so keeping it shrank the picture along with the stage: held
+ * sideways the picture was a few pixels tall and the screen looked black, and
+ * upright the spot being typed into could end up off the stage. With the
+ * keyboard up the picture now keeps the size it had (and fills at least the
+ * stage's width), and the spot being typed into stays in view. When the
+ * keyboard closes, the view from before it opened comes back.
+ */
+
+/** A desktop point. */
+export interface Spot {
+  x: number;
+  y: number;
+}
+
+export interface StageChange {
+  view: View;
+  from: Size;
+  to: Size;
+  fb: Size;
+  /** Whether the phone keyboard was up at the last measure, and whether it is now. */
+  kbBefore: boolean;
+  kbAfter: boolean;
+  /** The view from just before the keyboard opened. */
+  saved: View | null;
+  /** Where the person is typing: the pointer, which a tap in touch mode moves as well. */
+  spot: Spot;
+  /** Screen pixels at the top of the stage that something lies over (the status bar). */
+  topInset: number;
+  /** How far inside the edges the spot should stay. */
+  margin: number;
+}
+
+/** CSS pixels per framebuffer pixel that fill the stage's width. */
+export function widthFitScale(stage: Size, fb: Size): number {
+  return fb.w > 0 ? stage.w / fb.w : 1;
+}
+
+/** A view of scale `scale` that puts `spot` at screen point (sx, sy), kept on the desktop. */
+function viewWithSpotAt(scale: number, stage: Size, fb: Size, spot: Spot, sx: number, sy: number): View {
+  const fit = fitScale(stage, fb);
+  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fit > 0 ? scale / fit : 1));
+  const s = fit * zoom;
+  return clampView({ zoom, cx: spot.x - (sx - stage.w / 2) / s, cy: spot.y - (sy - stage.h / 2) / s }, stage, fb);
+}
+
+/** The view for a stage that just changed size, and the view to go back to once the keyboard closes. */
+export function viewForStage(c: StageChange): { view: View; saved: View | null } {
+  const { view, from, to, fb, spot } = c;
+  if (fb.w <= 0 || fb.h <= 0 || to.w <= 0 || to.h <= 0) return { view, saved: c.kbAfter ? c.saved : null };
+
+  if (!c.kbAfter) {
+    // Closed, or never open: the view the person chose, kept on the desktop.
+    let v = clampView(c.kbBefore && c.saved ? c.saved : view, to, fb);
+    if (c.kbBefore && !isFit(v)) v = ensureVisible(v, to, fb, spot.x, spot.y, c.margin);
+    return { view: v, saved: null };
+  }
+
+  const saved = c.kbBefore ? c.saved : view;
+  const sameWidth = from.w === to.w && from.w > 0 && from.h > 0;
+  // The size the picture had, when there is one to keep. Turned sideways or
+  // upright with the keyboard up there is not, so fill the width.
+  const had = sameWidth ? scaleOf(view, from, fb) : 0;
+  const scale = Math.max(had, widthFitScale(to, fb));
+
+  // Keep the spot where it was on the screen when it still fits there;
+  // otherwise bring it just inside, below whatever lies over the top.
+  const top = Math.min(Math.max(0, c.topInset), to.h / 2);
+  const mx = Math.min(c.margin, to.w / 3);
+  const my = Math.min(c.margin, (to.h - top) / 3);
+  const p = sameWidth ? fbToScreen(view, from, fb, spot.x, spot.y) : { x: to.w / 2, y: top + (to.h - top) / 2 };
+  const sx = Math.min(to.w - mx, Math.max(mx, p.x));
+  const sy = Math.min(to.h - my, Math.max(top + my, p.y));
+  return { view: viewWithSpotAt(scale, to, fb, spot, sx, sy), saved };
+}
+
+export interface PageSize {
+  /** window.innerWidth and innerHeight. */
+  width: number;
+  height: number;
+  /** The tallest the page has been at this width. */
+  tallest: number;
+  /** The visual viewport's height and offset from the top. */
+  vvHeight: number;
+  vvTop: number;
+  /** window.screen.width and height, in CSS pixels. */
+  screenW: number;
+  screenH: number;
+  /** Whether a field that takes typing has focus. */
+  editing: boolean;
+}
+
+/**
+ * Whether the phone keyboard is up, and how far it lies over the page (iOS;
+ * 0 on Android, which shrinks the page for it instead).
+ *
+ * On Android the only sign is a page shorter than it is at this width
+ * without the keyboard. The tallest height seen at a width is not enough on
+ * its own: turned sideways with the keyboard up, the page has never been
+ * seen at that width without it, and the keyboard read as closed. So while a
+ * field has focus, the screen's own height for that way round counts too.
+ */
+export function keyboardShown(p: PageSize): { shown: boolean; overlay: number } {
+  const overlay = Math.max(0, p.height - (p.vvHeight + p.vvTop));
+  const sideways = p.width > p.height;
+  const screenTall = sideways ? Math.min(p.screenW, p.screenH) : Math.max(p.screenW, p.screenH);
+  const full = Math.max(p.tallest, p.editing ? screenTall : 0);
+  return { shown: overlay > 40 || full - p.height > 120, overlay };
+}
+
+/** The key bar's height with its tabs, and without them when room is short. */
+export const KEYBAR_FULL = 100;
+export const KEYBAR_COMPACT = 56;
+/** With less stage height than this, the session gives the picture every pixel it can. */
+export const TIGHT_STAGE = 240;
+
+/**
+ * Whether the keyboard leaves so little height that the session squeezes:
+ * the key bar drops its tabs, the picture runs up under the status bar, and
+ * the toolbar pill steps aside. A phone held sideways always does.
+ */
+export function keyboardIsTight(kbShown: boolean, visibleHeight: number, safeTop: number, keybar: boolean): boolean {
+  if (!kbShown) return false;
+  return visibleHeight - safeTop - (keybar ? KEYBAR_FULL : 0) < TIGHT_STAGE;
+}

@@ -1,0 +1,46 @@
+{
+  "name": "deskvnc-phone",
+  "baseUrl": "app://com.psmux.deskvnc.mobile",
+  "roles": [{ "id": "user", "label": "User", "login": { "kind": "none" } }],
+  "suiteOptions": {
+    "devices": {
+      "app": { "android": { "package": "com.psmux.deskvnc.mobile", "activity": ".MainActivity" } },
+      "devices": [
+        { "id": "phone", "label": "Phone with Gboard", "formFactor": "phone" },
+        { "id": "tablet", "label": "Tablet with Gboard", "formFactor": "tablet" }
+      ],
+      "parts": ["journeys"],
+      "settleMs": 1200,
+      "signIn": { "id": "welcome", "task": "Skip the welcome pages", "steps": [{ "waitMs": 6000 }, { "tap": "Skip", "optional": true }] },
+      "journeys": [
+        {
+          "id": "keyboard-keeps-the-screen",
+          "task": "In a session, open the phone keyboard, type, turn the phone sideways and back, and still see the computer's screen and the field being typed into",
+          "steps": [
+            { "waitMs": 4000 },
+            { "tap": "Skip", "optional": true },
+            { "tap": "Computers", "optional": true },
+            { "type": "{env:DVQA_VNC}" },
+            { "tap": "Connect", "waitMs": 8000 },
+            { "type": "{env:DVQA_VNCPASS}", "into": "Password", "optional": true },
+            { "tap": "Sign in", "optional": true, "waitMs": 10000 },
+            { "key": "back", "waitMs": 1500 },
+            { "look": { "color": "#2f6f9f", "minShare": 0.05 } },
+            { "tap": "Keyboard", "waitMs": 2500 },
+            { "keyboard": "shown" },
+            { "typeOnKeyboard": "upright", "waitMs": 1500 },
+            { "look": { "color": "#ffb84d", "minShare": 0.02, "maxDark": 0.6 } },
+            { "rotate": "landscape", "waitMs": 3000 },
+            { "keyboard": "shown" },
+            { "typeOnKeyboard": " sideways", "waitMs": 1500 },
+            { "look": { "color": "#ffb84d", "minShare": 0.03, "maxDark": 0.6 } },
+            { "rotate": "portrait", "waitMs": 3000 },
+            { "key": "back", "waitMs": 2000 },
+            { "keyboard": "hidden" },
+            { "look": { "color": "#2f6f9f", "minShare": 0.05 } }
+          ]
+        }
+      ]
+    }
+  }
+}

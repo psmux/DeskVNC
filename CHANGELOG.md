@@ -10,6 +10,28 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* On the phone, opening the keyboard in a session could leave the screen
+  black, with nothing to show where or what you were typing. The picture
+  kept its zoom relative to the space left above the keyboard, so it shrank
+  with that space: held sideways only a sliver a few pixels tall was left,
+  and upright a zoomed in view could slide the field you were typing in off
+  the screen. Now the picture keeps its size, fills at least the width, and
+  keeps the pointer (where you last tapped) in view. Held sideways the key
+  bar drops its tabs, the picture runs up under the status bar and the
+  toolbar pill steps aside while the keyboard is up. Closing the keyboard
+  brings back the view you had. Turning the phone with the keyboard up no
+  longer makes the app think it closed.
+* Held sideways with the keyboard up, the add computer steps had their
+  header and Continue button fill the space left, so the field you were
+  typing in could not be seen. The steps now scroll as one piece then, and
+  the field scrolls into view.
+* Turning the phone with the sign in sheet open and the keyboard up left the
+  password field under the keyboard. It now scrolls back into view.
+
+## [0.36.10] (2026-11-28)
+
 ### Added
 
 * The desktop app can be shown in Simplified Chinese (#97). Preferences ▸

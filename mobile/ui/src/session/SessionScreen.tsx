@@ -35,11 +35,16 @@ import {
   fbToScreen,
   initialView,
   isFit,
+  KEYBAR_COMPACT,
+  KEYBAR_FULL,
+  keyboardIsTight,
+  keyboardShown,
   lerpView,
   momentumStep,
   panBy,
   placement,
   screenToFb,
+  viewForStage,
   zoomAt,
   type Size,
   type View,
@@ -56,6 +61,7 @@ import { Sheet as SessionSheet } from "./ui/Sheet";
 import { CertificateSheet } from "../components/sheets/CertificateSheet";
 import { CredentialSheet } from "../components/sheets/CredentialSheet";
 import { LAYER, useBack } from "../lib/back";
+import { TURN_MS } from "../lib/keyboard";
 import { holdDarkCover, sessionCoversDark } from "../lib/systemBars";
 import { sessionBackStep } from "./back";
 import { readPrefs, setPrefs, usePrefs } from "../lib/prefs";
@@ -106,8 +112,6 @@ const SCROLL_STEP = 22;
 const FOLLOW_MARGIN = 44;
 /** A finger this close to an edge while dragging pans a zoomed view. */
 const EDGE_ZONE = 36;
-/** The key bar's height; matches `--s-keybar-h` in session.css. */
-const KEYBAR_H = 100;
 
 const NAMED_KEYS = new Set<string>([
   "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown",
@@ -155,7 +159,19 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const [askLeave, setAskLeave] = useState(false);
   /** The phone keyboard as last measured: pixels it overlays the page by
    *  (iOS; 0 on Android, which shrinks the page) and whether it is up. */
-  const [kb, setKb] = useState({ px: 0, shown: false });
+  const [kb, setKb] = useState({ px: 0, shown: false, tight: false });
+  // The same, for the stage measure: what the keyboard was at the last
+  // measure, and the view to go back to when it closes.
+  const kbNow = useRef({ shown: false, tight: false, safeTop: 0 });
+  const kbMeasured = useRef(false);
+  const kbRead = useRef<() => void>(() => {});
+  // Whether the person last asked for the keyboard (rather than closed it),
+  // and when the typing field last lost its focus and the phone last turned.
+  const wantKeyboard = useRef(false);
+  const lostFocusAt = useRef(-Infinity);
+  const turnedAt = useRef(-Infinity);
+  const viewBeforeKb = useRef<View | null>(null);
+  const safeProbeRef = useRef<HTMLDivElement | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -277,11 +293,36 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       const rect = el.getBoundingClientRect();
       const w = Math.round(rect.width);
       const h = Math.round(rect.height);
+      const from = stageSize.current;
       stageSize.current = { w, h };
       setStage((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
       const dpr = window.devicePixelRatio || 1;
       s.renderer.current?.setCanvasSize(Math.round(w * dpr), Math.round(h * dpr));
-      view.current = clampView(view.current, stageSize.current, fb.current);
+      // The keyboard opening or closing changes the stage: keep the picture
+      // its size and the spot being typed into on screen (input/viewport.ts).
+      // Read the keyboard now rather than trust the last resize event, which
+      // may not have come yet when the phone turns with the keyboard up.
+      kbRead.current();
+      const k = kbNow.current;
+      const next = viewForStage({
+        view: view.current,
+        from,
+        to: stageSize.current,
+        fb: fb.current,
+        kbBefore: kbMeasured.current,
+        kbAfter: k.shown,
+        saved: viewBeforeKb.current,
+        spot: pointer.current,
+        topInset: k.tight ? k.safeTop : 0,
+        margin: FOLLOW_MARGIN,
+      });
+      // Before the first picture there is no desktop to place, so the
+      // keyboard's state waits for one.
+      if (fb.current.w > 0 && w > 0 && h > 0) {
+        kbMeasured.current = k.shown;
+        viewBeforeKb.current = next.saved;
+      }
+      view.current = next.view;
       applyView();
     };
     measure();
@@ -298,30 +339,57 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     // Two ways a keyboard shows. iOS overlays it, so the visual viewport
     // shrinks inside the layout one. Android, where MainActivity pads the
     // WebView by the keyboard's height, shrinks the whole page instead, which
-    // only shows as the page being shorter than it was at this width.
-    let width = window.innerWidth;
-    let tallest = window.innerHeight;
+    // only shows as the page being shorter than it is at this width without
+    // the keyboard (input/viewport.ts, keyboardShown).
+    const tallest = new Map<number, number>();
+    let lastWidth = window.innerWidth;
     const update = (): void => {
-      if (window.innerWidth !== width) {
-        width = window.innerWidth;
-        tallest = window.innerHeight;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      if (w !== lastWidth) {
+        lastWidth = w;
+        turnedAt.current = performance.now();
+        regainRef.current();
       }
-      tallest = Math.max(tallest, window.innerHeight);
-      const kb = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+      const t = Math.max(tallest.get(w) ?? 0, h);
+      tallest.set(w, t);
+      const a = document.activeElement;
+      const editing = wantKeyboard.current || a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || (a instanceof HTMLElement && a.isContentEditable);
+      const { shown, overlay: kb } = keyboardShown({
+        width: w,
+        height: h,
+        tallest: t,
+        vvHeight: vv.height,
+        vvTop: vv.offsetTop,
+        screenW: window.screen.width,
+        screenH: window.screen.height,
+        editing,
+      });
       const px = Math.round(kb);
-      const shown = kb > 40 || tallest - window.innerHeight > 120;
+      // How far down the status bar reaches, read off an element placed at
+      // the safe area's top edge.
+      const safeTop = safeProbeRef.current?.offsetTop ?? 0;
+      const tight = keyboardIsTight(shown, vv.height, safeTop, root.classList.contains("has-keybar"));
+      kbNow.current = { shown, tight, safeTop };
       root.style.setProperty("--s-kb", `${px}px`);
       root.classList.toggle("kb-open", shown);
-      setKb((prev) => (prev.px === px && prev.shown === shown ? prev : { px, shown }));
+      root.classList.toggle("kb-tight", tight);
+      setKb((prev) => (prev.px === px && prev.shown === shown && prev.tight === tight ? prev : { px, shown, tight }));
     };
     update();
+    kbRead.current = update;
     vv.addEventListener("resize", update);
     vv.addEventListener("scroll", update);
     window.addEventListener("resize", update);
+    document.addEventListener("focusin", update);
+    document.addEventListener("focusout", update);
     return () => {
+      kbRead.current = () => {};
       window.removeEventListener("resize", update);
       vv.removeEventListener("resize", update);
       vv.removeEventListener("scroll", update);
+      document.removeEventListener("focusin", update);
+      document.removeEventListener("focusout", update);
     };
   }, []);
 
@@ -408,6 +476,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const openKeyboard = useCallback((open: boolean) => {
     const el = inputRef.current;
     if (!el) return;
+    wantKeyboard.current = open;
     if (open) {
       hidden.current.open();
       el.focus({ preventScroll: true });
@@ -420,6 +489,19 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       el.blur();
     }
   }, []);
+
+  /** Focus the typing field again when a turn of the phone took it away. */
+  const regainFocus = useCallback(() => {
+    const el = inputRef.current;
+    if (!el || !wantKeyboard.current || document.activeElement === el) return;
+    const a = document.activeElement;
+    if (a && a !== document.body) return;
+    const now = performance.now();
+    if (now - lostFocusAt.current > TURN_MS || now - turnedAt.current > TURN_MS) return;
+    openKeyboard(true);
+  }, [openKeyboard]);
+  const regainRef = useRef(regainFocus);
+  regainRef.current = regainFocus;
 
   const handle = useCallback(
     (acts: GestureAction[]) => {
@@ -916,7 +998,15 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const ringStyle = ring ? { left: ring.x, top: ring.y } : undefined;
 
   return (
-    <div ref={rootRef} className={`dv-session mode-${mode}${keyBarVisible ? " has-keybar" : ""}${keyButtonVisible ? " has-keybtn" : ""}`}>
+    // kb-open and kb-tight are set straight on the element as the keyboard
+    // moves, and named here too: React writes the whole class list whenever
+    // it changes (the key bar showing does), which wiped them, and the stage
+    // went back to its size without the keyboard until the next resize.
+    <div
+      ref={rootRef}
+      className={`dv-session mode-${mode}${keyBarVisible ? " has-keybar" : ""}${keyButtonVisible ? " has-keybtn" : ""}${kb.shown ? " kb-open" : ""}${kb.tight ? " kb-tight" : ""}`}
+    >
+      <div ref={safeProbeRef} className="dv-s-safe-probe" aria-hidden="true" />
       <div ref={stageRef} className="dv-s-stage" aria-label="The computer's screen" role="application">
         <canvas ref={s.attachCanvas} className="dv-s-canvas" />
         {showDesktop ? (
@@ -962,7 +1052,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
             onToggle={() => setToolbarOpen((v) => !v)}
             onAction={onTool}
           />
-          {zoomed ? (
+          {zoomed && !kb.shown ? (
             <button type="button" className="dv-s-zoomchip" onClick={() => {
               anim.current = { raf: 0, kind: "zoom", vx: 0, vy: 0, from: { ...view.current }, to: clampView(initialView(fb.current), stageSize.current, fb.current), t0: performance.now() };
               runAnim();
@@ -973,13 +1063,13 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
           {keyButtonVisible ? (
             <KeyButton
               pos={prefs.keyButtonPos}
-              bottomInset={kb.px + (keyBarVisible ? KEYBAR_H : 0)}
+              bottomInset={kb.px + (keyBarVisible ? (kb.tight ? KEYBAR_COMPACT : KEYBAR_FULL) : 0)}
               open={keyboardOn && kb.shown}
               onTap={onKeyButton}
               onMoved={(keyButtonPos) => setPrefs({ keyButtonPos })}
             />
           ) : null}
-          {sidewaysHint && !zoomed ? (
+          {sidewaysHint && !zoomed && !kb.shown ? (
             <button type="button" className="dv-s-hint" onClick={() => setSidewaysHint(false)}>
               <IconRotate size={30} />
               <span>
@@ -1010,6 +1100,14 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
         onBlur={() => {
           setKeyboardOn(false);
           s.sender.current?.flush();
+          // Turning the phone with the keyboard up, Android's WebView can
+          // drop the field's focus while the keyboard stays on screen: the
+          // key bar went away and the keyboard read as closed until the next
+          // key. Nobody asked for that blur, so take the focus back.
+          if (wantKeyboard.current) {
+            lostFocusAt.current = performance.now();
+            for (const ms of [700, 2000, 3500]) setTimeout(() => regainRef.current(), ms);
+          }
         }}
         onInput={onInput}
         onKeyDown={onKeyDown}
