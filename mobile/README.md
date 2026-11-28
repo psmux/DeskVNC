@@ -37,6 +37,24 @@ mobile/
   mobile-ios.yml     signed IPA, optional TestFlight upload
 ```
 
+## Testing on a phone or emulator
+
+Type through the real on screen keyboard (Gboard, with `hw.keyboard=no` on an
+emulator), never only with adb key events: those never bring the keyboard up,
+so a screen that goes black behind it passes. `qa/glassqa.config.json` is a
+GlassQA devices journey that does this. It needs the app installed on the
+devices, and a test VNC desktop with the background `#2f6f9f` and a window
+coloured `#ffd6e8` in the middle, under where the pointer starts, that takes
+the typing. `DVQA_VNC` is its address and port, `DVQA_VNCPASS` its password:
+
+```
+DVQA_VNC=192.0.2.10:5901 DVQA_VNCPASS=... glassqa run --config mobile/qa/glassqa.config.json --suites devices
+```
+
+It opens the keyboard in a session, types, turns the phone sideways and back,
+and checks after each step that the desktop and that window show above the
+keyboard rather than a black screen.
+
 ## Identity
 
 * Display name: DeskVNC

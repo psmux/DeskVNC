@@ -1,0 +1,44 @@
+{
+  "name": "deskvnc-phone",
+  "baseUrl": "app://com.psmux.deskvnc.mobile",
+  "roles": [{ "id": "user", "label": "User", "login": { "kind": "none" } }],
+  "suiteOptions": {
+    "devices": {
+      "app": { "android": { "package": "com.psmux.deskvnc.mobile", "activity": ".MainActivity" } },
+      "devices": [
+        { "id": "phone", "label": "Phone with Gboard", "formFactor": "phone" },
+        { "id": "tablet", "label": "Tablet with Gboard", "formFactor": "tablet" }
+      ],
+      "parts": ["journeys"],
+      "settleMs": 1200,
+      "signIn": [{ "tap": "Skip", "optional": true }],
+      "journeys": [
+        {
+          "id": "keyboard-keeps-the-screen",
+          "task": "In a session, open the phone keyboard, type, turn the phone sideways and back, and still see the computer's screen and the field being typed into",
+          "steps": [
+            { "tap": "Computers" },
+            { "type": "{env:DVQA_VNC}", "into": "Name or IP address" },
+            { "tap": "Connect", "waitMs": 8000 },
+            { "type": "{env:DVQA_VNCPASS}", "into": "Password", "optional": true },
+            { "tap": "Sign in", "optional": true, "waitMs": 10000 },
+            { "tap": "Got it", "optional": true },
+            { "look": { "color": "#2f6f9f", "minShare": 0.05 } },
+            { "tap": "Keyboard", "waitMs": 2500 },
+            { "keyboard": "shown" },
+            { "typeOnKeyboard": "upright", "waitMs": 1500 },
+            { "look": { "color": "#ffd6e8", "minShare": 0.02, "maxDark": 0.6 } },
+            { "rotate": "landscape", "waitMs": 3000 },
+            { "keyboard": "shown" },
+            { "typeOnKeyboard": " sideways", "waitMs": 1500 },
+            { "look": { "color": "#ffd6e8", "minShare": 0.03, "maxDark": 0.6 } },
+            { "rotate": "portrait", "waitMs": 3000 },
+            { "key": "back", "waitMs": 2000 },
+            { "keyboard": "hidden" },
+            { "look": { "color": "#2f6f9f", "minShare": 0.05 } }
+          ]
+        }
+      ]
+    }
+  }
+}
