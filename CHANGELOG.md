@@ -10,6 +10,30 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Phone app: the SSH tunnel's private key can be picked from a file (#104).
+  Choose file next to Paste opens the system picker on Android and iOS and
+  reads the key into the same field a pasted key goes to, so it is kept in
+  the Keystore or Keychain the same way. A file that is empty, larger than
+  any key (32 KB) or not text is turned away before it is read in. The key
+  is then checked the way a connect will load it: the field says when it
+  needs its passphrase, when the passphrase given does not open it, and when
+  the file is the public half or not a key this app reads (OpenSSH, PEM and
+  PuTTY .ppk are).
+
+### Fixed
+
+* Phone app: Ctrl, Alt and the system key from a soft keyboard that has its
+  own modifier keys, such as LeanType or HeliBoard, now reach the computer
+  (#104). Such a keyboard keeps Ctrl to itself and sends the next key with
+  Ctrl only as a flag, so Ctrl+C went out as a plain C, or not at all when
+  Android could not name the key under Ctrl. The flag's modifier is now
+  pressed around the key, unless a Bluetooth or USB keyboard already pressed
+  it on its own keydown, Shift is held around Tab, the arrows and combos
+  (Shift+Tab, Shift+arrow, Ctrl+Shift+T), and Ctrl+Enter and Ctrl+Backspace
+  go to the computer as combos. Typing with Gboard is unchanged.
+
 ## [0.36.10] (2026-11-29)
 
 ### Added
