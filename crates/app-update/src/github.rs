@@ -190,10 +190,19 @@ impl GitHub {
 }
 
 fn net_error(e: reqwest::Error) -> CheckError {
+    // reqwest's own message is only the outer layer ("error sending request
+    // for url"); the reason (DNS, refused, a certificate) is in the sources.
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(s) = source {
+        text.push_str(": ");
+        text.push_str(&s.to_string());
+        source = s.source();
+    }
     if e.is_connect() || e.is_timeout() || e.is_request() || e.is_body() {
-        CheckError::Offline(e.to_string())
+        CheckError::Offline(text)
     } else {
-        CheckError::Invalid(e.to_string())
+        CheckError::Invalid(text)
     }
 }
 
