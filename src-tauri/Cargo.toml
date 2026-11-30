@@ -46,7 +46,7 @@ agent-perception = { path = "../crates/agent-perception" }
 # testable without a runtime, and the type that time is spelled in lives here.
 agent-lease = { path = "../crates/agent-lease" }
 limb-core = { path = "../crates/limb-core" }
-# Update checks against GitHub Releases, and the verified install on Windows.
+# Update checks against GitHub Releases.
 app-update = { path = "../crates/app-update" }
 # `ClientCommand::TerminalInput` carries a `bytes::Bytes`; framing.rs builds
 # one straight from the decoded PTY-input payload, no intermediate Vec copy.

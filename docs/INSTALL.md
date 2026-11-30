@@ -299,14 +299,11 @@ for a newer stable one. The daily check can be switched off there; it is the
 only request the app makes on its own, and it sends nothing about you or the
 computer.
 
-On Windows, a copy installed with the `-setup.exe` can download the update and
-install it when you quit, or at the next start. Before it runs, the installer's
-SHA-256 has to match `SHA256SUMS.txt` from the same release and its
-Authenticode signature has to come from the same signer as the running app. It
-installs into the same folder, keeps your saved computers and settings, and
-replaces `dvv.exe`, so agent configurations that point at it keep working.
-The MSI, macOS, Homebrew, the Linux packages, the AppImage and the AUR update
-the way they were installed; the Updates tab links to the release.
+When a new version is out, the app tells you once and links to its release
+page. It does not download or install anything. Download the new version
+from that page and install it the way you installed this one, or update with
+Homebrew, your Linux package manager or the AUR. Your saved computers and
+settings are kept.
 
 ## Building from source
 
