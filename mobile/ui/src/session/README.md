@@ -26,8 +26,13 @@ double click, tap then slide to hold the button, two finger tap for a right clic
 scroll, three finger tap for the keyboard.
 
 Touch: tap where you want to click, tap twice to double click (the second
-click lands where the first did, so the desktop counts it), press and hold for a right click (a ring
-fills first), slide one finger to drag, two finger slide to scroll.
+click lands where the first did, so the desktop counts it), press and hold, then lift, for a right
+click (a ring fills first), slide one finger to drag, two finger slide to scroll. A finger that rests
+on something and then slides drags it, however long it rested, so a scrollbar thumb or a title bar
+can be held a moment before it is pulled.
+
+Trackpad pointer speed follows the finger: slow moves go slower than the finger, so the pointer can
+stop on a scrollbar a few pixels wide with the whole desktop showing, and fast ones go further.
 
 Both: pinch to zoom around the fingers, with a glide when let go. A double
 tap is always a double click; it used to zoom in while the whole desktop was

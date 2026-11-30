@@ -20,7 +20,7 @@ const TIPS: Record<TouchMode, { g: CoachGesture; text: string }[]> = {
   direct: [
     { g: "dt-click", text: "Tap where you want to click" },
     { g: "double", text: "Tap twice to double click" },
-    { g: "dt-right", text: "Press and hold to right click" },
+    { g: "dt-right", text: "Press and hold, then let go, to right click" },
     { g: "scroll", text: "Slide two fingers to scroll" },
     { g: "pinch", text: "Pinch to zoom in and out" },
     { g: "keyboard", text: "Tap with three fingers for the keyboard" },
