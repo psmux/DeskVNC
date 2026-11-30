@@ -25,6 +25,10 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   carried over, so the pointer can stop on a scrollbar a few pixels wide
   with the whole desktop showing, and a slow move while zoomed in moves it
   at all.
+* Phone app: an RDP server key approved at the "First time connecting"
+  prompt is now kept for the rest of the session. An automatic reconnect
+  used to dial with the keys the session started with, met the same key as
+  unknown and asked about it again.
 
 ## [0.36.10] (2026-11-29)
 

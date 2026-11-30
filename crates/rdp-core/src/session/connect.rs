@@ -102,7 +102,13 @@ pub async fn run_once(
         None => None,
     };
 
-    let (connected, framer) = match establish(options, &opts, arc, events, commands, cancel).await {
+    let dial = carry.dial_options(options);
+    let mut ask = connection::Ask::new();
+    let established = establish(&dial, &opts, arc, events, commands, cancel, &mut ask).await;
+    // Kept whatever happened next, because the supervisor may well dial
+    // again after a failure that came after the approval.
+    ask.pin_trusted(&mut carry.trusted);
+    let (connected, framer) = match established {
         Ok(pair) => pair,
         // A broker can redirect before the session is up (MS-RDPBCGR 1.3.8),
         // in which case there is no pump to run: the attempt is over and the
@@ -173,6 +179,7 @@ async fn establish(
     events: &mpsc::Sender<SessionEvent>,
     commands: &mut mpsc::Receiver<ClientCommand>,
     cancel: &CancellationToken,
+    ask: &mut connection::Ask,
 ) -> Result<(connection::Connected, Framer<vnc_transport::BoxedStream>)> {
     // Cloned rather than borrowed because the gate replaces them with what
     // the user types, and what they type has to survive into the next turn of
@@ -180,7 +187,6 @@ async fn establish(
     // rejected is not one to remember, and the keychain is the shell's
     // (`crates/remote-core/src/commands.rs:64`).
     let mut creds = options.credentials.clone();
-    let mut ask = connection::Ask::new();
 
     let gateway = options.rdp_options().and_then(|r| r.gateway.as_ref());
 
@@ -207,7 +213,7 @@ async fn establish(
                     Some(connection::Prompt {
                         commands,
                         cancel,
-                        ask: &mut ask,
+                        ask: &mut *ask,
                     }),
                 );
                 let opened = tokio::select! {
@@ -255,7 +261,7 @@ async fn establish(
                 Some(connection::Prompt {
                     commands,
                     cancel,
-                    ask: &mut ask,
+                    ask: &mut *ask,
                 }),
             );
             tokio::select! {

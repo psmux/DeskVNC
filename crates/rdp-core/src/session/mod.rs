@@ -175,9 +175,32 @@ pub struct Continuity {
     /// on the next connection (MS-RDPBCGR 5.4.5.3). Scoped like the routing
     /// token.
     pub rdstls: Option<RdstlsCredentials>,
+    /// In and out: server keys the person approved at a trust prompt during
+    /// this session. Without them an automatic reconnect dialled with the
+    /// pins the session started with, met an unknown key and asked again.
+    /// The shell stores an approval for the next session; this keeps it for
+    /// the rest of this one, as `vnc-core` does (`remember_trust`).
+    pub trusted: remote_core::CertPins,
 }
 
 impl Continuity {
+    /// The options an attempt dials with: the profile, plus every key
+    /// approved earlier in this session in a slot the profile left empty.
+    /// A pin already there is never replaced, so a key that changed between
+    /// two attempts still stops as a changed identity.
+    #[must_use]
+    pub fn dial_options(&self, options: &ConnectOptions) -> ConnectOptions {
+        let mut options = options.clone();
+        for scheme in remote_core::PinScheme::ALL {
+            if options.cert_pins.for_scheme(scheme).is_none() {
+                if let Some(pin) = self.trusted.for_scheme(scheme) {
+                    options.cert_pins.set(scheme, Some(pin.to_owned()));
+                }
+            }
+        }
+        options
+    }
+
     /// Hand this attempt what the last one left for it: the routing token
     /// and the RDSTLS credentials of a redirection. Both are taken, so they
     /// are presented once and are gone from every later attempt.
@@ -338,7 +361,28 @@ async fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remote_core::SessionState;
+    use remote_core::{PinScheme, SessionState};
+
+    /// A key approved on one attempt is pinned on the next, so an automatic
+    /// reconnect does not ask "first time connecting" about it again. A pin
+    /// the profile already holds is left alone.
+    #[test]
+    fn a_key_approved_once_is_pinned_for_every_later_attempt() {
+        let profile = ConnectOptions::rdp("192.0.2.5", 3389);
+        let mut carry = Continuity::default();
+        let mut ask = crate::connection::Ask::new();
+        ask.trusted(PinScheme::RdpTls, "AA:BB".into());
+        ask.pin_trusted(&mut carry.trusted);
+
+        let next = carry.dial_options(&profile);
+        assert_eq!(next.cert_pins.for_scheme(PinScheme::RdpTls), Some("AA:BB"));
+        assert!(profile.cert_pins.for_scheme(PinScheme::RdpTls).is_none());
+
+        let mut pinned = profile.clone();
+        pinned.cert_pins.set(PinScheme::RdpTls, Some("11:22".into()));
+        let next = carry.dial_options(&pinned);
+        assert_eq!(next.cert_pins.for_scheme(PinScheme::RdpTls), Some("11:22"));
+    }
 
     /// The handle carries the protocol so the shell can route a command
     /// without a parallel map, and cancelling it is what closes the session.
