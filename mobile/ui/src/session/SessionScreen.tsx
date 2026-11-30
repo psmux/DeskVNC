@@ -28,6 +28,7 @@ import {
   type FieldOp,
 } from "./input/keys";
 import { keyEventToIds } from "./input/keysyms";
+import { HardwareKeys, routeKeyDown } from "./input/hardwareKeys";
 import {
   clampToFb,
   clampView,
@@ -113,12 +114,6 @@ const FOLLOW_MARGIN = 44;
 /** A finger this close to an edge while dragging pans a zoomed view. */
 const EDGE_ZONE = 36;
 
-const NAMED_KEYS = new Set<string>([
-  "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown",
-  "Backspace", "Delete", "Enter", "Insert",
-  "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
-]);
-
 function metaLabelFor(os: HostOs | null): string {
   if (os === "mac") return "Cmd";
   if (os === "linux" || os === "raspberry") return "Super";
@@ -179,6 +174,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   // The hidden field that catches the phone keyboard. It sends through
   // whatever applyTextOps is current, set further down.
   const applyRef = useRef<(ops: FieldOp[]) => void>(() => {});
+  const hwKeys = useRef(new HardwareKeys());
   const hidden = useRef(new HiddenField(() => inputRef.current, (ops) => applyRef.current(ops)));
   const pointerRef = useRef<HTMLDivElement | null>(null);
   const haloRef = useRef<HTMLDivElement | null>(null);
@@ -766,33 +762,31 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     const ne = e.nativeEvent;
     // Enter first: while Gboard composes a word it comes flagged as composing.
     // Backspace is the field's too, so the field keeps what the keyboard sees.
-    const verdict = hidden.current.keyDown(ne);
-    if (verdict === "cancel") e.preventDefault();
-    if (verdict) return;
-    if (ne.isComposing || ne.keyCode === 229 || e.key === "Unidentified" || e.key === "Process") return;
+    // A combo (Ctrl+Enter, Ctrl+Backspace) is the computer's, not the field's.
+    const act = routeKeyDown(ne, (k) => hidden.current.keyDown(k), hwKeys.current);
+    if (act.kind === "none" || act.kind === "field") return;
+    e.preventDefault();
+    if (act.kind === "cancel") return;
     const snd = s.sender.current;
     if (!snd) return;
-    if (e.key === "Control" || e.key === "Alt" || e.key === "Meta") {
-      const ids = keyEventToIds(ne);
-      if (ids) snd.key(true, ids.keysym, ids.keycode);
-      e.preventDefault();
+    if (act.kind === "modifier") {
+      snd.key(true, act.ids.keysym, act.ids.keycode);
+      hwKeys.current.pressed(act.mod);
       return;
     }
-    const hardwareMods = e.ctrlKey || e.altKey || e.metaKey;
-    if (NAMED_KEYS.has(e.key) || hardwareMods) {
-      // Backspace on a field the keyboard thinks is empty must still reach the computer.
-      const ids = keyEventToIds(ne);
-      if (!ids) return;
-      e.preventDefault();
-      tapKey(ids);
-    }
+    // Named keys, and keys a hardware keyboard or a soft keyboard's own Ctrl
+    // or Alt key sent with a modifier. Those soft keyboards send Ctrl only as
+    // a flag on the next key, so the modifier is pressed around it here.
+    tapKey(act.plan.ids, act.plan.wrap);
   };
 
   const onKeyUp = (e: React.KeyboardEvent<HTMLInputElement>): void => {
     hidden.current.keyUp(e.nativeEvent);
-    if (e.key === "Control" || e.key === "Alt" || e.key === "Meta") {
+    const mod = HardwareKeys.modifierOf(e.nativeEvent);
+    if (mod) {
       const ids = keyEventToIds(e.nativeEvent);
       if (ids) s.sender.current?.key(false, ids.keysym, ids.keycode);
+      hwKeys.current.released(mod);
     }
   };
 
