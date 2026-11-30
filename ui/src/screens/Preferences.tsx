@@ -913,6 +913,10 @@ function UpdatesSettings({ checkNow }: { checkNow: boolean }): ReactNode {
         <p className="text-sm text-primary" role="status" aria-live="polite">
           {headline(status)}
         </p>
+        {status.error && !status.checking && !status.downloading ? (
+          // The technical reason, for a bug report or a network admin.
+          <p className="break-all font-mono text-2xs text-tertiary">{status.error.detail}</p>
+        ) : null}
         {outcome ? <p className="text-xs text-secondary">{outcome}</p> : null}
         {can.elsewhere ? <p className="text-xs text-secondary">{can.elsewhere}</p> : null}
         {openSessions !== null ? (
