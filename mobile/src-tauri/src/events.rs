@@ -9,6 +9,7 @@
 //! handles, plus the few small ones it may show later. Events that are for
 //! the agent plane, audio and terminal bytes are dropped, as on the desktop.
 
+use remote_core::events::MacSessionEvent;
 use remote_core::{ProtocolEvent, RdpEvent, SessionEvent, SessionState};
 use serde_json::{json, Value};
 
@@ -82,6 +83,23 @@ pub fn event_json(session_id: &str, event: &SessionEvent) -> Option<Value> {
         }
         SessionEvent::Protocol(ProtocolEvent::BoundaryInput { trouble }) => {
             json!({ "type": "boundary-input", "trouble": trouble })
+        }
+        // A Mac's choice of session, with the desktop's keys.
+        SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Choose {
+            console_user,
+            can_share,
+            can_separate,
+        })) => json!({
+            "type": "mac-session-choice",
+            "consoleUser": console_user,
+            "canShare": can_share,
+            "canSeparate": can_separate,
+        }),
+        SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Waiting {
+            console_user,
+        })) => json!({ "type": "mac-session-waiting", "consoleUser": console_user }),
+        SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Granted)) => {
+            json!({ "type": "mac-session-granted" })
         }
         _ => return None,
     };

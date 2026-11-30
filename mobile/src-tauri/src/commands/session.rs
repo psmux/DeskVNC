@@ -337,15 +337,12 @@ fn options_for(protocol: Protocol, address: &str, port: u16) -> ConnectOptions {
         port
     };
     match protocol {
-        Protocol::Vnc => {
-            let mut options = ConnectOptions::vnc(address, port);
-            // This app has no picker for a Mac's choice between the screen of
-            // the person at it and a session of one's own, so it keeps taking
-            // the separate session rather than waiting on a question it
-            // cannot show.
-            options.vnc_mut().mac_session = remote_core::MacSessionChoice::Separate;
-            options
-        }
+        // A Mac with someone at its screen asks which session to take, as on
+        // the desktop: the session screen shows the choice and answers with
+        // `session_choose_mac_session`. Forcing a separate session here gave
+        // a Mac at its login window an empty virtual display, a black
+        // screen (issue #104).
+        Protocol::Vnc => ConnectOptions::vnc(address, port),
         Protocol::Rdp => ConnectOptions::rdp(address, port),
         // The port rides along, as on the desktop: zero adds nothing.
         Protocol::Boundary => ConnectOptions {
@@ -777,6 +774,20 @@ impl From<Quality> for QualityPreset {
             Quality::Quality => QualityPreset::High,
         }
     }
+}
+
+/// Answer `mac-session-choice`: `share` asks the person at the Mac to share
+/// their screen, otherwise a separate session of one's own. Cancelling is
+/// `session_credentials` with nothing, as for a sign in.
+#[tauri::command]
+pub async fn session_choose_mac_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    share: bool,
+) -> Result<(), String> {
+    state
+        .send(&session_id, ClientCommand::ChooseMacSession { share })
+        .await
 }
 
 #[tauri::command]

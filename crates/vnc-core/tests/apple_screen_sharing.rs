@@ -408,6 +408,10 @@ struct Seen {
     select: Option<Select>,
     /// The SessionCommand the viewer sent.
     session_command: Option<Vec<u8>>,
+    /// Act like a Mac whose separate session has no display until the
+    /// viewer describes one: after a grant of command 2 it shows nothing,
+    /// not even the desktop size, until a SetDisplayConfiguration arrives.
+    virtual_needs_config: bool,
 }
 
 /// What a fake Mac with someone at its screen does after ClientInit.
@@ -484,6 +488,21 @@ impl FakeMac {
             PASSWORD,
             Seen {
                 select: Some(select),
+                ..Seen::default()
+            },
+        )
+        .await
+    }
+
+    /// A type 36 Mac that runs `select` and whose separate session needs
+    /// the viewer's display configuration before it shows anything.
+    async fn start_select_virtual(select: Select) -> Self {
+        Self::start_seen(
+            Login::Srp36,
+            PASSWORD,
+            Seen {
+                select: Some(select),
+                virtual_needs_config: true,
                 ..Seen::default()
             },
         )
@@ -833,6 +852,24 @@ async fn serve(
         let c = read_record(s).await.unwrap();
         let body = rx.open(&c).expect("client record verifies");
         seen.lock().records.push(body);
+    }
+
+    // A separate session runs on a virtual display that does not exist
+    // until the viewer describes it. Until then there is nothing to show,
+    // so this Mac sends nothing at all.
+    let separate = seen
+        .lock()
+        .session_command
+        .as_ref()
+        .is_some_and(|c| c[8] == 2);
+    if separate && seen.lock().virtual_needs_config {
+        while !seen.lock().records.iter().any(|r| r[0] == 0x1d) {
+            let Some(c) = read_record(s).await else {
+                return;
+            };
+            let body = rx.open(&c).expect("client record verifies");
+            seen.lock().records.push(body);
+        }
     }
 
     if login == Login::Srp36 || seen.lock().short_session {
@@ -2082,4 +2119,156 @@ async fn flags_without_session_select_go_straight_to_the_prelude() {
     assert!(mac.seen.lock().session_command.is_none());
     assert!(events.any(|e| matches!(e, SessionEvent::DesktopName(n) if n == "Fake Mac")));
     assert!(!events.any(|e| mac_event(e).is_some()));
+}
+
+// ---------------------------------------------------------------------------
+// Issue #104: the phone saw a black screen on a Mac
+// ---------------------------------------------------------------------------
+
+/// Nobody logged in at the Mac, and the host (or the phone, which used to
+/// force it) set to a separate session: the console is still taken, with
+/// command 1, so the viewer gets the Mac's login window as Apple's own
+/// viewer does, not an empty virtual display.
+#[tokio::test]
+async fn nobody_logged_in_takes_the_console_even_when_set_to_separate() {
+    let mac = FakeMac::start_select_virtual(Select {
+        flags: 0x07,
+        console_user: "",
+        allowed: 0b111,
+        results: vec![(Duration::ZERO, 0)],
+    })
+    .await;
+    let (handle, mut events) = spawn_session(select_options(
+        mac.port,
+        vnc_core::types::MacSessionChoice::Separate,
+    ));
+    events.wait_connected(DEFAULT_TIMEOUT).await;
+    events.wait_framebuffer(DEFAULT_TIMEOUT).await;
+    send(&handle, ClientCommand::Disconnect).await;
+    assert_eq!(command_byte(&mac), 1, "the console, not a separate session");
+    assert!(!events.any(|e| matches!(mac_event(e), Some(MacSessionEvent::Choose { .. }))));
+    assert!(
+        !mac.seen.lock().records.iter().any(|r| r[0] == 0x1d),
+        "the console is shared without adding a virtual display"
+    );
+}
+
+/// A separate session runs on a virtual display that only exists once the
+/// viewer describes it. A Mac that waits for that description before it
+/// shows anything still gets the picture, and the description is the first
+/// record of the session.
+#[tokio::test]
+async fn a_separate_session_describes_its_display_and_draws() {
+    let mac = FakeMac::start_select_virtual(Select {
+        flags: 0x07,
+        console_user: ANNA,
+        allowed: 0b111,
+        results: vec![(Duration::ZERO, 0)],
+    })
+    .await;
+    let (handle, mut events) = spawn_session(select_options(
+        mac.port,
+        vnc_core::types::MacSessionChoice::Separate,
+    ));
+    events.wait_connected(DEFAULT_TIMEOUT).await;
+    let (_, damage) = events.wait_framebuffer(DEFAULT_TIMEOUT).await;
+    assert_eq!((damage.width, damage.height), (WIDTH, HEIGHT));
+    send(&handle, ClientCommand::Disconnect).await;
+    assert_eq!(command_byte(&mac), 2);
+    let seen = mac.seen.lock();
+    let first = &seen.records[0];
+    assert_eq!(first[0], 0x1d, "SetDisplayConfiguration opens the session");
+    // ServerInit's 64x48 is no real screen, so the display asked for is a
+    // plain 1920x1080 one.
+    assert_eq!(
+        first[..],
+        apple_wire::set_display_configuration(1920, 1080, 0)[..]
+    );
+    assert_eq!(
+        seen.records.iter().filter(|r| r[0] == 0x1d).count(),
+        1,
+        "described once"
+    );
+}
+
+/// Asked, the person at the viewer shares the screen of the person at the
+/// Mac: no virtual display is described for that.
+#[tokio::test]
+async fn a_shared_screen_gets_no_display_configuration() {
+    let mac = FakeMac::start_select_virtual(Select {
+        flags: 0x07,
+        console_user: ANNA,
+        allowed: 0b111,
+        results: vec![(Duration::ZERO, 0)],
+    })
+    .await;
+    let (handle, mut events) = spawn_session(select_options(
+        mac.port,
+        vnc_core::types::MacSessionChoice::Ask,
+    ));
+    events
+        .wait(DEFAULT_TIMEOUT, "the session choice", mac_event)
+        .await;
+    send(&handle, ClientCommand::ChooseMacSession { share: true }).await;
+    events.wait_connected(DEFAULT_TIMEOUT).await;
+    events.wait_framebuffer(DEFAULT_TIMEOUT).await;
+    send(&handle, ClientCommand::Disconnect).await;
+    assert_eq!(command_byte(&mac), 1);
+    assert!(!mac.seen.lock().records.iter().any(|r| r[0] == 0x1d));
+}
+
+/// A Mac reached by the classic VNC password (or type 30) runs the plain
+/// RFB session, but it is still a Mac: it keeps only the last update
+/// request. The one pixel round trip probe would replace the request that
+/// waits for the picture, so it is never sent, and neither is a second
+/// SetEncodings for the quality preset the phone sends right after
+/// connecting.
+#[tokio::test]
+async fn a_mac_on_the_vnc_password_gets_no_one_pixel_probe() {
+    let server = MockServer::start(
+        MockConfig::new()
+            .banner(RFB_APPLE)
+            .security(&[SEC_VNC_AUTH])
+            .password("vncpw")
+            .size(WIDTH, HEIGHT)
+            .update(vec![RectSpec::Raw {
+                rect: vnc_core::types::Rect::new(0, 0, WIDTH, HEIGHT),
+                colour: [10, 200, 10],
+            }]),
+    )
+    .await;
+    let mut o = options(server.port());
+    o.credentials = Credentials::password("vncpw");
+    o.reconnect.enabled = false;
+    let (handle, mut events) = spawn_session(o);
+    events.wait_connected(DEFAULT_TIMEOUT).await;
+    events.wait_framebuffer(DEFAULT_TIMEOUT).await;
+    send(
+        &handle,
+        ClientCommand::SetQuality(vnc_core::types::QualityPreset::High),
+    )
+    .await;
+    // The probe goes out on a one second tick once the screen has been
+    // still for a moment; three ticks is plenty.
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    send(&handle, ClientCommand::Disconnect).await;
+    let probes: Vec<_> = server
+        .messages()
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                m,
+                ClientMessage::FramebufferUpdateRequest {
+                    incremental: false,
+                    rect,
+                } if rect.width == 1 && rect.height == 1
+            )
+        })
+        .collect();
+    assert!(probes.is_empty(), "one pixel probes sent to a Mac: {probes:?}");
+    assert_eq!(
+        server.encoding_lists().len(),
+        1,
+        "a Mac was sent a second SetEncodings"
+    );
 }

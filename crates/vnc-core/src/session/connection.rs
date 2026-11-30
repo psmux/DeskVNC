@@ -220,7 +220,7 @@ type Established = (
     NegotiatedVersion,
     SecurityType,
     proto::ServerInit,
-    Option<crate::apple::RekeyHandle>,
+    Option<crate::apple::AppleStart>,
 );
 
 /// Everything up to (and including) the ServerInit exchange.
@@ -409,6 +409,7 @@ async fn establish_once(
     // field, one of which says it offers a choice of session before the
     // encrypted session starts. A Mac whose console belongs to the account
     // that logged in sends a plain name and no choice.
+    let mut virtual_display = false;
     if apple_key.is_some() {
         if let Some(ext) = crate::apple::select::parse_extended_name(&server_init.name_bytes) {
             tracing::info!(
@@ -417,7 +418,8 @@ async fn establish_once(
             );
             server_init.name = ext.name.clone();
             if ext.offers_session_select() {
-                choose_mac_session(&mut stream, &ext, options, events, creds).await?;
+                let wanted = choose_mac_session(&mut stream, &ext, options, events, creds).await?;
+                virtual_display = wanted == crate::apple::select::Wanted::Separate;
             }
         }
     }
@@ -432,7 +434,10 @@ async fn establish_once(
         )
         .await?;
         stream = Box::pin(records);
-        rekey = Some(handle);
+        rekey = Some(crate::apple::AppleStart {
+            rekey: handle,
+            virtual_display,
+        });
     }
 
     // The Tight security type appends capability lists to ServerInit. They
@@ -492,6 +497,46 @@ fn mac_session_event(event: crate::types::MacSessionEvent) -> SessionEvent {
     SessionEvent::Protocol(crate::types::ProtocolEvent::MacSession(event))
 }
 
+/// What the viewer does about a Mac's offer of sessions, before anyone is
+/// asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MacSessionRule {
+    /// Take this session without asking.
+    Take(crate::apple::select::Wanted),
+    /// Ask the person at this viewer.
+    Ask,
+}
+
+/// The session rule, apart from the wire so it can be tested on its own.
+///
+/// With nobody logged in at the Mac there is nobody to ask and nobody to
+/// disturb, and the Mac's own screen shows its login window, so the console
+/// is taken whatever the host is set to, as Apple's own viewer does. A
+/// separate session then is a virtual display that nothing has been drawn
+/// on yet, which a viewer saw as a black screen (issue #104). The separate
+/// session is taken only when the Mac does not allow the console at all.
+pub(crate) fn mac_session_rule(
+    pref: crate::types::MacSessionChoice,
+    console_in_use: bool,
+    can_share: bool,
+    can_separate: bool,
+) -> MacSessionRule {
+    use crate::apple::select::Wanted;
+    use crate::types::MacSessionChoice;
+    if !console_in_use {
+        return MacSessionRule::Take(if can_share || !can_separate {
+            Wanted::Console
+        } else {
+            Wanted::Separate
+        });
+    }
+    match pref {
+        MacSessionChoice::Share if can_share => MacSessionRule::Take(Wanted::Console),
+        MacSessionChoice::Separate if can_separate => MacSessionRule::Take(Wanted::Separate),
+        _ => MacSessionRule::Ask,
+    }
+}
+
 /// Run the Mac's session choice: read what it offers, take the viewer's
 /// answer (from the connect options or by asking), send the command, and
 /// wait for the Mac to grant it.
@@ -504,9 +549,9 @@ async fn choose_mac_session(
     options: &ConnectOptions,
     events: &mpsc::Sender<SessionEvent>,
     creds: &CredentialSource<'_>,
-) -> Result<()> {
+) -> Result<crate::apple::select::Wanted> {
     use crate::apple::select::{self, command, Verdict, Wanted};
-    use crate::types::{MacSessionChoice, MacSessionEvent};
+    use crate::types::MacSessionEvent;
 
     let info = with_timeout(options.connect_timeout, select::read_session_info(stream)).await?;
     let can_separate = !ext.no_virtual_display() && info.allows(command::VIRTUAL_DISPLAY);
@@ -529,36 +574,24 @@ async fn choose_mac_session(
         .vnc_options()
         .map(|v| v.mac_session)
         .unwrap_or_default();
-    let wanted = if !info.console_in_use() {
-        // Nobody is logged in at the Mac, so there is nobody to ask and its
-        // own screen shows the login window. A separate session only when
-        // the host is set to one.
-        if (pref == MacSessionChoice::Separate || !can_share) && can_separate {
-            Wanted::Separate
-        } else {
-            Wanted::Console
-        }
-    } else {
-        match pref {
-            MacSessionChoice::Share if can_share => Wanted::Console,
-            MacSessionChoice::Separate if can_separate => Wanted::Separate,
-            _ => match creds
-                .ask_session(&info.console_user, can_share, can_separate)
-                .await?
-            {
-                Some(true) if can_share => Wanted::Console,
-                Some(false) if can_separate => Wanted::Separate,
-                Some(_) => {
-                    return Err(VncError::AccessDenied(
-                        "The Mac does not offer the session that was chosen.".into(),
-                    ))
-                }
-                // Nobody to ask (a headless caller): the separate session,
-                // which does not interrupt the person at the Mac.
-                None if can_separate => Wanted::Separate,
-                None => Wanted::Console,
-            },
-        }
+    let wanted = match mac_session_rule(pref, info.console_in_use(), can_share, can_separate) {
+        MacSessionRule::Take(wanted) => wanted,
+        MacSessionRule::Ask => match creds
+            .ask_session(&info.console_user, can_share, can_separate)
+            .await?
+        {
+            Some(true) if can_share => Wanted::Console,
+            Some(false) if can_separate => Wanted::Separate,
+            Some(_) => {
+                return Err(VncError::AccessDenied(
+                    "The Mac does not offer the session that was chosen.".into(),
+                ))
+            }
+            // Nobody to ask (a headless caller): the separate session,
+            // which does not interrupt the person at the Mac.
+            None if can_separate => Wanted::Separate,
+            None => Wanted::Console,
+        },
     };
 
     let cmd = select::command_for(wanted, &info);
@@ -601,7 +634,7 @@ async fn choose_mac_session(
             Verdict::Granted => {
                 tracing::info!(status, "the Mac granted the session");
                 emit(events, mac_session_event(MacSessionEvent::Granted)).await?;
-                return Ok(());
+                return Ok(wanted);
             }
             Verdict::Pending => {
                 tracing::info!(status, "the Mac is waiting on the person at its screen");
@@ -956,7 +989,11 @@ pub(crate) async fn run_once(
     // Negotiate our pixel format and encoding preferences.
     let quality_settings = settings.quality.settings();
     use tokio::io::AsyncWriteExt;
-    if let Some(rekey) = apple_rekey {
+    if let Some(crate::apple::AppleStart {
+        rekey,
+        virtual_display,
+    }) = apple_rekey
+    {
         // Inside Apple's record layer every write is one record, so each
         // message goes out on its own. The native viewer sends no
         // SetPixelFormat; the server's own format is used when it is one the
@@ -968,7 +1005,9 @@ pub(crate) async fn run_once(
             wire_format(quality_settings.pixel_format, settings.quality, &caps)
         };
         caps.pixel_format = Some(pf);
-        for msg in crate::apple::opening_messages(server_init.width, server_init.height) {
+        let opening =
+            crate::apple::opening_messages(server_init.width, server_init.height, virtual_display);
+        for msg in opening {
             write_half
                 .write_all(&msg)
                 .await
@@ -1393,5 +1432,56 @@ mod tests {
             );
         }
         assert!(server.await.unwrap().is_some());
+    }
+
+    /// The session rule for a Mac that offers a choice (issue #104).
+    mod mac_session {
+        use super::super::{mac_session_rule, MacSessionRule};
+        use crate::apple::select::Wanted;
+        use crate::types::MacSessionChoice::{self, Ask, Separate, Share};
+
+        fn rule(pref: MacSessionChoice, in_use: bool, share: bool, separate: bool) -> MacSessionRule {
+            mac_session_rule(pref, in_use, share, separate)
+        }
+
+        #[test]
+        fn nobody_logged_in_takes_the_console_whatever_the_setting() {
+            for pref in [Ask, Share, Separate] {
+                assert_eq!(
+                    rule(pref, false, true, true),
+                    MacSessionRule::Take(Wanted::Console),
+                    "{pref:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn nobody_logged_in_and_no_console_allowed_takes_the_separate_session() {
+            assert_eq!(
+                rule(Ask, false, false, true),
+                MacSessionRule::Take(Wanted::Separate)
+            );
+        }
+
+        #[test]
+        fn nobody_logged_in_and_nothing_separate_still_asks_for_the_console() {
+            assert_eq!(
+                rule(Separate, false, false, false),
+                MacSessionRule::Take(Wanted::Console)
+            );
+        }
+
+        #[test]
+        fn someone_at_the_mac_follows_the_setting_or_asks() {
+            assert_eq!(rule(Share, true, true, true), MacSessionRule::Take(Wanted::Console));
+            assert_eq!(rule(Separate, true, true, true), MacSessionRule::Take(Wanted::Separate));
+            assert_eq!(rule(Ask, true, true, true), MacSessionRule::Ask);
+        }
+
+        #[test]
+        fn a_setting_the_mac_does_not_offer_asks_instead() {
+            assert_eq!(rule(Share, true, false, true), MacSessionRule::Ask);
+            assert_eq!(rule(Separate, true, true, false), MacSessionRule::Ask);
+        }
     }
 }

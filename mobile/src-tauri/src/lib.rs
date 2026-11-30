@@ -146,6 +146,7 @@ pub fn run() {
             commands::session::session_text,
             commands::session::session_key_combo,
             commands::session::session_credentials,
+            commands::session::session_choose_mac_session,
             commands::session::session_trust,
             commands::session::session_quality,
             commands::session::session_clipboard,
