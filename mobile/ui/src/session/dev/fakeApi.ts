@@ -412,6 +412,7 @@ export function makeFakeApi(params = new URLSearchParams(location.search)): Api 
     async sessionTrust(sessionId, _fp, _scheme, accept) {
       if (accept) await sessions.get(sessionId)?.afterTrust();
     },
+    async sessionChooseMacSession() {},
     async sessionQuality() {},
     async sessionClipboard(sessionId, text) {
       const s = sessions.get(sessionId);

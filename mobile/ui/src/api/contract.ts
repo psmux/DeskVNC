@@ -111,6 +111,14 @@ export type SessionEvent =
   | { sessionId: string; type: "boundary-route"; route: BoundaryRoute }
   /** Why the computer is not taking taps and keys, or null once it does again. */
   | { sessionId: string; type: "boundary-input"; trouble: string | null }
+  /**
+   * A Mac with someone at its screen offers a choice: ask them to share it,
+   * or a separate session of one's own. Answer with `sessionChooseMacSession`.
+   */
+  | { sessionId: string; type: "mac-session-choice"; consoleUser: string; canShare: boolean; canSeparate: boolean }
+  /** The Mac is waiting for its user to accept sharing their screen. */
+  | { sessionId: string; type: "mac-session-waiting"; consoleUser: string }
+  | { sessionId: string; type: "mac-session-granted" }
   | { sessionId: string; type: "error"; message: string }
   | { sessionId: string; type: "ended"; durationS: number };
 
@@ -198,6 +206,8 @@ export interface Api {
   sessionKeyCombo(sessionId: string, combo: KeyCombo): Promise<void>;
   sessionCredentials(sessionId: string, username: string | null, password: string | null, save: boolean): Promise<void>;
   sessionTrust(sessionId: string, fingerprint: string, scheme: string, accept: boolean): Promise<void>;
+  /** Answer `mac-session-choice`: true shares the screen of the person at the Mac. */
+  sessionChooseMacSession(sessionId: string, share: boolean): Promise<void>;
   sessionQuality(sessionId: string, quality: Quality): Promise<void>;
   sessionClipboard(sessionId: string, text: string): Promise<void>;
   sessionSnapshot(sessionId: string, rgba: Uint8Array, width: number, height: number): Promise<void>;

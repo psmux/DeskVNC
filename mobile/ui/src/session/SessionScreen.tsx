@@ -1142,6 +1142,65 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
           }}
         />
       ) : null}
+      {s.macChoice ? (
+        <SessionSheet
+          title={s.macChoice.consoleUser ? `${s.macChoice.consoleUser} is using this Mac` : "This Mac offers a choice"}
+          onClose={() => {
+            s.cancelCredentials();
+            void leave();
+          }}
+        >
+          <div className="dv-s-form">
+            <p className="dv-s-lead">
+              Ask them to share their screen, or log in to a separate session of your own. A separate session does not
+              disturb them.
+            </p>
+            {s.macChoice.canShare ? (
+              <button type="button" className="dv-s-big" onClick={() => s.chooseMacSession(true)}>
+                Ask to share their screen
+              </button>
+            ) : null}
+            {s.macChoice.canSeparate ? (
+              <button type="button" className={s.macChoice.canShare ? "dv-s-plain" : "dv-s-big"} onClick={() => s.chooseMacSession(false)}>
+                Log in separately
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="dv-s-plain"
+              onClick={() => {
+                s.cancelCredentials();
+                void leave();
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </SessionSheet>
+      ) : null}
+      {s.macWaiting && s.phase === "connecting" ? (
+        <SessionSheet
+          title={`Waiting for ${s.macWaiting}`}
+          onClose={() => {
+            s.cancelCredentials();
+            void leave();
+          }}
+        >
+          <div className="dv-s-form">
+            <p className="dv-s-lead">The Mac is asking {s.macWaiting} to share their screen. The picture appears once they accept.</p>
+            <button
+              type="button"
+              className="dv-s-plain"
+              onClick={() => {
+                s.cancelCredentials();
+                void leave();
+              }}
+            >
+              Cancel request
+            </button>
+          </div>
+        </SessionSheet>
+      ) : null}
       {askLeave ? (
         <SessionSheet title={`Leave ${name}?`} onClose={() => setAskLeave(false)}>
           <div className="dv-s-form">

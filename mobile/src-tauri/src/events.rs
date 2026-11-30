@@ -238,6 +238,39 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_session_choice_uses_the_desktop_keys() {
+        let v = event_json(
+            "s1",
+            &SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Choose {
+                console_user: "anna".into(),
+                can_share: true,
+                can_separate: false,
+            })),
+        )
+        .unwrap();
+        assert_eq!(v["type"], "mac-session-choice");
+        assert_eq!(v["consoleUser"], "anna");
+        assert_eq!(v["canShare"], true);
+        assert_eq!(v["canSeparate"], false);
+        assert_eq!(v["sessionId"], "s1");
+        let v = event_json(
+            "s1",
+            &SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Waiting {
+                console_user: "anna".into(),
+            })),
+        )
+        .unwrap();
+        assert_eq!(v["type"], "mac-session-waiting");
+        assert_eq!(v["consoleUser"], "anna");
+        let v = event_json(
+            "s1",
+            &SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Granted)),
+        )
+        .unwrap();
+        assert_eq!(v["type"], "mac-session-granted");
+    }
+
+    #[test]
     fn our_own_events() {
         let v = disconnected("s", "gone");
         assert_eq!(v["state"]["state"], "disconnected");

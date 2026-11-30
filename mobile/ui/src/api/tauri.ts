@@ -53,6 +53,7 @@ export const tauriApi: Api = {
     invoke<void>("session_credentials", { sessionId, username: username ?? undefined, password: password ?? undefined, save }),
   sessionTrust: (sessionId, fingerprint, scheme, accept) =>
     invoke<void>("session_trust", { sessionId, fingerprint, scheme, accept }),
+  sessionChooseMacSession: (sessionId, share) => invoke<void>("session_choose_mac_session", { sessionId, share }),
   sessionQuality: (sessionId, quality: Quality) => invoke<void>("session_quality", { sessionId, quality }),
   sessionClipboard: (sessionId, text) => invoke<void>("session_clipboard", { sessionId, text }),
   // RGBA body like the desktop capture_thumbnail, metadata in headers. Raw on

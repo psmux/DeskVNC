@@ -962,6 +962,18 @@ pub async fn session_disconnect(
 mod tests {
     use super::*;
 
+    /// The phone asks which session a Mac with someone at it should give,
+    /// as the desktop does, and no longer forces a separate one: on a Mac at
+    /// its login window that gave an empty virtual display (issue #104).
+    #[test]
+    fn a_vnc_connect_asks_which_mac_session() {
+        let o = options_for(Protocol::Vnc, "192.0.2.10", 5900);
+        assert_eq!(
+            o.vnc_options().map(|v| v.mac_session),
+            Some(remote_core::MacSessionChoice::Ask)
+        );
+    }
+
     #[test]
     fn connect_targets_parse_from_the_wire() {
         let t: ConnectTarget =
