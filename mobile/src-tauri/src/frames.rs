@@ -3,18 +3,21 @@
 //! Every update used to cross into the webview the moment it arrived, its
 //! JPEG tiles turned into RGBA first. Measured on an Android emulator against
 //! a TigerVNC desktop, a terminal scrolling full screen made 30 to 40 MB of
-//! RGBA a second, every message went through a fetch of its own that took 100
-//! to 430 ms, and Rust spent up to 290 ms of every second decoding JPEG. A
-//! phone is slower at both, so the picture fell further and further behind.
+//! RGBA a second, a message's fetch took up to 430 ms, and Rust spent up to
+//! 290 ms of every second decoding JPEG. Tauri queues whatever the webview has
+//! not fetched yet, so on a phone slower than the computer the picture fell
+//! further and further behind it.
 //!
 //! Now updates wait here until the webview has taken the messages before
 //! them (it says so with `session_frames_taken`, and at most
 //! [`MAX_IN_FLIGHT`] are on the way). Whatever arrived in between goes as one
 //! message, and a tile that a later tile paints over is dropped before
-//! anyone decodes or copies it. On Android the JPEG tiles go to the webview as
-//! JPEG, a tenth of the bytes, and its own decoder takes them off the main
-//! thread. Elsewhere they are decoded here first, as before (see
-//! `framing::decode_jpeg_rects` for why).
+//! anyone decodes or copies it.
+//!
+//! JPEG tiles are still decoded here, only the ones that will show. Handing
+//! them to the webview as JPEG halved the bytes, but its decode and upload
+//! held the main thread for up to 290 ms a message on the same emulator,
+//! where taps and keys wait (see also `framing::decode_jpeg_rects`).
 //!
 //! Order is kept: a CopyRect reads what is under it and an H.264 rect feeds a
 //! decoder that needs every frame, so nothing before either is ever dropped.
@@ -32,10 +35,9 @@ pub const MAX_IN_FLIGHT: u32 = 2;
 /// again.
 pub const TAKEN_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Whether JPEG tiles cross to the webview as JPEG. Android's WebView decodes
-/// them off its main thread, and its IPC is the slow part; a WKWebView or a
-/// desktop webview decodes them on the main thread, so there Rust does it.
-pub const JPEG_TO_WEBVIEW: bool = cfg!(target_os = "android");
+/// Whether JPEG tiles cross to the webview as JPEG. Off: see the module
+/// comment for what that cost on Android.
+pub const JPEG_TO_WEBVIEW: bool = false;
 
 pub struct FramePump {
     /// Rects waiting for the webview, oldest first.
