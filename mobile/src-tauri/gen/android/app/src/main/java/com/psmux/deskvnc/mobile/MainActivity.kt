@@ -54,6 +54,12 @@ class MainActivity : TauriActivity() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = lightBackdrop
         controller.isAppearanceLightNavigationBars = lightBackdrop
+        // What shows past the page while the WebView resizes, as it does
+        // when the keyboard closes: the backdrop the page just named, not the
+        // WebView's default white.
+        val backdrop = if (lightBackdrop) 0xFFF4F5F7.toInt() else 0xFF000000.toInt()
+        window.decorView.setBackgroundColor(backdrop)
+        webView?.setBackgroundColor(backdrop)
       }
     }
   }

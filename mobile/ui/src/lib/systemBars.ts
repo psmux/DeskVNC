@@ -51,13 +51,32 @@ export function sessionCoversDark(phase: "connecting" | "connected" | "error" | 
 const covers = new Set<symbol>();
 const coverListeners = new Set<() => void>();
 
+/**
+ * The page's own background follows the cover too. When the phone keyboard
+ * closes, Android hands the WebView its full height before the page has laid
+ * out at it, and for a moment the strip the keyboard left showed the body's
+ * light theme background: a white panel over the bottom of the session.
+ * With the class on the root element that strip is as dark as the stage.
+ */
+export const DARK_COVER_CLASS = "dv-dark-cover";
+
+function paintRoot(): void {
+  try {
+    document.documentElement.classList.toggle(DARK_COVER_CLASS, covers.size > 0);
+  } catch {
+    // No document (tests in node); nothing to paint.
+  }
+}
+
 /** Say a dark cover is up. Call the function it returns when it is gone. */
 export function holdDarkCover(): () => void {
   const token = Symbol("dark cover");
   covers.add(token);
+  paintRoot();
   coverListeners.forEach((fn) => fn());
   return () => {
     if (!covers.delete(token)) return;
+    paintRoot();
     coverListeners.forEach((fn) => fn());
   };
 }

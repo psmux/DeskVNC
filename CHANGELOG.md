@@ -36,6 +36,11 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   gave up on the connection (about two minutes against TigerVNC) is now
   sent on a fresh connection. The app used to reconnect, ask for the
   password again and drop what had been typed.
+* Phone app: closing the phone keyboard no longer leaves a white panel
+  over the bottom of the session for a moment. The page and the Android
+  WebView behind it now take the session's black while the session is on
+  screen, so the strip the keyboard leaves is black until the page catches
+  up.
 
 ## [0.36.10] (2026-11-29)
 
