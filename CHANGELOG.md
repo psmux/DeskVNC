@@ -10,6 +10,25 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* The phone app fell behind a busy VNC desktop (issue #104). Every update
+  went to the app's screen as its own message, with its JPEG tiles turned
+  into raw pixels first, and Android takes each message through a fetch of
+  its own. Against a TigerVNC desktop on an Android emulator a terminal
+  scrolling full screen made 30 to 40 MB of pixels a second, one message
+  could take 430 ms to arrive, and whatever the screen had not taken yet
+  waited in a queue. On a phone slower than the computer that queue only
+  grew, so the picture showed the computer as it had been seconds before.
+  Now at most two messages are on the way. Updates that arrive in between
+  are merged into the next one, and a tile that a later tile paints over is
+  dropped before it is decoded or copied, so a slow phone shows fewer,
+  newer pictures instead of every old one in turn.
+* On the phone, the SSH key passphrase is checked while it is typed. It was
+  only checked when the field lost focus, and Android's back key hides the
+  keyboard without that, so "protected by a passphrase" could stay on
+  screen after the right one was typed.
+
 ## [0.36.10] (2026-11-29)
 
 ### Added
