@@ -74,7 +74,10 @@ mod tests {
 
     #[test]
     fn nothing_stable_means_none() {
-        let list = vec![release("v1.0.0", true, false), release("v1.0.0-beta", false, false)];
+        let list = vec![
+            release("v1.0.0", true, false),
+            release("v1.0.0-beta", false, false),
+        ];
         assert_eq!(latest_stable(&list), None);
         assert_eq!(latest_stable(&[]), None);
     }

@@ -54,9 +54,7 @@ mod tests {
         assert!(!is_release_page(
             "https://github.com/someone/DeskVNC/releases/tag/v1"
         ));
-        assert!(!is_release_page(
-            "http://github.com/psmux/DeskVNC/releases"
-        ));
+        assert!(!is_release_page("http://github.com/psmux/DeskVNC/releases"));
         assert!(!is_release_page(
             "https://github.com/psmux/DeskVNC/releases.example.com/tag/v1"
         ));
