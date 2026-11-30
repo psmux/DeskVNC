@@ -341,15 +341,12 @@ fn options_for(protocol: Protocol, address: &str, port: u16) -> ConnectOptions {
         port
     };
     match protocol {
-        Protocol::Vnc => {
-            let mut options = ConnectOptions::vnc(address, port);
-            // This app has no picker for a Mac's choice between the screen of
-            // the person at it and a session of one's own, so it keeps taking
-            // the separate session rather than waiting on a question it
-            // cannot show.
-            options.vnc_mut().mac_session = remote_core::MacSessionChoice::Separate;
-            options
-        }
+        // A Mac with someone at its screen asks which session to take, as on
+        // the desktop: the session screen shows the choice and answers with
+        // `session_choose_mac_session`. Forcing a separate session here gave
+        // a Mac at its login window an empty virtual display, a black
+        // screen (issue #104).
+        Protocol::Vnc => ConnectOptions::vnc(address, port),
         Protocol::Rdp => ConnectOptions::rdp(address, port),
         // The port rides along, as on the desktop: zero adds nothing.
         Protocol::Boundary => ConnectOptions {
@@ -855,6 +852,20 @@ impl From<Quality> for QualityPreset {
     }
 }
 
+/// Answer `mac-session-choice`: `share` asks the person at the Mac to share
+/// their screen, otherwise a separate session of one's own. Cancelling is
+/// `session_credentials` with nothing, as for a sign in.
+#[tauri::command]
+pub async fn session_choose_mac_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    share: bool,
+) -> Result<(), String> {
+    state
+        .send(&session_id, ClientCommand::ChooseMacSession { share })
+        .await
+}
+
 #[tauri::command]
 pub async fn session_quality(
     state: State<'_, AppState>,
@@ -1026,6 +1037,18 @@ pub async fn session_disconnect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The phone asks which session a Mac with someone at it should give,
+    /// as the desktop does, and no longer forces a separate one: on a Mac at
+    /// its login window that gave an empty virtual display (issue #104).
+    #[test]
+    fn a_vnc_connect_asks_which_mac_session() {
+        let o = options_for(Protocol::Vnc, "192.0.2.10", 5900);
+        assert_eq!(
+            o.vnc_options().map(|v| v.mac_session),
+            Some(remote_core::MacSessionChoice::Ask)
+        );
+    }
 
     #[test]
     fn connect_targets_parse_from_the_wire() {

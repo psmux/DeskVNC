@@ -24,6 +24,7 @@
     "allow-session-key-combo",
     "allow-session-frames-taken",
     "allow-session-credentials",
+    "allow-session-choose-mac-session",
     "allow-session-trust",
     "allow-session-quality",
     "allow-session-clipboard",

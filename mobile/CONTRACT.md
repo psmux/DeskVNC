@@ -54,6 +54,7 @@ that does not resolve, gives `[]`, not an error. It never authenticates.
 | `session_frames_taken` | `{ sessionId, count }` | nothing. The screen took `count` frame messages. Rust keeps at most two on the way and holds newer pixels until one is taken, so a slow screen gets the newest picture instead of a backlog |
 | `session_credentials` | `{ sessionId, username?, password?, save }` | nothing. Answers `credentials-required` |
 | `session_trust` | `{ sessionId, fingerprint, scheme, accept }` | nothing. Answers `certificate-prompt` |
+| `session_choose_mac_session` | `{ sessionId, share }` | nothing. Answers `mac-session-choice`: `share` asks the person at the Mac to share their screen, otherwise a separate session |
 | `session_quality` | `{ sessionId, quality: "auto" \| "speed" \| "balanced" \| "quality" }` | nothing |
 | `session_clipboard` | `{ sessionId, text }` | nothing |
 | `session_snapshot` | RGBA body (raw, or base64 text on Android), headers `x-session-id`, `x-width`, `x-height` | nothing. Saves the thumbnail for the host card |
@@ -94,7 +95,10 @@ exact byte layout of `src-tauri/FRAME_FORMAT.md`.
 flat, with `sessionId` and `type`. The phone UI handles at least:
 `state-changed`, `desktop-resize`, `desktop-name`, `cursor-position`,
 `clipboard-text`, `certificate-prompt`, `credentials-required`, `stats`,
-`error`, `ended`, and for Boundary `boundary-route`, `{ route: "direct" | "relay" }`,
+`error`, `ended`, for a Mac with someone at it `mac-session-choice`,
+`{ consoleUser, canShare, canSeparate }` (which session to take),
+`mac-session-waiting`, `{ consoleUser }` (the Mac waits for that person to
+accept) and `mac-session-granted`, and for Boundary `boundary-route`, `{ route: "direct" | "relay" }`,
 and `boundary-input`, `{ trouble: string | null }`: why the computer is not taking
 taps and keys (a Mac at its lock screen, say), or null once it does again.
 

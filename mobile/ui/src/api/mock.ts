@@ -354,6 +354,9 @@ export function createMockSessions(describe: (hostId: string) => { name: string;
       if (accept) s.answer?.(true);
       else endSession(s, "You chose not to trust this computer.");
     },
+    async sessionChooseMacSession(sessionId: string) {
+      sessionFor(sessionId);
+    },
     async sessionQuality(sessionId: string) {
       sessionFor(sessionId);
     },
