@@ -16,6 +16,7 @@ pub mod rdpfile;
 pub mod session;
 pub mod ssh;
 pub mod support;
+pub mod updates;
 
 /// Run a blocking storage/keychain closure off the async runtime and flatten
 /// both the join error and the inner error into a display `String`.

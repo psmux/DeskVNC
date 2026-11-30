@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useSettings, type LocalCursor, type ThemeChoice } from "../state/SettingsContext";
 import { useSessions } from "../state/SessionsContext";
-import { ALLOW_MULTIPLE_SESSIONS_KEY, safeInvoke } from "../lib/tauri";
+import { ALLOW_MULTIPLE_SESSIONS_KEY, openExternal, safeInvoke } from "../lib/tauri";
 import {
   credentialStatus,
   describeCredentialStore,
@@ -40,13 +40,28 @@ import {
 } from "../lib/rdpDefaults";
 import { classNames } from "../lib/util";
 import { IconX } from "../components/icons";
-import { LANGUAGES, useT, type LanguagePreference } from "../i18n";
+import { LANGUAGES, formatDate, tn, useT, type LanguagePreference } from "../i18n";
+import {
+  AUTO_CHECK_KEY,
+  AUTO_INSTALL_KEY,
+  actions,
+  checkForUpdates,
+  discardUpdate,
+  downloadUpdate,
+  headline,
+  offersAutoInstall,
+  onUpdateStatus,
+  outcomeLine,
+  readUpdateStatus,
+  restartToUpdate,
+  type UpdateStatus,
+} from "../lib/updates";
 import { chooseLanguage, readLanguageState } from "../i18n/preference";
 
 const TABS = [
-  "General", "Appearance", "Connections", "Session", "Input", "Clipboard", "Files", "Security", "Network", "Agents",
+  "General", "Appearance", "Connections", "Session", "Input", "Clipboard", "Files", "Security", "Network", "Updates", "Agents",
 ] as const;
-type Tab = (typeof TABS)[number];
+export type Tab = (typeof TABS)[number];
 
 /**
  * Tabs that only exist when there is something behind them.
@@ -191,9 +206,19 @@ function useRdpResolutionDefault(): [RdpResolution, (v: RdpResolution) => void] 
   return [v, set];
 }
 
-export function Preferences({ onClose }: { onClose: () => void }): ReactNode {
+export function Preferences({
+  onClose,
+  initialTab = "General",
+  checkForUpdates = false,
+}: {
+  onClose: () => void;
+  initialTab?: Tab;
+  /** Start a check as the Updates tab opens (Check for Updates in the menu). */
+  checkForUpdates?: boolean;
+}): ReactNode {
   const t = useT();
-  const [tab, setTab] = useState<Tab>("General");
+  const [tab, setTab] = useState<Tab>(initialTab);
+  useEffect(() => setTab(initialTab), [initialTab]);
   const { settings, update } = useSettings();
   // The same toggle as the Library header, one source of truth, and flipping
   // it here broadcasts to session windows exactly the same way.
@@ -249,6 +274,7 @@ export function Preferences({ onClose }: { onClose: () => void }): ReactNode {
     Files: t("Files"),
     Security: t("Security"),
     Network: t("Network"),
+    Updates: t("Updates"),
     Agents: t("Agents"),
   };
   const themeLabel: Record<ThemeChoice, string> = {
@@ -714,6 +740,7 @@ export function Preferences({ onClose }: { onClose: () => void }): ReactNode {
                 />
               </>
             ) : null}
+            {tab === "Updates" ? <UpdatesSettings checkNow={checkForUpdates} /> : null}
             {tab === "Agents" && plane.on ? (
               <>
                 <Toggle
@@ -800,6 +827,156 @@ function Choice<T extends string>({
         ))}
       </div>
     </div>
+  );
+}
+
+/**
+ * Updates: the installed version, a check, what it found with a link to the
+ * release notes, and the two switches.
+ *
+ * Rust holds all of the state and pushes it on `update://status`, so this
+ * shows the same thing in every window and after a check the scheduler ran.
+ */
+function UpdatesSettings({ checkNow }: { checkNow: boolean }): ReactNode {
+  const t = useT();
+  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const [openSessions, setOpenSessions] = useState<number | null>(null);
+  const [autoCheck, setAutoCheck] = useAppSetting(AUTO_CHECK_KEY, true);
+  const [autoInstall, setAutoInstall] = useAppSetting(AUTO_INSTALL_KEY, false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void readUpdateStatus().then((s) => {
+      if (!cancelled && s) setStatus(s);
+    });
+    void onUpdateStatus((s) => setStatus(s)).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    if (checkNow) {
+      void checkForUpdates().then((s) => {
+        if (!cancelled && s) setStatus(s);
+      });
+    }
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [checkNow]);
+
+  const run = (call: () => Promise<UpdateStatus | null>): void => {
+    void call().then((s) => {
+      if (s) setStatus(s);
+    });
+  };
+
+  const restart = (): void => {
+    // Restarting closes every session, so say how many first.
+    if (openSessions === null) {
+      void safeInvoke<unknown[]>("list_active_sessions", undefined, []).then((rows) => {
+        const count = Array.isArray(rows) ? rows.length : 0;
+        if (count === 0) void restartToUpdate();
+        else setOpenSessions(count);
+      });
+      return;
+    }
+    void restartToUpdate();
+  };
+
+  if (!status) {
+    return <p className="text-sm text-tertiary">{t("Update information is not available in this window.")}</p>;
+  }
+  const can = actions(status);
+  const outcome = outcomeLine(status);
+  const busy = status.checking || status.downloading !== null;
+
+  return (
+    <>
+      <div>
+        <p className="text-sm font-medium text-primary">
+          {t("Installed version {version}", { version: status.currentVersion })}
+        </p>
+        {status.latest ? (
+          <p className="text-xs text-tertiary">
+            {t("Newest release: version {version}", { version: status.latest.version })}
+          </p>
+        ) : null}
+        {status.checkedAt !== null ? (
+          <p className="text-xs text-tertiary">
+            {t("Last checked {when}", { when: formatDate(status.checkedAt * 1000) })}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="space-y-2">
+        <p className="text-sm text-primary" role="status" aria-live="polite">
+          {headline(status)}
+        </p>
+        {status.error && !status.checking && !status.downloading ? (
+          // The technical reason, for a bug report or a network admin.
+          <p className="break-all font-mono text-2xs text-tertiary">{status.error.detail}</p>
+        ) : null}
+        {outcome ? <p className="text-xs text-secondary">{outcome}</p> : null}
+        {can.elsewhere ? <p className="text-xs text-secondary">{can.elsewhere}</p> : null}
+        {openSessions !== null ? (
+          <p className="text-xs text-secondary">
+            {tn(openSessions, "{count} session is open. Restarting closes it.", "{count} sessions are open. Restarting closes them.")}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => run(checkForUpdates)}>
+            {t("Check for updates")}
+          </button>
+          {can.download ? (
+            <button type="button" className="btn-primary" onClick={() => run(downloadUpdate)}>
+              {t("Download and install")}
+            </button>
+          ) : null}
+          {can.restart ? (
+            <button type="button" className="btn-primary" onClick={restart}>
+              {openSessions !== null ? t("Restart anyway") : t("Restart now to update")}
+            </button>
+          ) : null}
+          {can.discard ? (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                setOpenSessions(null);
+                run(discardUpdate);
+              }}
+            >
+              {t("Cancel the update")}
+            </button>
+          ) : null}
+          {can.notes ? (
+            <button type="button" className="btn-secondary" onClick={() => void openExternal(can.notes ?? status.releasesPage)}>
+              {t("Release notes")}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <SectionHeading>{t("Automatic updates")}</SectionHeading>
+      <Toggle
+        label={t("Automatically check for updates")}
+        description={t("Once a day, ask GitHub whether a new stable release is out, and tell you when one is. Nothing about you or this computer is sent.")}
+        value={autoCheck}
+        onChange={setAutoCheck}
+      />
+      {offersAutoInstall(status) ? (
+        <Toggle
+          label={t("Download and install updates automatically")}
+          description={t("Download a new release in the background, check its checksum and signature, and install it when you quit DeskVNCViewer or the next time it starts. A session that is open is never interrupted. Saved computers, settings and dvv.exe are kept.")}
+          value={autoInstall && autoCheck}
+          onChange={(v) => {
+            setAutoInstall(v);
+            if (v && !autoCheck) setAutoCheck(true);
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 

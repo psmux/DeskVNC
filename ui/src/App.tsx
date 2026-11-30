@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SettingsProvider, useSettings } from "./state/SettingsContext";
-import { ToastProvider } from "./state/ToastContext";
+import { ToastProvider, useToasts } from "./state/ToastContext";
 import { CredentialUnlockHost } from "./components/CredentialUnlock";
 import { HostsProvider, useHosts } from "./state/HostsContext";
 import { DiscoveryProvider } from "./state/DiscoveryContext";
@@ -9,7 +9,8 @@ import { AgentActivityProvider, useAgentActivity } from "./state/AgentActivityCo
 import { TabsProvider, useTabs } from "./state/TabsContext";
 import { Library } from "./screens/Library";
 import { Session } from "./screens/Session";
-import { Preferences } from "./screens/Preferences";
+import { Preferences, type Tab as PrefsTab } from "./screens/Preferences";
+import { onUpdateAvailable } from "./lib/updates";
 import { About } from "./screens/About";
 import { Onboarding } from "./screens/Onboarding";
 import { TabStrip, tabPanelId } from "./components/TabStrip";
@@ -121,7 +122,36 @@ function MainShell(): ReactNode {
   const t = useT();
   const { settings } = useSettings();
   const [prefsOpen, setPrefsOpen] = useState(false);
+  // Which tab Preferences opens on, and whether it checks for updates as it
+  // does: Check for Updates in the menu opens it at Updates and checks.
+  const [prefsTab, setPrefsTab] = useState<PrefsTab>("General");
+  const [prefsCheck, setPrefsCheck] = useState(false);
+  const openPrefs = useCallback((tab: PrefsTab = "General", check = false) => {
+    setPrefsTab(tab);
+    setPrefsCheck(check);
+    setPrefsOpen(true);
+  }, []);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const { push: pushToast } = useToasts();
+  // A new release found by the daily check: the system notification may be
+  // switched off, so the window says it too, with the way to it.
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void onUpdateAvailable(({ version }) => {
+      pushToast("info", t("DeskVNCViewer {version} is available", { version }), {
+        label: t("View"),
+        run: () => openPrefs("Updates"),
+      });
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [pushToast, openPrefs, t]);
   const [autoAddDiscoveredId, setAutoAddDiscoveredId] = useState<string | null>(null);
   const [skippedOnboarding, setSkippedOnboarding] = useState(false);
   const {
@@ -194,7 +224,8 @@ function MainShell(): ReactNode {
     let cancelled = false;
     void safeListen<{ id: string }>("menu://action", ({ id }) => {
       if (id === "menu:about") setAboutOpen(true);
-      else if (id === "menu:settings") setPrefsOpen(true);
+      else if (id === "menu:settings") openPrefs();
+      else if (id === "menu:check-updates") openPrefs("Updates", true);
       else if (id === "menu:tab:next") selectRelative(1);
       else if (id === "menu:tab:prev") selectRelative(-1);
       else if (id === "menu:tab:close") closeActive();
@@ -243,7 +274,7 @@ function MainShell(): ReactNode {
       cancelled = true;
       unlisten?.();
     };
-  }, [selectRelative, closeActive, select, split, cycleFocus, evenOut, closePane, arrange, toggleZoom]);
+  }, [selectRelative, closeActive, select, split, cycleFocus, evenOut, closePane, arrange, toggleZoom, openPrefs]);
 
   /**
    * With the library in front there is no session for the View and Session
@@ -467,7 +498,7 @@ function MainShell(): ReactNode {
       <div className="relative min-h-0 flex-1">
         <Pane visible={libraryInFront} id={tabPanelId(null)} label={t("Library")}>
           <Library
-            onOpenPreferences={() => setPrefsOpen(true)}
+            onOpenPreferences={() => openPrefs()}
             onOpenAbout={() => setAboutOpen(true)}
             autoAddDiscoveredId={autoAddDiscoveredId}
             onAutoAddHandled={() => setAutoAddDiscoveredId(null)}
@@ -496,7 +527,16 @@ function MainShell(): ReactNode {
       */}
       <AgentRequests />
 
-      {prefsOpen ? <Preferences onClose={() => setPrefsOpen(false)} /> : null}
+      {prefsOpen ? (
+        <Preferences
+          initialTab={prefsTab}
+          checkForUpdates={prefsCheck}
+          onClose={() => {
+            setPrefsOpen(false);
+            setPrefsCheck(false);
+          }}
+        />
+      ) : null}
       {aboutOpen ? <About onClose={() => setAboutOpen(false)} /> : null}
     </div>
   );
