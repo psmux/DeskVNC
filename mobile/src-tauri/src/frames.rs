@@ -32,8 +32,13 @@ pub const MAX_IN_FLIGHT: u32 = 2;
 /// again.
 pub const TAKEN_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Past this many separate changed regions, send the box around them.
+/// Past this many separate changed regions, they are kept as tiles instead.
 const MAX_DIRTY: usize = 32;
+
+/// Tile edge, in pixels, once the changes are kept as tiles. A box around
+/// scattered changes would resend the whole screen; tiles resend only the
+/// parts that changed, rounded out to this.
+const TILE: u16 = 32;
 
 pub struct FramePump {
     width: u16,
@@ -42,6 +47,8 @@ pub struct FramePump {
     screen: Vec<u8>,
     /// Changed since the last message, no rect inside another.
     dirty: Vec<Rect>,
+    /// Changed tiles, once there were too many regions to list.
+    tiles: Option<Vec<bool>>,
     in_flight: u32,
     last_sent: Option<Instant>,
     /// H.264 seen: every update goes straight through.
@@ -63,6 +70,7 @@ impl FramePump {
             height: 0,
             screen: Vec::new(),
             dirty: Vec::new(),
+            tiles: None,
             in_flight: 0,
             last_sent: None,
             passthrough: false,
@@ -77,6 +85,7 @@ impl FramePump {
         self.height = height;
         self.screen = vec![0; usize::from(width) * usize::from(height) * 4];
         self.dirty.clear();
+        self.tiles = None;
     }
 
     pub fn is_passthrough(&self) -> bool {
@@ -176,16 +185,94 @@ impl FramePump {
         Some(Rect::new(r.x, r.y, w, h))
     }
 
+    fn tile_cols(&self) -> usize {
+        usize::from(self.width).div_ceil(usize::from(TILE))
+    }
+
+    fn tile_rows(&self) -> usize {
+        usize::from(self.height).div_ceil(usize::from(TILE))
+    }
+
     fn mark(&mut self, r: Rect) {
+        if self.tiles.is_some() {
+            self.mark_tiles(r);
+            return;
+        }
         if self.dirty.iter().any(|d| contains(d, &r)) {
             return;
         }
         self.dirty.retain(|d| !contains(&r, d));
         self.dirty.push(r);
         if self.dirty.len() > MAX_DIRTY {
-            let all = self.dirty.iter().fold(r, |a, b| union(&a, b));
-            self.dirty = vec![all];
+            self.tiles = Some(vec![false; self.tile_cols() * self.tile_rows()]);
+            for d in std::mem::take(&mut self.dirty) {
+                self.mark_tiles(d);
+            }
         }
+    }
+
+    fn mark_tiles(&mut self, r: Rect) {
+        let cols = self.tile_cols();
+        let t = usize::from(TILE);
+        let (x0, y0) = (usize::from(r.x) / t, usize::from(r.y) / t);
+        let x1 = (usize::from(r.x) + usize::from(r.width)).div_ceil(t);
+        let y1 = (usize::from(r.y) + usize::from(r.height)).div_ceil(t);
+        if let Some(tiles) = self.tiles.as_mut() {
+            for ty in y0..y1 {
+                for tx in x0..x1 {
+                    if let Some(cell) = tiles.get_mut(ty * cols + tx) {
+                        *cell = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The changed tiles as rects: runs along each row of tiles, and a run
+    /// carried down while the rows below repeat it exactly.
+    fn tile_rects(&self, tiles: &[bool]) -> Vec<Rect> {
+        let (cols, rows) = (self.tile_cols(), self.tile_rows());
+        let t = usize::from(TILE);
+        let mut open: Vec<(usize, usize, usize, usize)> = Vec::new();
+        let mut out = Vec::new();
+        for ty in 0..rows {
+            let mut runs = Vec::new();
+            let mut tx = 0;
+            while tx < cols {
+                if tiles[ty * cols + tx] {
+                    let start = tx;
+                    while tx < cols && tiles[ty * cols + tx] {
+                        tx += 1;
+                    }
+                    runs.push((start, tx));
+                } else {
+                    tx += 1;
+                }
+            }
+            let mut next = Vec::new();
+            for (a, b, top, _) in open.drain(..) {
+                if let Some(i) = runs.iter().position(|&(ra, rb)| ra == a && rb == b) {
+                    runs.remove(i);
+                    next.push((a, b, top, ty + 1));
+                } else {
+                    out.push((a, b, top, ty));
+                }
+            }
+            for (a, b) in runs {
+                next.push((a, b, ty, ty + 1));
+            }
+            open = next;
+        }
+        out.extend(open.into_iter().map(|(a, b, top, _)| (a, b, top, rows)));
+        out.into_iter()
+            .filter_map(|(a, b, top, bottom)| {
+                let x = a * t;
+                let y = top * t;
+                let w = (b * t).min(usize::from(self.width)) - x;
+                let h = (bottom * t).min(usize::from(self.height)) - y;
+                (w > 0 && h > 0).then(|| Rect::new(x as u16, y as u16, w as u16, h as u16))
+            })
+            .collect()
     }
 
     /// The webview took a message.
@@ -207,12 +294,12 @@ impl FramePump {
     }
 
     pub fn has_dirty(&self) -> bool {
-        !self.dirty.is_empty()
+        !self.dirty.is_empty() || self.tiles.is_some()
     }
 
     /// The next message, when there is something to send and room for it.
     pub fn next(&mut self, now: Instant) -> Option<(Vec<DecodedRect>, Rect)> {
-        if self.passthrough || self.dirty.is_empty() || !self.may_send(now) {
+        if self.passthrough || !self.has_dirty() || !self.may_send(now) {
             return None;
         }
         let rects = self.take_dirty()?;
@@ -232,11 +319,15 @@ impl FramePump {
     }
 
     fn take_dirty(&mut self) -> Option<Vec<DecodedRect>> {
-        if self.dirty.is_empty() {
+        let regions = match self.tiles.take() {
+            Some(tiles) => self.tile_rects(&tiles),
+            None => std::mem::take(&mut self.dirty),
+        };
+        if regions.is_empty() {
             return None;
         }
         let stride = usize::from(self.width) * 4;
-        let rects = std::mem::take(&mut self.dirty)
+        let rects = regions
             .into_iter()
             .map(|r| {
                 let row = usize::from(r.width) * 4;
@@ -435,13 +526,41 @@ mod tests {
     }
 
     #[test]
-    fn many_small_changes_collapse_to_the_box_around_them() {
+    fn many_scattered_changes_send_their_tiles_not_the_whole_screen() {
         let mut p = FramePump::new();
-        p.resize(200, 200);
-        let rects = (0..40u16).map(|i| solid(i * 4, i * 4, 2, 2, 1)).collect();
+        p.resize(640, 640);
+        // Forty small changes down the diagonal.
+        let rects = (0..40u16).map(|i| solid(i * 16, i * 16, 2, 2, 1)).collect();
         p.apply(vec![rects]);
         let (out, _) = p.next(Instant::now()).unwrap();
-        assert!(out.len() <= MAX_DIRTY);
+        let area: usize = out
+            .iter()
+            .map(|r| usize::from(r.rect.width) * usize::from(r.rect.height))
+            .sum();
+        // Twenty diagonal tiles of 32 by 32, far from the 640 by 640 box.
+        assert_eq!(area, 20 * 32 * 32);
+        for r in &out {
+            match &r.payload {
+                RectPayload::Rgba(px) => {
+                    assert_eq!(px.len(), usize::from(r.rect.width) * usize::from(r.rect.height) * 4)
+                }
+                _ => panic!("rgba"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_width_band_of_tiles_goes_as_one_rect() {
+        let mut p = FramePump::new();
+        p.resize(100, 100);
+        let rects = (0..40u16).map(|i| solid((i % 10) * 10, 30 + (i / 10) * 5, 3, 3, 1)).collect();
+        p.apply(vec![rects]);
+        let (out, _) = p.next(Instant::now()).unwrap();
+        // Rows 30 to 48 touch tile rows 0 and 1, and columns 0 to 93 touch
+        // tile columns 0 to 2, the same run in both rows.
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].rect, Rect::new(0, 0, 96, 64));
+        assert!(p.next(Instant::now()).is_none());
     }
 
     #[test]
