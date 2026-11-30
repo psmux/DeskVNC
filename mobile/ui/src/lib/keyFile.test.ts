@@ -1,5 +1,48 @@
-import { describe, expect, it } from "vitest";
-import { keyCheckWords, MAX_KEY_BYTES, readKeyFile, type PickedFile } from "./keyFile";
+import { describe, expect, it, vi } from "vitest";
+import { keyCheckWords, latestAfterPause, MAX_KEY_BYTES, readKeyFile, type PickedFile } from "./keyFile";
+
+describe("latestAfterPause", () => {
+  it("checks once typing stops, with what was typed last", async () => {
+    vi.useFakeTimers();
+    const seen: string[] = [];
+    const c = latestAfterPause(async (pass: string) => pass, (r) => seen.push(r), 600);
+    c.soon("w");
+    c.soon("wr");
+    c.soon("wrong");
+    await vi.advanceTimersByTimeAsync(599);
+    expect(seen).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen).toEqual(["wrong"]);
+    vi.useRealTimers();
+  });
+
+  it("drops an answer that a newer check overtook", async () => {
+    const seen: string[] = [];
+    const gates: Record<string, () => void> = {};
+    const c = latestAfterPause(
+      (pass: string) => new Promise<string>((done) => (gates[pass] = () => done(pass))),
+      (r) => seen.push(r),
+    );
+    const slow = c.now("old");
+    const fast = c.now("new");
+    gates.new();
+    await fast;
+    gates.old();
+    await slow;
+    expect(seen).toEqual(["new"]);
+  });
+
+  it("says nothing after it is cancelled", async () => {
+    vi.useFakeTimers();
+    const seen: string[] = [];
+    const c = latestAfterPause(async (pass: string) => pass, (r) => seen.push(r), 100);
+    c.soon("x");
+    c.cancel();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(seen).toEqual([]);
+    vi.useRealTimers();
+  });
+});
 
 function file(name: string, bytes: Uint8Array | string, size?: number): PickedFile & { reads: number } {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;

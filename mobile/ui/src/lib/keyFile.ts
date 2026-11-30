@@ -43,6 +43,46 @@ export async function readKeyFile(file: PickedFile): Promise<KeyFileRead> {
   return { text: text.replace(/^﻿/, "") };
 }
 
+/**
+ * Runs the last call it was given once calls stop for `ms`, and only lets
+ * the answer to the newest call through. A passphrase is checked while it is
+ * typed this way: Android's back key hides the keyboard without leaving the
+ * field, so waiting for the field to lose focus could leave "protected by a
+ * passphrase" on screen after the right one was typed.
+ */
+export function latestAfterPause<A extends unknown[], R>(
+  run: (...args: A) => Promise<R>,
+  apply: (result: R) => void,
+  ms = 600,
+): { soon(...args: A): void; now(...args: A): Promise<void>; cancel(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let seq = 0;
+  const now = async (...args: A): Promise<void> => {
+    clearTimeout(timer);
+    timer = undefined;
+    const mine = ++seq;
+    let result: R;
+    try {
+      result = await run(...args);
+    } catch {
+      return;
+    }
+    if (mine === seq) apply(result);
+  };
+  return {
+    soon(...args: A) {
+      clearTimeout(timer);
+      timer = setTimeout(() => void now(...args), ms);
+    },
+    now,
+    cancel() {
+      clearTimeout(timer);
+      timer = undefined;
+      seq++;
+    },
+  };
+}
+
 /** What to tell the person about a checked key; null when there is nothing to say. */
 export function keyCheckWords(check: KeyCheck, fileName?: string): { words: string; problem: boolean } | null {
   const what = fileName ?? "This key";

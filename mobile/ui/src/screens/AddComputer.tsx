@@ -17,7 +17,7 @@ import { clipboardMessage, readClipboard } from "../lib/clipboard";
 import { LAYER, useBack } from "../lib/back";
 import { formatCode } from "../lib/code";
 import { haptic } from "../lib/haptics";
-import { keyCheckWords, readKeyFile } from "../lib/keyFile";
+import { keyCheckWords, latestAfterPause, readKeyFile } from "../lib/keyFile";
 import { boundaryKind, canContinue, newWizard, reduceWizard, STEPS, toDraft, tunnelSecret, type TunnelForm, type WizardState } from "../lib/wizard";
 import { useApp } from "../state/app";
 import { SWATCHES, swatch } from "../theme/palette";
@@ -381,13 +381,15 @@ function TunnelFields({ t, address, patch }: { t: TunnelForm; address: string; p
   const fileRef = useRef<HTMLInputElement>(null);
   // Say at once what is wrong with a picked or pasted key, rather than at
   // the next connect.
-  const checkKey = async (key: string, passphrase: string, fileName?: string): Promise<void> => {
-    try {
-      setKeyNote(keyCheckWords(await api.sshKeyCheck(key, passphrase || null), fileName));
-    } catch {
-      setKeyNote(null);
-    }
-  };
+  const checker = useRef(
+    latestAfterPause(
+      async (key: string, passphrase: string, fileName?: string) =>
+        keyCheckWords(await api.sshKeyCheck(key, passphrase || null), fileName),
+      (note: { words: string; problem: boolean } | null) => setKeyNote(note),
+    ),
+  ).current;
+  useEffect(() => () => checker.cancel(), [checker]);
+  const checkKey = (key: string, passphrase: string, fileName?: string): Promise<void> => checker.now(key, passphrase, fileName);
   const keep =t.saved ? "Saved on this phone. Leave empty to keep it." : undefined;
   return (
     <div className="flex flex-col gap-4 rounded-[10px] border border-line bg-surface p-4">
@@ -497,7 +499,10 @@ function TunnelFields({ t, address, patch }: { t: TunnelForm; address: string; p
                 type="password"
                 autoComplete="off"
                 value={t.passphrase}
-                onChange={(e) => patch({ passphrase: e.target.value })}
+                onChange={(e) => {
+                  patch({ passphrase: e.target.value });
+                  if (t.key.trim()) checker.soon(t.key, e.target.value);
+                }}
                 onBlur={() => {
                   if (t.key.trim()) void checkKey(t.key, t.passphrase);
                 }}
