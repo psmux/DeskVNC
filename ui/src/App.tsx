@@ -23,7 +23,7 @@ import { tabHostLabel, tabHostTargetOf, type TabHostAction } from "./lib/saveTab
 import { SupportOverlay } from "./components/SupportOverlay";
 import { ToastShelf } from "./components/primitives";
 import { panes } from "./lib/layout";
-import { inTauri, safeListen } from "./lib/tauri";
+import { inTauri, openExternal, safeListen } from "./lib/tauri";
 import { syncSessionMenu } from "./lib/menuSync";
 import { PREF_HIDE_TOOLBAR, readBoolPref, writeBoolPref } from "./lib/prefs";
 import { installContextMenuSuppressor } from "./lib/contextMenu";
@@ -134,14 +134,15 @@ function MainShell(): ReactNode {
   const [aboutOpen, setAboutOpen] = useState(false);
   const { push: pushToast } = useToasts();
   // A new release found by the daily check: the system notification may be
-  // switched off, so the window says it too, with the way to it.
+  // switched off, so the window says it too, with a link to the release page
+  // on GitHub, where it is downloaded.
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void onUpdateAvailable(({ version }) => {
+    void onUpdateAvailable(({ version, notesUrl }) => {
       pushToast("info", t("DeskVNCViewer {version} is available", { version }), {
-        label: t("View"),
-        run: () => openPrefs("Updates"),
+        label: t("Release page"),
+        run: () => void openExternal(notesUrl),
       });
     }).then((fn) => {
       if (cancelled) fn();
@@ -151,7 +152,7 @@ function MainShell(): ReactNode {
       cancelled = true;
       unlisten?.();
     };
-  }, [pushToast, openPrefs, t]);
+  }, [pushToast, t]);
   const [autoAddDiscoveredId, setAutoAddDiscoveredId] = useState<string | null>(null);
   const [skippedOnboarding, setSkippedOnboarding] = useState(false);
   const {

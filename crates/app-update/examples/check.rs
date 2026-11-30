@@ -19,12 +19,7 @@ async fn main() {
                         "latest stable {v}: newer than {current}: {}",
                         app_update::version::is_newer(&v, &current)
                     );
-                    println!("notes {}", r.html_url);
-                    println!(
-                        "installer {:?}",
-                        app_update::release::windows_installer(r, std::env::consts::ARCH)
-                            .map(|a| &a.name)
-                    );
+                    println!("release page {}", r.html_url);
                 }
                 None => println!("no stable release"),
             }

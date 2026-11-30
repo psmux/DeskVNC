@@ -91,13 +91,6 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .setup(|app| {
-            // An update that was downloaded and verified earlier, and not yet
-            // installed because the app ended without a normal quit, goes in
-            // now, before anything is in use. The installer starts the app
-            // again when it is done.
-            if commands::updates::on_start(app.handle()) {
-                std::process::exit(0);
-            }
             // Storage lives under the per-user Tauri app data dir.
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -164,8 +157,9 @@ pub fn run() {
             // ordinary install.
             commands::agent::install(app.handle());
 
-            // The once a day look at GitHub Releases, when it is switched on.
-            commands::updates::spawn_scheduler(app.handle());
+            // The once a day look at GitHub Releases, when it is switched on,
+            // and the notification that links to a new release.
+            commands::updates::init(app.handle());
 
             // Escape hatch (PRD/06 §3): force-release capture from anywhere.
             // A stuck grab that swallows the keyboard is unforgivable, so this
@@ -399,9 +393,6 @@ pub fn run() {
             // updates (GitHub Releases)
             commands::updates::update_status,
             commands::updates::update_check,
-            commands::updates::update_download,
-            commands::updates::update_restart,
-            commands::updates::update_discard,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build tauri application")
@@ -429,11 +420,6 @@ pub fn run() {
                     ssh.shutdown_all();
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-            // The sessions are closed by now, so a waiting update can go in.
-            // The installer closes whatever is left of this process.
-            if let RunEvent::Exit = event {
-                commands::updates::on_exit(app);
             }
         });
 }
