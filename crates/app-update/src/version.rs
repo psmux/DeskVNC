@@ -12,7 +12,10 @@ use semver::Version;
 /// rather than guessed at.
 pub fn parse(tag: &str) -> Option<Version> {
     let t = tag.trim();
-    let t = t.strip_prefix('v').or_else(|| t.strip_prefix('V')).unwrap_or(t);
+    let t = t
+        .strip_prefix('v')
+        .or_else(|| t.strip_prefix('V'))
+        .unwrap_or(t);
     Version::parse(t).ok()
 }
 

@@ -46,9 +46,9 @@ pub fn trust_anchor() -> Result<PathBuf, SignatureError> {
 pub fn expected_subject() -> Result<String, SignatureError> {
     match signer_subject(&trust_anchor()?) {
         Ok(s) => Ok(s),
-        Err(SignatureError::NotSigned) | Err(SignatureError::Untrusted(_)) | Err(SignatureError::NoSigner) => {
-            Err(SignatureError::RunningBuildUnsigned)
-        }
+        Err(SignatureError::NotSigned)
+        | Err(SignatureError::Untrusted(_))
+        | Err(SignatureError::NoSigner) => Err(SignatureError::RunningBuildUnsigned),
         Err(e) => Err(e),
     }
 }
@@ -93,11 +93,14 @@ mod win {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
-    use windows_sys::Win32::Security::Cryptography::{CertNameToStrW, CERT_X500_NAME_STR, X509_ASN_ENCODING};
+    use windows_sys::Win32::Security::Cryptography::{
+        CertNameToStrW, CERT_X500_NAME_STR, X509_ASN_ENCODING,
+    };
     use windows_sys::Win32::Security::WinTrust::{
-        WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2,
-        WINTRUST_DATA, WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE,
-        WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+        WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
+        WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE,
+        WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
     };
 
     use super::SignatureError;
@@ -108,9 +111,16 @@ mod win {
 
     pub fn signer_subject(path: &Path) -> Result<String, SignatureError> {
         if !path.is_file() {
-            return Err(SignatureError::Io(format!("{} is not a file", path.display())));
+            return Err(SignatureError::Io(format!(
+                "{} is not a file",
+                path.display()
+            )));
         }
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         let mut file = WINTRUST_FILE_INFO {
             cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
             pcwszFilePath: wide.as_ptr(),
@@ -133,12 +143,19 @@ mod win {
         // terminated path that outlives them too, and the state handle the
         // first call opens is closed by the second whatever happened.
         let status = unsafe {
-            WinVerifyTrust(std::ptr::null_mut(), &mut action, (&mut data as *mut WINTRUST_DATA).cast())
+            WinVerifyTrust(
+                std::ptr::null_mut(),
+                &mut action,
+                (&mut data as *mut WINTRUST_DATA).cast(),
+            )
         } as u32;
         let result = if status == 0 {
             // SAFETY: the state data is valid until the CLOSE call below.
             unsafe { subject_from_state(&data) }
-        } else if matches!(status, TRUST_E_NOSIGNATURE | TRUST_E_SUBJECT_FORM_UNKNOWN | TRUST_E_PROVIDER_UNKNOWN) {
+        } else if matches!(
+            status,
+            TRUST_E_NOSIGNATURE | TRUST_E_SUBJECT_FORM_UNKNOWN | TRUST_E_PROVIDER_UNKNOWN
+        ) {
             Err(SignatureError::NotSigned)
         } else {
             Err(SignatureError::Untrusted(status))
@@ -146,7 +163,11 @@ mod win {
         data.dwStateAction = WTD_STATEACTION_CLOSE;
         // SAFETY: as above.
         unsafe {
-            WinVerifyTrust(std::ptr::null_mut(), &mut action, (&mut data as *mut WINTRUST_DATA).cast());
+            WinVerifyTrust(
+                std::ptr::null_mut(),
+                &mut action,
+                (&mut data as *mut WINTRUST_DATA).cast(),
+            );
         }
         result
     }
@@ -169,12 +190,24 @@ mod win {
                 return Err(SignatureError::NoSigner);
             }
             let name = &(*(*cert).pCertInfo).Subject;
-            let len = CertNameToStrW(X509_ASN_ENCODING, name, CERT_X500_NAME_STR, std::ptr::null_mut(), 0);
+            let len = CertNameToStrW(
+                X509_ASN_ENCODING,
+                name,
+                CERT_X500_NAME_STR,
+                std::ptr::null_mut(),
+                0,
+            );
             if len <= 1 {
                 return Err(SignatureError::NoSigner);
             }
             let mut buf = vec![0u16; len as usize];
-            let written = CertNameToStrW(X509_ASN_ENCODING, name, CERT_X500_NAME_STR, buf.as_mut_ptr(), len);
+            let written = CertNameToStrW(
+                X509_ASN_ENCODING,
+                name,
+                CERT_X500_NAME_STR,
+                buf.as_mut_ptr(),
+                len,
+            );
             let end = (written as usize).saturating_sub(1).min(buf.len());
             Ok(String::from_utf16_lossy(&buf[..end]))
         }
@@ -190,8 +223,14 @@ mod tests {
         let a = "CN=Open Source Developer, O=Example, C=US";
         assert!(same_subject(a, a));
         assert!(same_subject(a, &format!(" {a} ")));
-        assert!(!same_subject(a, "CN=Open Source Developer, O=Example, L=Somewhere, C=US"));
-        assert!(!same_subject(a, "cn=open source developer, o=example, c=us"));
+        assert!(!same_subject(
+            a,
+            "CN=Open Source Developer, O=Example, L=Somewhere, C=US"
+        ));
+        assert!(!same_subject(
+            a,
+            "cn=open source developer, o=example, c=us"
+        ));
         // Nothing expected matches nothing, never everything.
         assert!(!same_subject("", ""));
         assert!(!same_subject("  ", a));
@@ -202,7 +241,10 @@ mod tests {
     fn off_windows_nothing_counts_as_signed() {
         let exe = std::env::current_exe().unwrap();
         assert_eq!(signer_subject(&exe), Err(SignatureError::Unsupported));
-        assert_eq!(verify_signed_by(&exe, "CN=x"), Err(SignatureError::Unsupported));
+        assert_eq!(
+            verify_signed_by(&exe, "CN=x"),
+            Err(SignatureError::Unsupported)
+        );
         assert_eq!(expected_subject(), Err(SignatureError::Unsupported));
     }
 
@@ -215,7 +257,10 @@ mod tests {
         fn an_unsigned_exe_is_refused() {
             let exe = std::env::current_exe().unwrap();
             assert_eq!(signer_subject(&exe), Err(SignatureError::NotSigned));
-            assert_eq!(verify_signed_by(&exe, "CN=anyone"), Err(SignatureError::NotSigned));
+            assert_eq!(
+                verify_signed_by(&exe, "CN=anyone"),
+                Err(SignatureError::NotSigned)
+            );
         }
 
         #[test]
@@ -223,8 +268,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("setup.exe");
             std::fs::write(&f, b"MZ but not really").unwrap();
-            assert!(matches!(signer_subject(&f), Err(SignatureError::NotSigned) | Err(SignatureError::Untrusted(_))));
-            assert!(matches!(signer_subject(&dir.path().join("gone.exe")), Err(SignatureError::Io(_))));
+            assert!(matches!(
+                signer_subject(&f),
+                Err(SignatureError::NotSigned) | Err(SignatureError::Untrusted(_))
+            ));
+            assert!(matches!(
+                signer_subject(&dir.path().join("gone.exe")),
+                Err(SignatureError::Io(_))
+            ));
         }
 
         /// The cases that need a real signed file run when one is named in
@@ -254,7 +305,10 @@ mod tests {
             bytes[at] ^= 0xFF;
             std::fs::write(&copy, &bytes).unwrap();
             assert!(
-                matches!(signer_subject(&copy), Err(SignatureError::Untrusted(_)) | Err(SignatureError::NotSigned)),
+                matches!(
+                    signer_subject(&copy),
+                    Err(SignatureError::Untrusted(_)) | Err(SignatureError::NotSigned)
+                ),
                 "a changed file still verified"
             );
         }

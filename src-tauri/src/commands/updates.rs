@@ -174,7 +174,8 @@ fn latest_of(cache: &Cache) -> Option<&Release> {
 }
 
 fn installer_attached(r: &Release) -> bool {
-    release::windows_installer(r, std::env::consts::ARCH).is_some() && r.asset(app_update::SUMS_ASSET).is_some()
+    release::windows_installer(r, std::env::consts::ARCH).is_some()
+        && r.asset(app_update::SUMS_ASSET).is_some()
 }
 
 fn status(app: &AppHandle, u: &Updates) -> UpdateStatus {
@@ -191,7 +192,9 @@ fn status(app: &AppHandle, u: &Updates) -> UpdateStatus {
         published_at: r.published_at.clone(),
         installer_attached: installer_attached(r),
     });
-    let update_available = latest.as_ref().is_some_and(|l| version::is_newer(&l.version, CURRENT));
+    let update_available = latest
+        .as_ref()
+        .is_some_and(|l| version::is_newer(&l.version, CURRENT));
     let live = u.live.lock();
     UpdateStatus {
         current_version: CURRENT.into(),
@@ -291,7 +294,9 @@ async fn check(app: &AppHandle, u: &Arc<Updates>, automatic: bool) -> Result<(),
         .try_state::<AppState>()
         .and_then(|s| s.store.get_setting(NOTIFIED_KEY).ok().flatten())
         .is_some_and(|told| told == v);
-    let installs = setting(app, AUTO_INSTALL_KEY, false) && status(app, u).can_install && installer_attached(&latest);
+    let installs = setting(app, AUTO_INSTALL_KEY, false)
+        && status(app, u).can_install
+        && installer_attached(&latest);
     let have_it = u.store.load().is_some_and(|p| p.version == v);
     let mut ready = have_it;
     if installs && !have_it {
@@ -305,7 +310,9 @@ async fn check(app: &AppHandle, u: &Arc<Updates>, automatic: bool) -> Result<(),
             notify(
                 app,
                 &tr("DeskVNCViewer {version} is ready to install").replace("{version}", &v),
-                &tr("It will be installed when you quit DeskVNCViewer, or the next time it starts."),
+                &tr(
+                    "It will be installed when you quit DeskVNCViewer, or the next time it starts.",
+                ),
             );
         } else {
             notify(
@@ -319,7 +326,10 @@ async fn check(app: &AppHandle, u: &Arc<Updates>, automatic: bool) -> Result<(),
         if let Some(s) = app.try_state::<AppState>() {
             let _ = s.store.set_setting(NOTIFIED_KEY, &v);
         }
-        let _ = app.emit(AVAILABLE_EVENT, serde_json::json!({ "version": v, "notesUrl": latest.html_url }));
+        let _ = app.emit(
+            AVAILABLE_EVENT,
+            serde_json::json!({ "version": v, "notesUrl": latest.html_url }),
+        );
     }
     Ok(())
 }
@@ -342,7 +352,10 @@ async fn download(app: &AppHandle, u: &Arc<Updates>, r: &Release) -> Result<(), 
     if u.busy.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
-    u.live.lock().downloading = Some(Progress { received: 0, total: None });
+    u.live.lock().downloading = Some(Progress {
+        received: 0,
+        total: None,
+    });
     emit(app);
     let result = fetch_and_verify(app, u, r).await;
     {
@@ -365,7 +378,11 @@ async fn download(app: &AppHandle, u: &Arc<Updates>, r: &Release) -> Result<(), 
     result.map(|_| ())
 }
 
-async fn fetch_and_verify(app: &AppHandle, u: &Arc<Updates>, r: &Release) -> Result<Pending, UpdateError> {
+async fn fetch_and_verify(
+    app: &AppHandle,
+    u: &Arc<Updates>,
+    r: &Release,
+) -> Result<Pending, UpdateError> {
     let missing = |what: &str| UpdateError {
         kind: "missingAssets",
         detail: format!("the release has no {what}"),
@@ -375,28 +392,39 @@ async fn fetch_and_verify(app: &AppHandle, u: &Arc<Updates>, r: &Release) -> Res
     let installer = release::windows_installer(r, std::env::consts::ARCH)
         .ok_or_else(|| missing("installer for this computer"))?
         .clone();
-    let sums_asset = r.asset(app_update::SUMS_ASSET).ok_or_else(|| missing("SHA256SUMS.txt"))?;
+    let sums_asset = r
+        .asset(app_update::SUMS_ASSET)
+        .ok_or_else(|| missing("SHA256SUMS.txt"))?;
     let gh = GitHub::new(&user_agent()).map_err(check_error)?;
-    let sums = gh.text(&sums_asset.browser_download_url).await.map_err(check_error)?;
+    let sums = gh
+        .text(&sums_asset.browser_download_url)
+        .await
+        .map_err(check_error)?;
     // Before the download, so a release whose sums leave the installer out
     // costs nothing.
     let expected = checksum::expected_hash(&sums, &installer.name).map_err(verify_error)?;
 
     let dest = u.store.dir().join(&installer.name);
     let mut last = 0u64;
-    gh.download(&installer.browser_download_url, &dest, MAX_INSTALLER, |received, total| {
-        // One event per MB is plenty for a progress bar.
-        if received - last >= 1 << 20 || Some(received) == total {
-            last = received;
-            u.live.lock().downloading = Some(Progress { received, total });
-            emit(app);
-        }
-    })
+    gh.download(
+        &installer.browser_download_url,
+        &dest,
+        MAX_INSTALLER,
+        |received, total| {
+            // One event per MB is plenty for a progress bar.
+            if received - last >= 1 << 20 || Some(received) == total {
+                last = received;
+                u.live.lock().downloading = Some(Progress { received, total });
+                emit(app);
+            }
+        },
+    )
     .await
     .map_err(check_error)?;
 
     let checked = (|| {
-        let sha256 = checksum::verify_hash(&dest, &installer.name, &expected).map_err(verify_error)?;
+        let sha256 =
+            checksum::verify_hash(&dest, &installer.name, &expected).map_err(verify_error)?;
         let signer = own_signer().clone().map_err(verify_error)?;
         signature::verify_signed_by(&dest, &signer).map_err(verify_error)?;
         Ok::<_, UpdateError>((sha256, signer))
@@ -511,7 +539,9 @@ pub fn on_exit(app: &AppHandle) {
     let relaunch = u.live.lock().restart;
     let args: Vec<String> = std::env::args().skip(1).collect();
     match app_update::install::launch(&p, relaunch, &args) {
-        Ok(()) => tracing::info!(version = %p.version, relaunch, "installing the update as the app quits"),
+        Ok(()) => {
+            tracing::info!(version = %p.version, relaunch, "installing the update as the app quits")
+        }
         Err(e) => {
             tracing::warn!(error = %e, "the update could not be started at exit; the next start tries again");
         }
@@ -552,7 +582,10 @@ pub async fn update_download(app: AppHandle) -> Result<UpdateStatus, String> {
     let Some(latest) = latest_of(&cache).cloned() else {
         return Err("there is no release to download; check for updates first".into());
     };
-    if !latest.version().is_some_and(|v| version::is_newer(&v, CURRENT)) {
+    if !latest
+        .version()
+        .is_some_and(|v| version::is_newer(&v, CURRENT))
+    {
         return Err("this is already the newest version".into());
     }
     let _ = download(&app, &u, &latest).await;

@@ -47,7 +47,10 @@ pub fn classify(is_windows: bool, has_nsis_uninstaller: bool) -> Support {
 
 /// The folder the running app is installed in.
 pub fn install_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(Path::to_path_buf)
 }
 
 pub fn support() -> Support {
@@ -77,7 +80,9 @@ pub fn remove_old_sidecars(dir: &Path) -> usize {
     let mut removed = 0;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if SIDECARS.iter().any(|s| is_aside_name(s, &name)) && std::fs::remove_file(entry.path()).is_ok() {
+        if SIDECARS.iter().any(|s| is_aside_name(s, &name))
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
             removed += 1;
         }
     }
@@ -127,7 +132,9 @@ pub fn installer_args(relaunch: bool, app_args: &[String]) -> String {
     let safe: Vec<&str> = app_args
         .iter()
         .map(String::as_str)
-        .filter(|a| !a.is_empty() && !a.contains(['/', '"', '\\']) && !a.contains(char::is_whitespace))
+        .filter(|a| {
+            !a.is_empty() && !a.contains(['/', '"', '\\']) && !a.contains(char::is_whitespace)
+        })
         .collect();
     if safe.is_empty() {
         "/S /UPDATE /R".into()
@@ -157,11 +164,15 @@ pub fn recheck(p: &Pending) -> Result<(), InstallError> {
     }
     crate::checksum::verify_hash(&p.installer, &p.asset_name, &p.sha256)
         .map_err(|e| InstallError::Changed(e.to_string()))?;
-    let expected = crate::signature::expected_subject().map_err(|e| InstallError::Changed(e.to_string()))?;
+    let expected =
+        crate::signature::expected_subject().map_err(|e| InstallError::Changed(e.to_string()))?;
     if !crate::signature::same_subject(&expected, &p.signer) {
-        return Err(InstallError::Changed("signed by someone other than this app".into()));
+        return Err(InstallError::Changed(
+            "signed by someone other than this app".into(),
+        ));
     }
-    crate::signature::verify_signed_by(&p.installer, &expected).map_err(|e| InstallError::Changed(e.to_string()))?;
+    crate::signature::verify_signed_by(&p.installer, &expected)
+        .map_err(|e| InstallError::Changed(e.to_string()))?;
     Ok(())
 }
 
@@ -191,7 +202,11 @@ fn start(installer: &Path, args: &str) -> Result<(), InstallError> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let wide = |s: &std::ffi::OsStr| {
+        s.encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
     let verb = wide(std::ffi::OsStr::new("open"));
     let file = wide(installer.as_os_str());
     let params = wide(std::ffi::OsStr::new(args));
@@ -241,11 +256,26 @@ mod tests {
         assert_eq!(installer_args(false, &[]), "/S /UPDATE");
         assert_eq!(installer_args(true, &[]), "/S /UPDATE /R");
         // Quitting never restarts, whatever the app was started with.
-        assert_eq!(installer_args(false, &["--background".into()]), "/S /UPDATE");
-        assert_eq!(installer_args(true, &["--background".into()]), "/S /UPDATE /R /ARGS --background");
+        assert_eq!(
+            installer_args(false, &["--background".into()]),
+            "/S /UPDATE"
+        );
+        assert_eq!(
+            installer_args(true, &["--background".into()]),
+            "/S /UPDATE /R /ARGS --background"
+        );
         // Anything NSIS would split or misread is left out.
-        let odd = ["a/b".to_string(), "with space".into(), "q\"".into(), "".into(), "--background".into()];
-        assert_eq!(installer_args(true, &odd), "/S /UPDATE /R /ARGS --background");
+        let odd = [
+            "a/b".to_string(),
+            "with space".into(),
+            "q\"".into(),
+            "".into(),
+            "--background".into(),
+        ];
+        assert_eq!(
+            installer_args(true, &odd),
+            "/S /UPDATE /R /ARGS --background"
+        );
     }
 
     #[test]
@@ -261,7 +291,13 @@ mod tests {
     #[test]
     fn removes_old_copies_and_leaves_everything_else() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["dvv.exe", "dvv.exe.old-1", "dvv.exe.old-2", "deskvncviewer.exe", "notes.old-1"] {
+        for name in [
+            "dvv.exe",
+            "dvv.exe.old-1",
+            "dvv.exe.old-2",
+            "deskvncviewer.exe",
+            "notes.old-1",
+        ] {
             std::fs::write(dir.path().join(name), b"x").unwrap();
         }
         assert_eq!(remove_old_sidecars(dir.path()), 2);
@@ -288,7 +324,8 @@ mod tests {
     #[test]
     fn a_running_sidecar_is_moved_aside_and_a_copy_put_back() {
         let dir = tempfile::tempdir().unwrap();
-        let src = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32\\ping.exe");
+        let src = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap())
+            .join("System32\\ping.exe");
         let sidecar = dir.path().join("dvv.exe");
         std::fs::copy(&src, &sidecar).unwrap();
         let mut child = std::process::Command::new(&sidecar)
@@ -297,12 +334,21 @@ mod tests {
             .spawn()
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(child.try_wait().unwrap().is_none(), "the stand in sidecar is still running");
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the stand in sidecar is still running"
+        );
         assert!(is_busy(&sidecar));
-        assert_eq!(free_busy_sidecars(dir.path(), 9), vec!["dvv.exe".to_string()]);
+        assert_eq!(
+            free_busy_sidecars(dir.path(), 9),
+            vec!["dvv.exe".to_string()]
+        );
         assert!(dir.path().join("dvv.exe.old-9").is_file());
         assert!(sidecar.is_file());
-        assert!(!is_busy(&sidecar), "the copy put back is free for the installer");
+        assert!(
+            !is_busy(&sidecar),
+            "the copy put back is free for the installer"
+        );
         // Still running, so the old copy can not go yet.
         assert_eq!(remove_old_sidecars(dir.path()), 0);
         child.kill().unwrap();

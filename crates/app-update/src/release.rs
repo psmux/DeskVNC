@@ -119,7 +119,10 @@ pub(crate) mod tests {
 
     #[test]
     fn nothing_stable_means_none() {
-        let list = vec![release("v1.0.0", true, false, &[]), release("v1.0.0-beta", false, false, &[])];
+        let list = vec![
+            release("v1.0.0", true, false, &[]),
+            release("v1.0.0-beta", false, false, &[]),
+        ];
         assert_eq!(latest_stable(&list), None);
         assert_eq!(latest_stable(&[]), None);
     }
@@ -132,7 +135,10 @@ pub(crate) mod tests {
             "assets":[{"name":"SHA256SUMS.txt","size":3000,"browser_download_url":"https://example.com/s","state":"uploaded"}]}]"#;
         let list: Vec<Release> = serde_json::from_str(json).unwrap();
         assert_eq!(list[0].assets[0].size, 3000);
-        assert_eq!(latest_stable(&list).unwrap().version().as_deref(), Some("0.36.10"));
+        assert_eq!(
+            latest_stable(&list).unwrap().version().as_deref(),
+            Some("0.36.10")
+        );
     }
 
     #[test]
@@ -149,17 +155,33 @@ pub(crate) mod tests {
                 "SHA256SUMS.txt",
             ],
         );
-        assert_eq!(windows_installer(&r, "x86_64").unwrap().name, "DeskVNCViewer_0.36.10_x64-setup.exe");
-        assert_eq!(windows_installer(&r, "aarch64").unwrap().name, "DeskVNCViewer_0.36.10_arm64-setup.exe");
+        assert_eq!(
+            windows_installer(&r, "x86_64").unwrap().name,
+            "DeskVNCViewer_0.36.10_x64-setup.exe"
+        );
+        assert_eq!(
+            windows_installer(&r, "aarch64").unwrap().name,
+            "DeskVNCViewer_0.36.10_arm64-setup.exe"
+        );
         assert_eq!(windows_installer(&r, "x86"), None);
     }
 
     #[test]
     fn a_release_without_the_installer_has_none() {
-        let r = release("v0.36.10", false, false, &["DeskVNCViewer_0.36.10_x64_en-US.msi", "SHA256SUMS.txt"]);
+        let r = release(
+            "v0.36.10",
+            false,
+            false,
+            &["DeskVNCViewer_0.36.10_x64_en-US.msi", "SHA256SUMS.txt"],
+        );
         assert_eq!(windows_installer(&r, "x86_64"), None);
         // An installer named for another version is not this release's.
-        let r = release("v0.36.10", false, false, &["DeskVNCViewer_0.36.1_x64-setup.exe"]);
+        let r = release(
+            "v0.36.10",
+            false,
+            false,
+            &["DeskVNCViewer_0.36.1_x64-setup.exe"],
+        );
         assert_eq!(windows_installer(&r, "x86_64"), None);
     }
 }

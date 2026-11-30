@@ -58,7 +58,9 @@ pub fn sha256_file(path: &Path) -> Result<String, ChecksumError> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
-        let n = file.read(&mut buf).map_err(|e| ChecksumError::Io(e.to_string()))?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| ChecksumError::Io(e.to_string()))?;
         if n == 0 {
             break;
         }
@@ -107,7 +109,10 @@ mod tests {
     #[test]
     fn finds_the_hash_for_a_name() {
         let s = sums();
-        assert_eq!(expected_hash(&s, "DeskVNCViewer_0.36.10_x64-setup.exe").unwrap(), HELLO);
+        assert_eq!(
+            expected_hash(&s, "DeskVNCViewer_0.36.10_x64-setup.exe").unwrap(),
+            HELLO
+        );
         assert_eq!(
             expected_hash(&s, "DeskVNCViewer_0.36.10_amd64.deb").unwrap(),
             "e8eff4ffcab651fe971f572534086c4c54a6cc80c43fc75fa5d24dc6786c7582"
@@ -123,17 +128,28 @@ mod tests {
     fn a_missing_name_is_an_error_not_a_pass() {
         assert_eq!(
             expected_hash(&sums(), "DeskVNCViewer_0.36.11_x64-setup.exe"),
-            Err(ChecksumError::NotListed("DeskVNCViewer_0.36.11_x64-setup.exe".into()))
+            Err(ChecksumError::NotListed(
+                "DeskVNCViewer_0.36.11_x64-setup.exe".into()
+            ))
         );
-        assert!(matches!(expected_hash("", "x"), Err(ChecksumError::NotListed(_))));
+        assert!(matches!(
+            expected_hash("", "x"),
+            Err(ChecksumError::NotListed(_))
+        ));
         // A prefix of a listed name is not that name.
-        assert!(matches!(expected_hash(&sums(), "DeskVNCViewer_0.36.10_x64"), Err(ChecksumError::NotListed(_))));
+        assert!(matches!(
+            expected_hash(&sums(), "DeskVNCViewer_0.36.10_x64"),
+            Err(ChecksumError::NotListed(_))
+        ));
     }
 
     #[test]
     fn two_different_hashes_for_one_name_are_refused() {
         let s = format!("{HELLO}  a.exe\n{}  a.exe\n", "0".repeat(64));
-        assert_eq!(expected_hash(&s, "a.exe"), Err(ChecksumError::Ambiguous("a.exe".into())));
+        assert_eq!(
+            expected_hash(&s, "a.exe"),
+            Err(ChecksumError::Ambiguous("a.exe".into()))
+        );
         // The same line twice is fine.
         let s = format!("{HELLO}  a.exe\n{HELLO}  a.exe\n");
         assert_eq!(expected_hash(&s, "a.exe").unwrap(), HELLO);
@@ -145,13 +161,19 @@ mod tests {
         let path = dir.path().join("setup.exe");
         std::fs::write(&path, b"hello\n").unwrap();
         let s = sums();
-        assert_eq!(verify_file(&path, "DeskVNCViewer_0.36.10_x64-setup.exe", &s).unwrap(), HELLO);
+        assert_eq!(
+            verify_file(&path, "DeskVNCViewer_0.36.10_x64-setup.exe", &s).unwrap(),
+            HELLO
+        );
 
         std::fs::write(&path, b"hellO\n").unwrap();
         let err = verify_file(&path, "DeskVNCViewer_0.36.10_x64-setup.exe", &s).unwrap_err();
         assert!(matches!(err, ChecksumError::Mismatch { .. }), "{err:?}");
 
         let gone = dir.path().join("missing.exe");
-        assert!(matches!(verify_hash(&gone, "x", HELLO), Err(ChecksumError::Io(_))));
+        assert!(matches!(
+            verify_hash(&gone, "x", HELLO),
+            Err(ChecksumError::Io(_))
+        ));
     }
 }

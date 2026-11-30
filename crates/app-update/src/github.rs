@@ -100,8 +100,9 @@ impl GitHub {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
         let body = resp.bytes().await.map_err(net_error)?;
-        let releases: Vec<Release> = serde_json::from_slice(&body)
-            .map_err(|e| CheckError::Invalid(format!("the releases list could not be read: {e}")))?;
+        let releases: Vec<Release> = serde_json::from_slice(&body).map_err(|e| {
+            CheckError::Invalid(format!("the releases list could not be read: {e}"))
+        })?;
         Ok(Cache { etag, releases })
     }
 
@@ -128,7 +129,8 @@ impl GitHub {
         if body.len() as u64 > MAX_TEXT {
             return Err(CheckError::Invalid("the checksum file is too large".into()));
         }
-        String::from_utf8(body.to_vec()).map_err(|_| CheckError::Invalid("the checksum file is not text".into()))
+        String::from_utf8(body.to_vec())
+            .map_err(|_| CheckError::Invalid("the checksum file is not text".into()))
     }
 
     /// Download an asset to `dest`, through `dest.part`, refusing more than
@@ -156,7 +158,9 @@ impl GitHub {
         }
         let total = resp.content_length();
         if total.is_some_and(|n| n > max_bytes) {
-            return Err(CheckError::Invalid("the installer is larger than any release has been".into()));
+            return Err(CheckError::Invalid(
+                "the installer is larger than any release has been".into(),
+            ));
         }
         if let Some(dir) = dest.parent() {
             tokio::fs::create_dir_all(dir).await.map_err(io_error)?;
@@ -168,7 +172,9 @@ impl GitHub {
             while let Some(chunk) = resp.chunk().await.map_err(net_error)? {
                 got += chunk.len() as u64;
                 if got > max_bytes {
-                    return Err(CheckError::Invalid("the installer is larger than any release has been".into()));
+                    return Err(CheckError::Invalid(
+                        "the installer is larger than any release has been".into(),
+                    ));
                 }
                 file.write_all(&chunk).await.map_err(io_error)?;
                 progress(got, total);
@@ -219,7 +225,12 @@ pub fn limit_error(status: u16, headers: &reqwest::header::HeaderMap) -> Option<
     if status != 403 && status != 429 {
         return None;
     }
-    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+    };
     let remaining_zero = header("x-ratelimit-remaining") == Some("0");
     let retry_after = header("retry-after").is_some();
     if !(remaining_zero || retry_after || status == 429) {
@@ -239,11 +250,21 @@ mod tests {
         assert!(is_release_download_url(
             "https://github.com/psmux/DeskVNC/releases/download/v0.36.10/DeskVNCViewer_0.36.10_x64-setup.exe"
         ));
-        assert!(!is_release_download_url("http://github.com/psmux/DeskVNC/releases/download/v1/x.exe"));
-        assert!(!is_release_download_url("https://github.com/someone/DeskVNC/releases/download/v1/x.exe"));
-        assert!(!is_release_download_url("https://example.com/psmux/DeskVNC/releases/download/v1/x.exe"));
-        assert!(!is_release_download_url("https://github.com/psmux/DeskVNC/releases/download/../../x.exe"));
-        assert!(!is_release_download_url("https://github.com.example.com/psmux/DeskVNC/releases/download/v1/x"));
+        assert!(!is_release_download_url(
+            "http://github.com/psmux/DeskVNC/releases/download/v1/x.exe"
+        ));
+        assert!(!is_release_download_url(
+            "https://github.com/someone/DeskVNC/releases/download/v1/x.exe"
+        ));
+        assert!(!is_release_download_url(
+            "https://example.com/psmux/DeskVNC/releases/download/v1/x.exe"
+        ));
+        assert!(!is_release_download_url(
+            "https://github.com/psmux/DeskVNC/releases/download/../../x.exe"
+        ));
+        assert!(!is_release_download_url(
+            "https://github.com.example.com/psmux/DeskVNC/releases/download/v1/x"
+        ));
     }
 
     #[test]
@@ -251,12 +272,24 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
         h.insert("x-ratelimit-reset", HeaderValue::from_static("1764400000"));
-        assert_eq!(limit_error(403, &h), Some(CheckError::RateLimited { reset_at: Some(1764400000) }));
-        assert_eq!(limit_error(429, &HeaderMap::new()), Some(CheckError::RateLimited { reset_at: None }));
+        assert_eq!(
+            limit_error(403, &h),
+            Some(CheckError::RateLimited {
+                reset_at: Some(1764400000)
+            })
+        );
+        assert_eq!(
+            limit_error(429, &HeaderMap::new()),
+            Some(CheckError::RateLimited { reset_at: None })
+        );
 
         let mut h = HeaderMap::new();
         h.insert("x-ratelimit-remaining", HeaderValue::from_static("42"));
-        assert_eq!(limit_error(403, &h), None, "a 403 with requests left is some other refusal");
+        assert_eq!(
+            limit_error(403, &h),
+            None,
+            "a 403 with requests left is some other refusal"
+        );
         assert_eq!(limit_error(404, &HeaderMap::new()), None);
         assert_eq!(limit_error(200, &HeaderMap::new()), None);
     }

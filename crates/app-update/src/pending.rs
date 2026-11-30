@@ -165,7 +165,10 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{name}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?)?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?,
+    )?;
     std::fs::rename(&tmp, dir.join(name))
 }
 
@@ -189,13 +192,25 @@ mod tests {
     fn decides_what_a_start_does() {
         let d = Path::new("/u");
         assert_eq!(on_start("0.36.9", None), StartAction::Nothing);
-        assert_eq!(on_start("0.36.9", Some(&pending(d, "0.36.10"))), StartAction::Install);
+        assert_eq!(
+            on_start("0.36.9", Some(&pending(d, "0.36.10"))),
+            StartAction::Install
+        );
         // The install took: the running build is that version, or newer.
-        assert_eq!(on_start("0.36.10", Some(&pending(d, "0.36.10"))), StartAction::Installed("0.36.10".into()));
-        assert_eq!(on_start("0.37.0", Some(&pending(d, "0.36.10"))), StartAction::Installed("0.36.10".into()));
+        assert_eq!(
+            on_start("0.36.10", Some(&pending(d, "0.36.10"))),
+            StartAction::Installed("0.36.10".into())
+        );
+        assert_eq!(
+            on_start("0.37.0", Some(&pending(d, "0.36.10"))),
+            StartAction::Installed("0.36.10".into())
+        );
         let mut tried = pending(d, "0.36.10");
         tried.attempts = MAX_ATTEMPTS;
-        assert_eq!(on_start("0.36.9", Some(&tried)), StartAction::GiveUp("0.36.10".into()));
+        assert_eq!(
+            on_start("0.36.9", Some(&tried)),
+            StartAction::GiveUp("0.36.10".into())
+        );
     }
 
     #[test]
@@ -209,7 +224,11 @@ mod tests {
         let (a, p1) = store.begin_start("0.36.9");
         assert_eq!(a, StartAction::Install);
         assert_eq!(p1.unwrap().attempts, 1);
-        assert_eq!(store.load().unwrap().attempts, 1, "the attempt is saved before the installer runs");
+        assert_eq!(
+            store.load().unwrap().attempts,
+            1,
+            "the attempt is saved before the installer runs"
+        );
 
         let (a, _) = store.begin_start("0.36.9");
         assert_eq!(a, StartAction::Install);

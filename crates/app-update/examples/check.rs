@@ -5,7 +5,9 @@
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let current = std::env::args().nth(1).unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
+    let current = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
     let gh = app_update::github::GitHub::new(&format!("DeskVNCViewer/{current}")).expect("client");
     match gh.releases(None).await {
         Ok(cache) => {
@@ -13,17 +15,24 @@ async fn main() {
             match app_update::release::latest_stable(&cache.releases) {
                 Some(r) => {
                     let v = r.version().unwrap_or_default();
-                    println!("latest stable {v}: newer than {current}: {}", app_update::version::is_newer(&v, &current));
+                    println!(
+                        "latest stable {v}: newer than {current}: {}",
+                        app_update::version::is_newer(&v, &current)
+                    );
                     println!("notes {}", r.html_url);
                     println!(
                         "installer {:?}",
-                        app_update::release::windows_installer(r, std::env::consts::ARCH).map(|a| &a.name)
+                        app_update::release::windows_installer(r, std::env::consts::ARCH)
+                            .map(|a| &a.name)
                     );
                 }
                 None => println!("no stable release"),
             }
             match gh.releases(Some(&cache)).await {
-                Ok(again) => println!("second check, with the etag: {} releases", again.releases.len()),
+                Ok(again) => println!(
+                    "second check, with the etag: {} releases",
+                    again.releases.len()
+                ),
                 Err(e) => println!("second check failed: {e}"),
             }
         }
