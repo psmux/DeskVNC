@@ -302,6 +302,15 @@ fn main() {
             // Taking that entry back out of every agent, offered once agents
             // are turned off.
             "agent_remove_from_agents",
+            // Updates from GitHub Releases. Reading the state and checking
+            // are one kind of act; downloading an installer, quitting to run
+            // it, and throwing it away are others, so each is its own grant.
+            // Granted to the main window only.
+            "update_status",
+            "update_check",
+            "update_download",
+            "update_restart",
+            "update_discard",
         ]),
     ))
     .expect("failed to run tauri-build");

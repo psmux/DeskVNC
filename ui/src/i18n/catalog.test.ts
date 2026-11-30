@@ -49,6 +49,7 @@ export const TRANSLATED = [
   "lib/macSession.ts",
   "components/SavedCredentials.tsx",
   "lib/savedCredentials.ts",
+  "lib/updates.ts",
 ];
 
 /**

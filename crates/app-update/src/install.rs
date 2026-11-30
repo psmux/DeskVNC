@@ -115,8 +115,25 @@ fn is_busy(path: &Path) -> bool {
 
 /// The installer's arguments: silent, as an update, and start the app again
 /// afterwards when the person was starting or restarting it.
-pub fn installer_args(relaunch: bool) -> &'static str {
-    if relaunch { "/S /UPDATE /R" } else { "/S /UPDATE" }
+///
+/// `app_args` are what the app was started with, handed on through NSIS's
+/// `/ARGS` so a start at sign in (`--background`) is still one after the
+/// update. NSIS splits its own options on `/`, so an argument holding a slash,
+/// a quote or a space is dropped rather than sent mangled.
+pub fn installer_args(relaunch: bool, app_args: &[String]) -> String {
+    if !relaunch {
+        return "/S /UPDATE".into();
+    }
+    let safe: Vec<&str> = app_args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !a.is_empty() && !a.contains(['/', '"', '\\']) && !a.contains(char::is_whitespace))
+        .collect();
+    if safe.is_empty() {
+        "/S /UPDATE /R".into()
+    } else {
+        format!("/S /UPDATE /R /ARGS {}", safe.join(" "))
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -150,7 +167,7 @@ pub fn recheck(p: &Pending) -> Result<(), InstallError> {
 
 /// Check it again, free the sidecars and start the installer. The caller
 /// exits straight after, since the installer closes the app anyway.
-pub fn launch(p: &Pending, relaunch: bool) -> Result<(), InstallError> {
+pub fn launch(p: &Pending, relaunch: bool, app_args: &[String]) -> Result<(), InstallError> {
     if support() != Support::Nsis {
         return Err(InstallError::Unsupported);
     }
@@ -165,7 +182,7 @@ pub fn launch(p: &Pending, relaunch: bool) -> Result<(), InstallError> {
             tracing::info!(?moved, "moved running sidecars aside for the installer");
         }
     }
-    start(&p.installer, installer_args(relaunch))
+    start(&p.installer, &installer_args(relaunch, app_args))
 }
 
 #[cfg(windows)]
@@ -221,8 +238,14 @@ mod tests {
 
     #[test]
     fn the_installer_runs_silently_as_an_update() {
-        assert_eq!(installer_args(false), "/S /UPDATE");
-        assert_eq!(installer_args(true), "/S /UPDATE /R");
+        assert_eq!(installer_args(false, &[]), "/S /UPDATE");
+        assert_eq!(installer_args(true, &[]), "/S /UPDATE /R");
+        // Quitting never restarts, whatever the app was started with.
+        assert_eq!(installer_args(false, &["--background".into()]), "/S /UPDATE");
+        assert_eq!(installer_args(true, &["--background".into()]), "/S /UPDATE /R /ARGS --background");
+        // Anything NSIS would split or misread is left out.
+        let odd = ["a/b".to_string(), "with space".into(), "q\"".into(), "".into(), "--background".into()];
+        assert_eq!(installer_args(true, &odd), "/S /UPDATE /R /ARGS --background");
     }
 
     #[test]

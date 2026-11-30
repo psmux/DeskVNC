@@ -194,7 +194,11 @@ mod tests {
     /// new menu item in English fails here until it is translated.
     #[test]
     fn every_menu_label_is_translated() {
-        let sources = [include_str!("menu.rs"), include_str!("tray.rs")];
+        let sources = [
+            include_str!("menu.rs"),
+            include_str!("tray.rs"),
+            include_str!("commands/updates.rs"),
+        ];
         let mut labels = Vec::new();
         for source in sources {
             for call in ["tr(\"", "tr_count(\""] {
