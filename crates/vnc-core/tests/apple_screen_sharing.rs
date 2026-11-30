@@ -2265,7 +2265,10 @@ async fn a_mac_on_the_vnc_password_gets_no_one_pixel_probe() {
             )
         })
         .collect();
-    assert!(probes.is_empty(), "one pixel probes sent to a Mac: {probes:?}");
+    assert!(
+        probes.is_empty(),
+        "one pixel probes sent to a Mac: {probes:?}"
+    );
     assert_eq!(
         server.encoding_lists().len(),
         1,

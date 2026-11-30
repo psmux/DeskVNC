@@ -1440,7 +1440,12 @@ mod tests {
         use crate::apple::select::Wanted;
         use crate::types::MacSessionChoice::{self, Ask, Separate, Share};
 
-        fn rule(pref: MacSessionChoice, in_use: bool, share: bool, separate: bool) -> MacSessionRule {
+        fn rule(
+            pref: MacSessionChoice,
+            in_use: bool,
+            share: bool,
+            separate: bool,
+        ) -> MacSessionRule {
             mac_session_rule(pref, in_use, share, separate)
         }
 
@@ -1473,8 +1478,14 @@ mod tests {
 
         #[test]
         fn someone_at_the_mac_follows_the_setting_or_asks() {
-            assert_eq!(rule(Share, true, true, true), MacSessionRule::Take(Wanted::Console));
-            assert_eq!(rule(Separate, true, true, true), MacSessionRule::Take(Wanted::Separate));
+            assert_eq!(
+                rule(Share, true, true, true),
+                MacSessionRule::Take(Wanted::Console)
+            );
+            assert_eq!(
+                rule(Separate, true, true, true),
+                MacSessionRule::Take(Wanted::Separate)
+            );
             assert_eq!(rule(Ask, true, true, true), MacSessionRule::Ask);
         }
 

@@ -256,7 +256,9 @@ mod tests {
     fn the_shared_screen_opening_has_no_display_configuration() {
         let m = opening_messages(2880, 1800, false);
         assert_eq!(m.len(), 4);
-        assert!(m.iter().all(|r| r[0] != wire::client_msg::SET_DISPLAY_CONFIGURATION));
+        assert!(m
+            .iter()
+            .all(|r| r[0] != wire::client_msg::SET_DISPLAY_CONFIGURATION));
         assert_eq!(m[0][0], crate::proto::messages::client_msg::SET_ENCODINGS);
     }
 
