@@ -32,6 +32,10 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 * Phone app: the touch tips card shows once per touch mode. It was only
   remembered when "Got it" was pressed, so a card closed with Back, or one
   that was open when the connection dropped, came back on every reconnect.
+* VNC: a password typed into a prompt that stayed open until the server
+  gave up on the connection (about two minutes against TigerVNC) is now
+  sent on a fresh connection. The app used to reconnect, ask for the
+  password again and drop what had been typed.
 
 ## [0.36.10] (2026-11-29)
 

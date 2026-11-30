@@ -823,8 +823,16 @@ async fn establish_interactive(
         .username
         .clone()
         .filter(|u| !u.is_empty());
+    // A password typed into a prompt that stayed open long enough for the
+    // server to give up on the waiting connection (seen after about two
+    // minutes against TigerVNC, os error 103 on a phone). The server never
+    // judged it, so the next connection sends it once instead of asking the
+    // person again.
+    let mut carried: Option<Credentials> = None;
 
     loop {
+        let carrying = carried.take();
+        let had_carried = carrying.is_some();
         // One in-flight question at a time; the handshake is linear.
         let (ask_tx, mut ask_rx) = mpsc::channel::<CredentialAsk>(1);
         let (trust_tx, mut trust_rx) = mpsc::channel::<TrustAsk>(1);
@@ -836,7 +844,8 @@ async fn establish_interactive(
             username_hint.clone(),
         )
         .with_trust_prompt(&trust_tx)
-        .with_session_prompt(&session_tx);
+        .with_session_prompt(&session_tx)
+        .with_typed(carrying);
 
         let result = {
             let attempt_fut = establish(options, settings, events, &source);
@@ -906,6 +915,12 @@ async fn establish_interactive(
                 username_hint = source.last_username().or(username_hint);
                 last_error = Some(reason);
                 attempt += 1;
+            }
+            Err(e) if e.is_transient() && !had_carried && source.unjudged().is_some() => {
+                tracing::info!(
+                    "the connection closed before the server checked what the user typed; connecting again with it"
+                );
+                carried = source.unjudged();
             }
             Err(e) => return Err(e),
         }

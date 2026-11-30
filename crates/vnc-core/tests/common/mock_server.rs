@@ -648,6 +648,10 @@ pub struct MockConfig {
     pub hang_after_n_updates: Option<usize>,
     /// Accept and immediately close the first N connections.
     pub refuse_first_n_connections: usize,
+    /// Close the first N connections right after sending the VncAuth
+    /// challenge, the way a server gives up on a client that took too long
+    /// to answer.
+    pub close_during_auth_first_n: usize,
     /// Push this update over and over, unprompted, for the life of the
     /// connection: what a server does once continuous updates are on, and the
     /// load the client has no lever against until it turns them off again.
@@ -686,6 +690,7 @@ impl Default for MockConfig {
             max_drops: usize::MAX,
             hang_after_n_updates: None,
             refuse_first_n_connections: 0,
+            close_during_auth_first_n: 0,
             flood: None,
             flood_gap: Duration::ZERO,
             advertise_continuous_updates: false,
@@ -741,6 +746,10 @@ impl MockConfig {
     }
     pub fn refuse_first_n_connections(mut self, n: usize) -> Self {
         self.refuse_first_n_connections = n;
+        self
+    }
+    pub fn close_during_auth_first_n(mut self, n: usize) -> Self {
+        self.close_during_auth_first_n = n;
         self
     }
     /// Stream `rects` as an update over and over, `gap` apart, without
@@ -814,7 +823,11 @@ impl MockServer {
                     continue;
                 }
                 index += 1;
-                let cfg = cfg.clone();
+                let mut cfg = cfg.clone();
+                // Counted after the refused ones, so the two compose.
+                let served = index - 1 - cfg.refuse_first_n_connections;
+                let close_in_auth = served < cfg.close_during_auth_first_n;
+                cfg.close_during_auth_first_n = usize::from(close_in_auth);
                 let rec = rec2.clone();
                 let rx = actions2.subscribe();
                 let drops_left = drops_left.clone();
@@ -1033,6 +1046,9 @@ async fn serve(
         SEC_VNC_AUTH => {
             stream.write_all(&cfg.challenge).await?;
             stream.flush().await?;
+            if cfg.close_during_auth_first_n > 0 {
+                return Ok(());
+            }
             let mut response = [0u8; 16];
             stream.read_exact(&mut response).await?;
             rec.lock().unwrap().auth_responses.push(response.to_vec());

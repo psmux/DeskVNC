@@ -108,6 +108,9 @@ pub struct CredentialSource<'a> {
     supplied: Mutex<Option<Credentials>>,
     /// Set by the handshake once the security result came back OK.
     authenticated: AtomicBool,
+    /// What the user typed for an earlier connection that closed before the
+    /// server judged it. Used in place of asking again, once.
+    typed: Mutex<Option<Credentials>>,
     /// Where an unpinned server key is taken to the user. `None` refuses such
     /// a key outright, see [`approve_server_key`](Self::approve_server_key).
     trust_prompt: Option<&'a TrustPrompt>,
@@ -149,6 +152,7 @@ impl<'a> CredentialSource<'a> {
             last_username: Mutex::new(None),
             supplied: Mutex::new(None),
             authenticated: AtomicBool::new(false),
+            typed: Mutex::new(None),
             trust_prompt: None,
             approved: Mutex::new(Vec::new()),
             session_prompt: None,
@@ -175,11 +179,29 @@ impl<'a> CredentialSource<'a> {
             last_username: Mutex::new(None),
             supplied: Mutex::new(None),
             authenticated: AtomicBool::new(false),
+            typed: Mutex::new(None),
             trust_prompt: None,
             approved: Mutex::new(Vec::new()),
             session_prompt: None,
             session_choice: Mutex::new(None),
         }
+    }
+
+    /// Answer the next prompt with what the user already typed for a
+    /// connection that closed before the server judged it. It counts as the
+    /// user's answer: a rejection asks again, an acceptance is kept.
+    pub(crate) fn with_typed(self, typed: Option<Credentials>) -> Self {
+        *self.typed.lock().expect("not poisoned") = typed;
+        self
+    }
+
+    /// What the user typed in this attempt when the server never said
+    /// whether it was right, because the connection ended first.
+    pub(crate) fn unjudged(&self) -> Option<Credentials> {
+        if self.authenticated.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.supplied.lock().expect("not poisoned").clone()
     }
 
     /// Route unpinned server keys to the user over `prompt`.
@@ -408,16 +430,22 @@ impl<'a> CredentialSource<'a> {
                 }),
         };
 
-        let (reply, answer) = oneshot::channel();
-        if prompt.send(CredentialAsk { request, reply }).await.is_err() {
-            // Nobody is listening, behave as if there were no prompt at all.
-            return Err(VncError::CredentialsRequired(missing_message(method, kind)));
-        }
+        let typed = self.typed.lock().expect("not poisoned").take();
+        let supplied = if let Some(typed) = typed {
+            typed
+        } else {
+            let (reply, answer) = oneshot::channel();
+            if prompt.send(CredentialAsk { request, reply }).await.is_err() {
+                // Nobody is listening, behave as if there were no prompt at all.
+                return Err(VncError::CredentialsRequired(missing_message(method, kind)));
+            }
 
-        // `Err` here means the session dropped the reply channel: it is tearing
-        // down (cancelled, disconnected, or the shell went away).
-        let Ok(Some(supplied)) = answer.await else {
-            return Err(VncError::Cancelled);
+            // `Err` here means the session dropped the reply channel: it is
+            // tearing down (cancelled, disconnected, or the shell went away).
+            let Ok(Some(supplied)) = answer.await else {
+                return Err(VncError::Cancelled);
+            };
+            supplied
         };
         self.used.store(true, Ordering::Relaxed);
 
