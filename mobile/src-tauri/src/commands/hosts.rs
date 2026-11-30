@@ -225,5 +225,5 @@ pub async fn ssh_key_check(
     key: String,
     passphrase: Option<String>,
 ) -> Result<crate::keycheck::KeyCheck, String> {
-    blocking(move || Ok(crate::keycheck::check(&key, passphrase.as_deref()))).await
+    blocking(move || Ok::<_, String>(crate::keycheck::check(&key, passphrase.as_deref()))).await
 }
