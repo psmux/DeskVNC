@@ -101,7 +101,9 @@ fn openssh_cipher(text: &str) -> Option<String> {
         .take_while(|l| !l.starts_with("-----END"))
         .flat_map(|l| l.trim().chars())
         .collect();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .ok()?;
     let rest = bytes.strip_prefix(MAGIC)?;
     let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
     let name = rest.get(4..4 + len)?;
@@ -161,14 +163,20 @@ mod tests {
         let public = key().public_key().to_openssh().unwrap();
         assert_eq!(check(&public, None), KeyCheck::PublicKey);
         assert_eq!(
-            check("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----", None),
+            check(
+                "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
+                None
+            ),
             KeyCheck::PublicKey
         );
     }
 
     #[test]
     fn other_files_are_not_keys_and_big_ones_are_refused_unread() {
-        assert_eq!(check("hello, this is a shopping list", None), KeyCheck::NotAKey);
+        assert_eq!(
+            check("hello, this is a shopping list", None),
+            KeyCheck::NotAKey
+        );
         assert_eq!(check("", None), KeyCheck::NotAKey);
         assert_eq!(check(&"A".repeat(MAX_KEY + 1), None), KeyCheck::TooLarge);
     }
