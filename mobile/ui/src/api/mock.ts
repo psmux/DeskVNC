@@ -338,6 +338,9 @@ export function createMockSessions(describe: (hostId: string) => { name: string;
     async sessionText(sessionId: string, text: string) {
       sessionFor(sessionId).desktop.type(text);
     },
+    async sessionFramesTaken() {
+      // The mock sends every frame as it makes it.
+    },
     async sessionKeyCombo(sessionId: string, combo: KeyCombo) {
       sessionFor(sessionId).desktop.say(COMBO_TEXT[combo]);
     },
@@ -350,6 +353,9 @@ export function createMockSessions(describe: (hostId: string) => { name: string;
       const s = sessionFor(sessionId);
       if (accept) s.answer?.(true);
       else endSession(s, "You chose not to trust this computer.");
+    },
+    async sessionChooseMacSession(sessionId: string) {
+      sessionFor(sessionId);
     },
     async sessionQuality(sessionId: string) {
       sessionFor(sessionId);
@@ -464,6 +470,14 @@ export function createMockApi(): Api {
         return { ...h, hasSshSecret: has };
       });
       save();
+    },
+    async sshKeyCheck(key, passphrase) {
+      await wait(50);
+      if (key.length > 32 * 1024) return { status: "too-large" };
+      if (/PUBLIC KEY|^(ssh|ecdsa)-\S+ \S+/.test(key.trim())) return { status: "public-key" };
+      if (!key.includes("PRIVATE KEY")) return { status: "not-a-key" };
+      if (key.includes("ENCRYPTED") && !passphrase) return { status: "needs-passphrase" };
+      return { status: "ok", algorithm: "ssh-ed25519", encrypted: key.includes("ENCRYPTED") };
     },
     async hostsThumbnail(id) {
       const host = hosts.find((h) => h.id === id);

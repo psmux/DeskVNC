@@ -38,6 +38,9 @@ members = [
     "crates/agent-plane",
     # The named pipe both listeners use on Windows, with its owner only ACL.
     "crates/local-pipe",
+    # Checking GitHub Releases for a newer build, and on Windows installing it
+    # at the next start. No tauri, so its trust checks test on their own.
+    "crates/app-update",
     "crates/dvv",
     # The fast lane's eyes: a desktop's controls as a table, served on the LAN.
     "crates/fastlane-sense",

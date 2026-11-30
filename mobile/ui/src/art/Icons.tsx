@@ -68,6 +68,12 @@ export const IconPaste = (p: IconProps) => (
     <path d="M9.5 11h5M9.5 15h3.5" />
   </Icon>
 );
+export const IconFile = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
+    <path d="M14 3v4h4" />
+  </Icon>
+);
 export const IconBackspace = (p: IconProps) => (
   <Icon {...p}>
     <path d="M8 5h11a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-6-7Z" />

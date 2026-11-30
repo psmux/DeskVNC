@@ -205,5 +205,6 @@ pub async fn set_app_setting(
     if key == super::boundary::NEVER_RELAY_KEY {
         super::boundary::apply_never_relay(&app, value == "true");
     }
+    super::updates::setting_changed(&app, &key);
     Ok(())
 }

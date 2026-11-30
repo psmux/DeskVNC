@@ -9,6 +9,7 @@
 //! handles, plus the few small ones it may show later. Events that are for
 //! the agent plane, audio and terminal bytes are dropped, as on the desktop.
 
+use remote_core::events::MacSessionEvent;
 use remote_core::{ProtocolEvent, RdpEvent, SessionEvent, SessionState};
 use serde_json::{json, Value};
 
@@ -82,6 +83,23 @@ pub fn event_json(session_id: &str, event: &SessionEvent) -> Option<Value> {
         }
         SessionEvent::Protocol(ProtocolEvent::BoundaryInput { trouble }) => {
             json!({ "type": "boundary-input", "trouble": trouble })
+        }
+        // A Mac's choice of session, with the desktop's keys.
+        SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Choose {
+            console_user,
+            can_share,
+            can_separate,
+        })) => json!({
+            "type": "mac-session-choice",
+            "consoleUser": console_user,
+            "canShare": can_share,
+            "canSeparate": can_separate,
+        }),
+        SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Waiting {
+            console_user,
+        })) => json!({ "type": "mac-session-waiting", "consoleUser": console_user }),
+        SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Granted)) => {
+            json!({ "type": "mac-session-granted" })
         }
         _ => return None,
     };
@@ -217,6 +235,39 @@ mod tests {
         )
         .unwrap();
         assert!(v["trouble"].is_null());
+    }
+
+    #[test]
+    fn a_mac_session_choice_uses_the_desktop_keys() {
+        let v = event_json(
+            "s1",
+            &SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Choose {
+                console_user: "anna".into(),
+                can_share: true,
+                can_separate: false,
+            })),
+        )
+        .unwrap();
+        assert_eq!(v["type"], "mac-session-choice");
+        assert_eq!(v["consoleUser"], "anna");
+        assert_eq!(v["canShare"], true);
+        assert_eq!(v["canSeparate"], false);
+        assert_eq!(v["sessionId"], "s1");
+        let v = event_json(
+            "s1",
+            &SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Waiting {
+                console_user: "anna".into(),
+            })),
+        )
+        .unwrap();
+        assert_eq!(v["type"], "mac-session-waiting");
+        assert_eq!(v["consoleUser"], "anna");
+        let v = event_json(
+            "s1",
+            &SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Granted)),
+        )
+        .unwrap();
+        assert_eq!(v["type"], "mac-session-granted");
     }
 
     #[test]

@@ -74,7 +74,7 @@ jobs:
           -p ssh-transport -p ssh-core
           -p agent-lease -p agent-perception -p agent-plane -p local-pipe -p dvv
           -p boundary-session -p boundary-codes -p boundary-platform
-          -p boundary-provision -p boundary-driver -p boundary
+          -p boundary-provision -p boundary-driver -p boundary -p app-update
           --all-targets -- -D warnings
 
       - name: Test
@@ -87,7 +87,7 @@ jobs:
           -p ssh-transport -p ssh-core
           -p agent-lease -p agent-perception -p agent-plane -p local-pipe -p dvv
           -p boundary-session -p boundary-codes -p boundary-platform
-          -p boundary-provision -p boundary-driver -p boundary
+          -p boundary-provision -p boundary-driver -p boundary -p app-update
 
   legacy-tls:
     name: legacy-tls (${{ matrix.os }})

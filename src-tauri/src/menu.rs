@@ -237,6 +237,10 @@ fn build(app: &AppHandle) -> tauri::Result<SessionMenu> {
         // that bug reports need.
         let app_menu = SubmenuBuilder::new(app, "DeskVNCViewer")
             .item(&MenuItemBuilder::with_id("menu:about", tr("About DeskVNCViewer")).build(app)?)
+            .item(
+                &MenuItemBuilder::with_id("menu:check-updates", tr("Check for Updates…"))
+                    .build(app)?,
+            )
             .separator()
             .item(
                 &MenuItemBuilder::with_id("menu:settings", tr("Settings…"))
@@ -599,6 +603,10 @@ fn build(app: &AppHandle) -> tauri::Result<SessionMenu> {
     {
         help_builder = help_builder
             .separator()
+            .item(
+                &MenuItemBuilder::with_id("menu:check-updates", tr("Check for Updates…"))
+                    .build(app)?,
+            )
             .item(&MenuItemBuilder::with_id("menu:about", tr("About DeskVNCViewer")).build(app)?);
     }
     let help = help_builder.build()?;

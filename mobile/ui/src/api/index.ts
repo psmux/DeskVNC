@@ -33,6 +33,7 @@ export function withDemo(inner: Api, demo: MockSessions = createMockSessions(() 
     sessionInput: (id, seq, body) => pick(id).sessionInput(id, seq, body),
     sessionText: (id, text) => pick(id).sessionText(id, text),
     sessionKeyCombo: (id, combo) => pick(id).sessionKeyCombo(id, combo),
+    sessionFramesTaken: (id, count) => pick(id).sessionFramesTaken(id, count),
     sessionCredentials: (id, u, p, save) => pick(id).sessionCredentials(id, u, p, save),
     sessionTrust: (id, fp, scheme, accept) => pick(id).sessionTrust(id, fp, scheme, accept),
     sessionQuality: (id, q) => pick(id).sessionQuality(id, q),

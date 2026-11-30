@@ -10,6 +10,46 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Updates (#102). Preferences has an Updates tab, and the app menu (Help on
+  Windows and Linux) has Check for Updates. It shows the installed version,
+  the newest stable release and a link to its release notes. Drafts and
+  prereleases are skipped, and versions are compared by semver.
+  "Automatically check for updates" is on by default and asks the GitHub
+  Releases API once a day, with an ETag so a repeat check is nearly free; it
+  sends nothing but the request itself, and switching it off stops all of
+  it. A new release gets one notification, plus a notice in the window.
+  Being offline, GitHub's rate limit, or a release missing its files are
+  shown quietly in the tab and never as a dialog.
+* On Windows, with the setup.exe (NSIS) install, the update can be downloaded
+  and installed from the tab, and "Download and install updates
+  automatically" (off by default) does it in the background. The installer
+  is checked against the release's `SHA256SUMS.txt` and its Authenticode
+  signature must be trusted by Windows and made by the same signer as the
+  running `deskvncviewer.exe`, read from that file at run time. It is
+  checked again just before it runs. Nothing installs while the app is open:
+  it goes in when you quit, or at the next start if the app ended another
+  way, and Restart now does it at once after saying how many sessions it
+  closes. The installer runs silently into the existing install folder, so
+  saved computers, preferences and shortcuts stay, and it replaces `dvv.exe`
+  beside the app, so MCP configurations keep working. A `dvv.exe` an agent
+  is running is moved aside first, since Windows will not overwrite a
+  running program; the next start deletes the old copy. An install that
+  fails twice is dropped and the tab says so.
+* macOS and Linux get the check, the notification and the link. Homebrew,
+  the deb and rpm, the AppImage and the AUR update the way they were
+  installed, and so do the MSI and a build run from a folder on Windows.
+* Phone app: the SSH tunnel's private key can be picked from a file (#104).
+  Choose file next to Paste opens the system picker on Android and iOS and
+  reads the key into the same field a pasted key goes to, so it is kept in
+  the Keystore or Keychain the same way. A file that is empty, larger than
+  any key (32 KB) or not text is turned away before it is read in. The key
+  is then checked the way a connect will load it: the field says when it
+  needs its passphrase, when the passphrase given does not open it, and when
+  the file is the public half or not a key this app reads (OpenSSH, PEM and
+  PuTTY .ppk are).
+
 ### Fixed
 
 * Phone app: in touch mode, resting a finger on a scrollbar thumb or a
@@ -41,6 +81,50 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   WebView behind it now take the session's black while the session is on
   screen, so the strip the keyboard leaves is black until the page catches
   up.
+
+* Phone app: Ctrl, Alt and the system key from a soft keyboard that has its
+  own modifier keys, such as LeanType or HeliBoard, now reach the computer
+  (#104). Such a keyboard keeps Ctrl to itself and sends the next key with
+  Ctrl only as a flag, so Ctrl+C went out as a plain C, or not at all when
+  Android could not name the key under Ctrl. The flag's modifier is now
+  pressed around the key, unless a Bluetooth or USB keyboard already pressed
+  it on its own keydown, Shift is held around Tab, the arrows and combos
+  (Shift+Tab, Shift+arrow, Ctrl+Shift+T), and Ctrl+Enter and Ctrl+Backspace
+  go to the computer as combos. Typing with Gboard is unchanged.
+* Phone app: a Mac could show only a black screen (#104). The phone always
+  asked a Mac for a separate session, so a Mac at its login window, or one
+  someone else was using, opened an empty virtual display instead of its
+  screen. The phone now asks which session to take, as the desktop app does:
+  share the screen of the person at the Mac (they are asked to accept, and
+  the phone says it is waiting for them) or log in separately. With nobody
+  logged in at the Mac there is nobody to ask, so the phone and the desktop
+  both take the Mac's own screen and show its login window, whatever the
+  host is set to. A separate session now tells the Mac the size of the
+  display it should have, as Apple's own viewer does.
+* A Mac reached with the classic VNC password or the older type 30 login is
+  no longer sent the one pixel request DeskVNC uses to time the link, or a
+  second encoding list when the quality changes. A Mac keeps only the last
+  update request it was sent, so that one pixel request could take the
+  place of the request for the whole picture, and the screen stayed black
+  or froze. It went out a second after connecting whenever the first
+  picture had not arrived yet, which a phone on Wi-Fi meets more often than
+  a desktop next to the Mac.
+* Phone app: it fell behind a busy VNC desktop (issue #104). Every update
+  went to the app's screen as its own message, with its JPEG tiles turned
+  into raw pixels first, and Android takes each message through a fetch of
+  its own. Against a TigerVNC desktop on an Android emulator a terminal
+  scrolling full screen made 30 to 40 MB of pixels a second, one message
+  could take 430 ms to arrive, and whatever the screen had not taken yet
+  waited in a queue. On a phone slower than the computer that queue only
+  grew, so the picture showed the computer as it had been seconds before.
+  Now at most two messages are on the way. Updates that arrive in between
+  are merged into the next one, and a tile that a later tile paints over is
+  dropped before it is decoded or copied, so a slow phone shows fewer,
+  newer pictures instead of every old one in turn.
+* Phone app: the SSH key passphrase is checked while it is typed. It was
+  only checked when the field lost focus, and Android's back key hides the
+  keyboard without that, so "protected by a passphrase" could stay on
+  screen after the right one was typed.
 
 ## [0.36.10] (2026-11-29)
 

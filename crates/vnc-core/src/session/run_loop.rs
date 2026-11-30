@@ -2509,7 +2509,12 @@ impl RunLoop {
         // SetEncodings mid session goes silent: after the High preset an
         // agent's mirror asks for, a 4K Mac sent three small updates and then
         // nothing for 40 s, so the refresh the mirror waited for never came.
-        if self.apple.is_some() {
+        // The same holds after a type 30 or VNC password login, where the
+        // list is the generic one but a Mac takes none of its lossy parts
+        // and has no Fence to change the pixel format with: the phone sends
+        // its quality preset right after connecting, and a Mac there must
+        // not be sent a second SetEncodings for it (issue #104).
+        if self.apple.is_some() || self.caps.is_apple_screen_sharing {
             return Ok(());
         }
         let encodings = crate::quality::encodings_for(&qs, &self.caps);
@@ -2969,14 +2974,17 @@ impl RunLoop {
                 self.send(&msg).await?;
                 self.probe = Some((id, Instant::now()));
             }
-        } else if self.apple.is_none() {
+        } else if self.apple.is_none() && !self.caps.is_apple_screen_sharing {
             // No Fence: time a one-pixel non-incremental request instead.
             //
-            // Never inside a macOS encrypted session. A Mac keeps only the
-            // last update request it was sent, so a one-pixel probe replaces
-            // the parked incremental request and every later answer shrinks
-            // to a 3x3 corner: the picture froze on the first frame. The
-            // pulled updates keep the passive round trip readout going.
+            // Never to a Mac, whether in its encrypted session or in the
+            // plain one that follows a type 30 or VNC password login. A Mac
+            // keeps only the last update request it was sent, so a one-pixel
+            // probe replaces the parked incremental request and every later
+            // answer shrinks to a 3x3 corner: the picture froze on the first
+            // frame, or stayed black when the probe went out before the
+            // first picture (issue #104). The pulled updates keep the
+            // passive round trip readout going.
             if self
                 .probe_request_at
                 .is_some_and(|t| t.elapsed() > PROBE_STALE)
