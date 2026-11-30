@@ -263,4 +263,42 @@ describe("a slow link", () => {
     remote.apply(got);
     expect(remote.text).toBe("hello\nworld. ok");
   });
+
+  it("loses nothing from a fast burst while earlier text is still in flight", async () => {
+    // `adb shell input text ffRLRnELwVSV` came out as "ffRL" on the computer.
+    // Here the same burst arrives faster than any call settles: letters one
+    // per event, then the rest in one commit, the way Chrome hands over
+    // several characters when the main thread was busy.
+    const remote = new FakeRemote();
+    const lane = new SendLane();
+    const pending: Promise<void>[] = [];
+    let inFlight = 0;
+    let most = 0;
+    const apply = (ops: FieldOp[]): void => {
+      for (const op of ops) {
+        pending.push(
+          lane.run(
+            () =>
+              new Promise<void>((resolve) => {
+                inFlight++;
+                most = Math.max(most, inFlight);
+                setTimeout(() => {
+                  inFlight--;
+                  remote.apply([op]);
+                  resolve();
+                }, 3);
+              }),
+          ),
+        );
+      }
+    };
+    const { field } = rig(undefined, apply);
+    for (const ch of "ffRL") field.commitText(ch);
+    field.commitText("RnELwVSV");
+    new Gboard(field).type("abc");
+    while (pending.length) await Promise.all(pending.splice(0));
+    expect(remote.text).toBe("ffRLRnELwVSVabc");
+    // One call at a time, so nothing overtakes and nothing is dropped.
+    expect(most).toBe(1);
+  });
 });
