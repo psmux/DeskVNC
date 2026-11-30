@@ -60,7 +60,10 @@ impl GitHub {
     pub fn new(user_agent: &str) -> Result<Self, CheckError> {
         let http = reqwest::Client::builder()
             .user_agent(user_agent)
-            .connect_timeout(Duration::from_secs(10))
+            // Generous: on a Windows test machine behind a VPN and Cloudflare
+            // WARP, connecting to github.com now and then took more than ten
+            // seconds while the same request from PowerShell went through.
+            .connect_timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| CheckError::Invalid(e.to_string()))?;
         Ok(Self { http })
