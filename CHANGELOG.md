@@ -10,6 +10,22 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* Phone app: in touch mode, resting a finger on a scrollbar thumb or a
+  window title for half a second and then pulling it now drags with the
+  left button. It used to right click and ignore the rest of the touch.
+  A long press without a move still right clicks, now when the finger
+  lifts, the way RealVNC's touch panel and AVNC confirm a long press.
+* Phone app: in trackpad mode the press that starts a tap and drag may
+  come up to 300 ms after the tap (Android's own double tap time, up from
+  260 ms), so a slightly slow "tap, then press and drag" no longer clicks
+  and moves the pointer instead. Slow finger moves now move the pointer
+  slower than the finger, and the part of a step below one desktop pixel is
+  carried over, so the pointer can stop on a scrollbar a few pixels wide
+  with the whole desktop showing, and a slow move while zoomed in moves it
+  at all.
+
 ## [0.36.10] (2026-11-29)
 
 ### Added
