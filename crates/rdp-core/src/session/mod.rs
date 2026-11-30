@@ -379,7 +379,9 @@ mod tests {
         assert!(profile.cert_pins.for_scheme(PinScheme::RdpTls).is_none());
 
         let mut pinned = profile.clone();
-        pinned.cert_pins.set(PinScheme::RdpTls, Some("11:22".into()));
+        pinned
+            .cert_pins
+            .set(PinScheme::RdpTls, Some("11:22".into()));
         let next = carry.dial_options(&pinned);
         assert_eq!(next.cert_pins.for_scheme(PinScheme::RdpTls), Some("11:22"));
     }
