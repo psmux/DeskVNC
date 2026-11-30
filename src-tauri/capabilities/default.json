@@ -174,9 +174,6 @@
 
     "allow-update-status",
     "allow-update-check",
-    "allow-update-download",
-    "allow-update-restart",
-    "allow-update-discard",
 
     {
       "identifier": "opener:allow-open-url",

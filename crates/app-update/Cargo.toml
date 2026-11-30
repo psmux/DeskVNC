@@ -6,34 +6,17 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Checking GitHub Releases for a newer stable DeskVNCViewer, and on Windows downloading, verifying and installing it on the next start."
+description = "Checking GitHub Releases for a newer stable DeskVNCViewer."
 
-# No tauri here, so the checks that decide whether an installer is trusted can
-# be tested on their own, on every platform, in seconds.
+# No tauri here, so the version compare and the choice of release can be
+# tested on their own, on every platform, in seconds.
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
-tokio = { workspace = true, features = ["fs", "io-util"] }
 # Already in the lock file through boundary-codes, with the same features.
 reqwest = { workspace = true }
 semver = "1"
-sha2 = { workspace = true }
-hex = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Cryptography",
-    "Win32_Security_Cryptography_Catalog",
-    "Win32_Security_Cryptography_Sip",
-    "Win32_Security_WinTrust",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros", "fs"] }
+tokio = { workspace = true, features = ["rt", "macros"] }

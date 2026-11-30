@@ -12,34 +12,18 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ### Added
 
-* Updates (#102). Preferences has an Updates tab, and the app menu (Help on
-  Windows and Linux) has Check for Updates. It shows the installed version,
-  the newest stable release and a link to its release notes. Drafts and
-  prereleases are skipped, and versions are compared by semver.
+* Update checks (#102). Preferences has an Updates tab, and the app menu
+  (Help on Windows and Linux) has Check for Updates. The tab shows the
+  installed version and the newest stable release, and a button opens that
+  release's page on GitHub, where you download it the way you installed it.
+  Drafts and prereleases are skipped, and versions are compared by semver.
   "Automatically check for updates" is on by default and asks the GitHub
   Releases API once a day, with an ETag so a repeat check is nearly free; it
   sends nothing but the request itself, and switching it off stops all of
-  it. A new release gets one notification, plus a notice in the window.
-  Being offline, GitHub's rate limit, or a release missing its files are
-  shown quietly in the tab and never as a dialog.
-* On Windows, with the setup.exe (NSIS) install, the update can be downloaded
-  and installed from the tab, and "Download and install updates
-  automatically" (off by default) does it in the background. The installer
-  is checked against the release's `SHA256SUMS.txt` and its Authenticode
-  signature must be trusted by Windows and made by the same signer as the
-  running `deskvncviewer.exe`, read from that file at run time. It is
-  checked again just before it runs. Nothing installs while the app is open:
-  it goes in when you quit, or at the next start if the app ended another
-  way, and Restart now does it at once after saying how many sessions it
-  closes. The installer runs silently into the existing install folder, so
-  saved computers, preferences and shortcuts stay, and it replaces `dvv.exe`
-  beside the app, so MCP configurations keep working. A `dvv.exe` an agent
-  is running is moved aside first, since Windows will not overwrite a
-  running program; the next start deletes the old copy. An install that
-  fails twice is dropped and the tab says so.
-* macOS and Linux get the check, the notification and the link. Homebrew,
-  the deb and rpm, the AppImage and the AUR update the way they were
-  installed, and so do the MSI and a build run from a folder on Windows.
+  it. A new release gets one notification, plus a notice in the window, and
+  clicking either opens the release page. Being offline or GitHub's rate
+  limit are shown quietly in the tab and never as a dialog. The app does not
+  download or install anything itself.
 * Phone app: the SSH tunnel's private key can be picked from a file (#104).
   Choose file next to Paste opens the system picker on Android and iOS and
   reads the key into the same field a pasted key goes to, so it is kept in

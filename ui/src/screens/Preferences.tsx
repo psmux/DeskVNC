@@ -40,20 +40,14 @@ import {
 } from "../lib/rdpDefaults";
 import { classNames } from "../lib/util";
 import { IconX } from "../components/icons";
-import { LANGUAGES, formatDate, tn, useT, type LanguagePreference } from "../i18n";
+import { LANGUAGES, formatDate, useT, type LanguagePreference } from "../i18n";
 import {
   AUTO_CHECK_KEY,
-  AUTO_INSTALL_KEY,
-  actions,
   checkForUpdates,
-  discardUpdate,
-  downloadUpdate,
   headline,
-  offersAutoInstall,
   onUpdateStatus,
-  outcomeLine,
   readUpdateStatus,
-  restartToUpdate,
+  releasePage,
   type UpdateStatus,
 } from "../lib/updates";
 import { chooseLanguage, readLanguageState } from "../i18n/preference";
@@ -831,8 +825,9 @@ function Choice<T extends string>({
 }
 
 /**
- * Updates: the installed version, a check, what it found with a link to the
- * release notes, and the two switches.
+ * Updates: the installed version, a check, what it found, and a link to the
+ * release page on GitHub, where the new version is downloaded. The app does
+ * not download or install anything itself.
  *
  * Rust holds all of the state and pushes it on `update://status`, so this
  * shows the same thing in every window and after a check the scheduler ran.
@@ -840,9 +835,7 @@ function Choice<T extends string>({
 function UpdatesSettings({ checkNow }: { checkNow: boolean }): ReactNode {
   const t = useT();
   const [status, setStatus] = useState<UpdateStatus | null>(null);
-  const [openSessions, setOpenSessions] = useState<number | null>(null);
   const [autoCheck, setAutoCheck] = useAppSetting(AUTO_CHECK_KEY, true);
-  const [autoInstall, setAutoInstall] = useAppSetting(AUTO_INSTALL_KEY, false);
 
   useEffect(() => {
     let cancelled = false;
@@ -865,31 +858,15 @@ function UpdatesSettings({ checkNow }: { checkNow: boolean }): ReactNode {
     };
   }, [checkNow]);
 
-  const run = (call: () => Promise<UpdateStatus | null>): void => {
-    void call().then((s) => {
+  const check = (): void => {
+    void checkForUpdates().then((s) => {
       if (s) setStatus(s);
     });
-  };
-
-  const restart = (): void => {
-    // Restarting closes every session, so say how many first.
-    if (openSessions === null) {
-      void safeInvoke<unknown[]>("list_active_sessions", undefined, []).then((rows) => {
-        const count = Array.isArray(rows) ? rows.length : 0;
-        if (count === 0) void restartToUpdate();
-        else setOpenSessions(count);
-      });
-      return;
-    }
-    void restartToUpdate();
   };
 
   if (!status) {
     return <p className="text-sm text-tertiary">{t("Update information is not available in this window.")}</p>;
   }
-  const can = actions(status);
-  const outcome = outcomeLine(status);
-  const busy = status.checking || status.downloading !== null;
 
   return (
     <>
@@ -913,69 +890,31 @@ function UpdatesSettings({ checkNow }: { checkNow: boolean }): ReactNode {
         <p className="text-sm text-primary" role="status" aria-live="polite">
           {headline(status)}
         </p>
-        {status.error && !status.checking && !status.downloading ? (
+        {status.error && !status.checking ? (
           // The technical reason, for a bug report or a network admin.
           <p className="break-all font-mono text-2xs text-tertiary">{status.error.detail}</p>
         ) : null}
-        {outcome ? <p className="text-xs text-secondary">{outcome}</p> : null}
-        {can.elsewhere ? <p className="text-xs text-secondary">{can.elsewhere}</p> : null}
-        {openSessions !== null ? (
-          <p className="text-xs text-secondary">
-            {tn(openSessions, "{count} session is open. Restarting closes it.", "{count} sessions are open. Restarting closes them.")}
-          </p>
-        ) : null}
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => run(checkForUpdates)}>
+          <button type="button" className="btn-secondary" disabled={status.checking} onClick={check}>
             {t("Check for updates")}
           </button>
-          {can.download ? (
-            <button type="button" className="btn-primary" onClick={() => run(downloadUpdate)}>
-              {t("Download and install")}
-            </button>
-          ) : null}
-          {can.restart ? (
-            <button type="button" className="btn-primary" onClick={restart}>
-              {openSessions !== null ? t("Restart anyway") : t("Restart now to update")}
-            </button>
-          ) : null}
-          {can.discard ? (
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => {
-                setOpenSessions(null);
-                run(discardUpdate);
-              }}
-            >
-              {t("Cancel the update")}
-            </button>
-          ) : null}
-          {can.notes ? (
-            <button type="button" className="btn-secondary" onClick={() => void openExternal(can.notes ?? status.releasesPage)}>
-              {t("Release notes")}
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className={status.updateAvailable ? "btn-primary" : "btn-secondary"}
+            onClick={() => void openExternal(releasePage(status))}
+          >
+            {t("Open the release page on GitHub")}
+          </button>
         </div>
       </div>
 
-      <SectionHeading>{t("Automatic updates")}</SectionHeading>
+      <SectionHeading>{t("Automatic checks")}</SectionHeading>
       <Toggle
         label={t("Automatically check for updates")}
         description={t("Once a day, ask GitHub whether a new stable release is out, and tell you when one is. Nothing about you or this computer is sent.")}
         value={autoCheck}
         onChange={setAutoCheck}
       />
-      {offersAutoInstall(status) ? (
-        <Toggle
-          label={t("Download and install updates automatically")}
-          description={t("Download a new release in the background, check its checksum and signature, and install it when you quit DeskVNCViewer or the next time it starts. A session that is open is never interrupted. Saved computers, settings and dvv.exe are kept.")}
-          value={autoInstall && autoCheck}
-          onChange={(v) => {
-            setAutoInstall(v);
-            if (v && !autoCheck) setAutoCheck(true);
-          }}
-        />
-      ) : null}
     </>
   );
 }
