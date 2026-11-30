@@ -33,6 +33,24 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   it on its own keydown, Shift is held around Tab, the arrows and combos
   (Shift+Tab, Shift+arrow, Ctrl+Shift+T), and Ctrl+Enter and Ctrl+Backspace
   go to the computer as combos. Typing with Gboard is unchanged.
+* Phone app: a Mac could show only a black screen (#104). The phone always
+  asked a Mac for a separate session, so a Mac at its login window, or one
+  someone else was using, opened an empty virtual display instead of its
+  screen. The phone now asks which session to take, as the desktop app does:
+  share the screen of the person at the Mac (they are asked to accept, and
+  the phone says it is waiting for them) or log in separately. With nobody
+  logged in at the Mac there is nobody to ask, so the phone and the desktop
+  both take the Mac's own screen and show its login window, whatever the
+  host is set to. A separate session now tells the Mac the size of the
+  display it should have, as Apple's own viewer does.
+* A Mac reached with the classic VNC password or the older type 30 login is
+  no longer sent the one pixel request DeskVNC uses to time the link, or a
+  second encoding list when the quality changes. A Mac keeps only the last
+  update request it was sent, so that one pixel request could take the
+  place of the request for the whole picture, and the screen stayed black
+  or froze. It went out a second after connecting whenever the first
+  picture had not arrived yet, which a phone on Wi-Fi meets more often than
+  a desktop next to the Mac.
 
 ## [0.36.10] (2026-11-29)
 
