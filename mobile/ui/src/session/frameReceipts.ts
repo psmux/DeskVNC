@@ -16,7 +16,10 @@ export class FrameReceipts {
 
   constructor(
     private readonly send: (sessionId: string, count: number) => void,
-    private readonly schedule: (run: () => void) => void = queueMicrotask,
+    // Wrapped, not passed as is: a WebView throws "Illegal invocation" when
+    // queueMicrotask runs with this object as its `this`, and the first
+    // frame's receipt then never went out.
+    private readonly schedule: (run: () => void) => void = (run) => queueMicrotask(run),
   ) {}
 
   /** One frame message reached the screen. */

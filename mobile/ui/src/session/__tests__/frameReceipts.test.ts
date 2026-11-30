@@ -1,5 +1,26 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FrameReceipts } from "../frameReceipts";
+
+describe("FrameReceipts with the browser's queueMicrotask", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("calls it with no object as its this, as a browser requires", async () => {
+    // A browser's queueMicrotask throws "Illegal invocation" when called as
+    // a method of anything but the window.
+    vi.stubGlobal("queueMicrotask", function (this: unknown, run: () => void) {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+      void Promise.resolve().then(run);
+    });
+    const sent: number[] = [];
+    const r = new FrameReceipts((_id, n) => sent.push(n));
+    r.setSession("s3");
+    expect(() => r.took()).not.toThrow();
+    r.took();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sent).toEqual([2]);
+  });
+});
 
 function rig() {
   const sent: [string, number][] = [];

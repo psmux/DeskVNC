@@ -700,9 +700,8 @@ pub async fn session_input(
 /// this the pump sends at most two and then one every
 /// `frames::TAKEN_TIMEOUT`.
 ///
-/// Async on purpose, as every other command here: Tauri runs a plain `fn`
-/// command on the main thread, and on Android that queue answered so late
-/// that the pump spent most of its time waiting for the timeout instead.
+/// Async, as every other command here, so Tauri does not run it on the main
+/// thread.
 #[tauri::command]
 pub async fn session_frames_taken(
     state: State<'_, AppState>,
