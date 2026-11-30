@@ -109,6 +109,47 @@ export function ensureVisible(v: View, screen: Size, fb: Size, fx: number, fy: n
   return clampView({ zoom: v.zoom, cx: v.cx - dx / s, cy: v.cy - dy / s }, screen, fb);
 }
 
+/*
+ * Trackpad pointer steps.
+ *
+ * A finger move of d screen pixels in one event moves the pointer d * gain
+ * screen pixels' worth of desktop. Slow, small moves go slower than the
+ * finger, so the pointer can land on a scrollbar a few pixels wide with the
+ * whole desktop showing; quick ones go further, so it can still cross the
+ * screen in one stroke. The desktop pointer only takes whole pixels, so
+ * what a step leaves over is carried to the next one: before, a slow move
+ * zoomed in came to less than a pixel per event, rounded to nothing, and the
+ * pointer did not move at all.
+ */
+
+/** Pointer speed for a finger move of `d` screen pixels in one event. */
+export function trackpadGain(d: number): number {
+  if (d < 2) return 0.6 + 0.2 * Math.max(0, d);
+  return 1 + Math.min(1.4, (d - 2) / 10);
+}
+
+export interface PointerStep {
+  x: number;
+  y: number;
+  /** What rounding left over, in desktop pixels, for the next step. */
+  rx: number;
+  ry: number;
+}
+
+/**
+ * Move the pointer at (x, y) by a finger move of (dx, dy) screen pixels at
+ * `scale` screen pixels per desktop pixel, carrying the remainder (rx, ry).
+ */
+export function trackpadStep(fb: Size, x: number, y: number, rx: number, ry: number, dx: number, dy: number, scale: number): PointerStep {
+  const g = trackpadGain(Math.hypot(dx, dy));
+  const s = scale > 0 ? scale : 1;
+  const tx = x + rx + (dx * g) / s;
+  const ty = y + ry + (dy * g) / s;
+  const c = clampToFb(fb, Math.round(tx), Math.round(ty));
+  // At an edge the remainder would only build up against it.
+  return { x: c.x, y: c.y, rx: c.x === Math.round(tx) ? tx - c.x : 0, ry: c.y === Math.round(ty) ? ty - c.y : 0 };
+}
+
 /** Zoom in on a spot, or back out to the whole screen. */
 export function toggleZoomAt(v: View, screen: Size, fb: Size, sx: number, sy: number): View {
   if (v.zoom > 1.05) return clampView(initialView(fb), screen, fb);

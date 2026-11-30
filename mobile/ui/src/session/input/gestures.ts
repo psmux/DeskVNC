@@ -21,7 +21,12 @@
  *   double tap           double click where the first tap landed, so the
  *                        remote sees both clicks on one spot however much
  *                        the finger wandered between them
- *   long press           right click there, with a ring that fills first
+ *   long press           right click there when the finger lifts, with a
+ *                        ring that fills first
+ *   press, hold, drag    left button drag from where the finger went down,
+ *                        however long the finger rested first (a scrollbar
+ *                        thumb or a window title is often held a moment
+ *                        before it is pulled; that used to right click)
  *   one finger drag      left button drag from where the finger went down
  *   two finger drag      scroll
  *   two finger tap       right click
@@ -69,13 +74,17 @@ export type GestureAction =
 export const TAP_SLOP = 10;
 /** A tap is shorter than this. */
 export const TAP_MAX_MS = 300;
-/** How long a first tap waits for a second one. */
-export const DOUBLE_TAP_MS = 260;
+/**
+ * How long a first tap waits for a second one: Android's own double tap
+ * timeout. A shorter wait turned a slightly slow "tap, then press and drag"
+ * into a click followed by a plain pointer move.
+ */
+export const DOUBLE_TAP_MS = 300;
 /** Second tap must land this close to the first, in CSS pixels. */
 export const DOUBLE_TAP_DISTANCE = 44;
 /** The long press ring shows after this... */
 export const RING_DELAY_MS = 150;
-/** ...and the right click fires here. */
+/** ...and is full here: lifting now right clicks, moving drags. */
 export const LONG_PRESS_MS = 550;
 /** Change in finger spread that makes a two finger gesture a pinch. */
 export const PINCH_THRESHOLD = 28;
@@ -95,7 +104,8 @@ interface One {
   dragging: boolean;
   /** Started within the double tap window of a previous tap. */
   afterTap: boolean;
-  ring: "none" | "shown" | "fired";
+  /** The long press ring: not yet, filling, or full (a right click on lift). */
+  ring: "none" | "shown" | "armed";
 }
 
 interface Multi {
@@ -153,7 +163,7 @@ export class GestureRecognizer {
 
   /** True when a timer should keep calling `tick`. */
   wantsTick(): boolean {
-    return this.pending !== null || (this.state.kind === "one" && this.mode === "direct" && this.state.ring !== "fired");
+    return this.pending !== null || (this.state.kind === "one" && this.mode === "direct" && this.state.ring !== "armed");
   }
 
   /** A previous tap that a touch starting at `t`, `p` would follow. */
@@ -239,10 +249,11 @@ export class GestureRecognizer {
         out.push({ type: "ring", state: "start", x: st.x, y: st.y });
       }
       if (st.ring === "shown" && held >= LONG_PRESS_MS) {
-        st.ring = "fired";
+        // Full, but nothing is sent yet: the finger may still pull a
+        // scrollbar or a window. Lifting it here is the right click.
+        st.ring = "armed";
         this.lastTap = null;
         out.push({ type: "ring", state: "done", x: st.x, y: st.y });
-        out.push({ type: "click", button: "right", x: st.x, y: st.y });
       }
     }
     if (this.pending && now - this.pending.t >= DOUBLE_TAP_MS && st.kind !== "one") {
@@ -260,10 +271,7 @@ export class GestureRecognizer {
       if (Math.hypot(p.x - st.x0, p.y - st.y0) < TAP_SLOP) return;
       st.moved = true;
       if (st.ring === "shown") out.push({ type: "ring", state: "cancel", x: st.x, y: st.y });
-      if (st.ring === "fired") {
-        // The right click already went; the rest of this touch is ignored.
-        return;
-      }
+      st.ring = "none";
       if (this.mode === "trackpad") {
         if (st.afterTap) {
           // Tap, then drag: the first tap becomes a held button.
@@ -278,7 +286,6 @@ export class GestureRecognizer {
         out.push({ type: "point", x: st.x0, y: st.y0 }, { type: "down", x: st.x0, y: st.y0 });
       }
     }
-    if (st.ring === "fired") return;
     st.x = p.x;
     st.y = p.y;
     if (this.mode === "trackpad") {
@@ -293,7 +300,10 @@ export class GestureRecognizer {
       out.push({ type: "up" });
       return;
     }
-    if (st.ring === "fired") return;
+    if (st.ring === "armed") {
+      out.push({ type: "click", button: "right", x: st.x0, y: st.y0 });
+      return;
+    }
     if (st.ring === "shown") out.push({ type: "ring", state: "cancel", x: st.x, y: st.y });
     if (st.moved || t - st.t0 > TAP_MAX_MS) {
       this.flushPending(out);
