@@ -229,11 +229,13 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
 
     const onFrame = (buf: ArrayBuffer): void => {
       if (cancelled) return;
+      const t = messageType(buf);
+      // Every frame message is acknowledged, drawn or not, or Rust would
+      // hold the next one back until its timeout.
+      if (t === MSG_FRAMEBUFFER) receipts.took();
       const r = renderer.current;
       if (!r) return;
-      const t = messageType(buf);
       if (t === MSG_FRAMEBUFFER) {
-        receipts.took();
         const msg = parseFrameMessage(buf);
         if (msg) r.applyFrame(msg);
         frameCount++;
