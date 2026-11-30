@@ -10,6 +10,7 @@ mod android;
 mod codes;
 mod commands;
 mod events;
+mod keycheck;
 mod keys;
 mod lifecycle;
 mod localnet;
@@ -134,6 +135,7 @@ pub fn run() {
             commands::hosts::hosts_delete,
             commands::hosts::hosts_set_secret,
             commands::hosts::hosts_set_ssh_secret,
+            commands::hosts::ssh_key_check,
             commands::hosts::hosts_thumbnail,
             commands::scan::scan_start,
             commands::scan::scan_stop,

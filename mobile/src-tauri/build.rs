@@ -9,6 +9,7 @@ pub const COMMANDS: &[&str] = &[
     "hosts_delete",
     "hosts_set_secret",
     "hosts_set_ssh_secret",
+    "ssh_key_check",
     "hosts_thumbnail",
     "scan_start",
     "scan_stop",

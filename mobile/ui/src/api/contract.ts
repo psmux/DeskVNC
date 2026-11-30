@@ -160,6 +160,11 @@ export function parseSshHostKeyPrompt(message: string): SshHostKeyPrompt | null 
 export const LOCAL_NETWORK_REFUSED =
   "Android is not letting DeskVNC reach the local network, so it cannot get to this computer. Allow Nearby devices for DeskVNC.";
 
+/** What `ssh_key_check` makes of a private key. */
+export type KeyCheck =
+  | { status: "ok"; algorithm: string; encrypted: boolean }
+  | { status: "needs-passphrase" | "wrong-passphrase" | "public-key" | "too-large" | "not-a-key" };
+
 export interface Api {
   hostsList(): Promise<Host[]>;
   hostsSave(host: HostDraft): Promise<Host>;
@@ -168,6 +173,8 @@ export interface Api {
   /** The tunnel's secret: a string sets it, null keeps it, "" forgets it.
    *  A new password and a new key replace each other. */
   hostsSetSshSecret(id: string, password: string | null, key: string | null, passphrase: string | null): Promise<void>;
+  /** A look at a private key before it is saved. Nothing is stored. */
+  sshKeyCheck(key: string, passphrase: string | null): Promise<KeyCheck>;
   hostsThumbnail(id: string): Promise<string | null>;
 
   scanStart(onEvent: (e: ScanEvent) => void): Promise<void>;

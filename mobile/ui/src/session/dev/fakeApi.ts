@@ -274,6 +274,7 @@ export function makeFakeApi(params = new URLSearchParams(location.search)): Api 
     hostsDelete: async () => {},
     hostsSetSecret: async () => {},
     hostsSetSshSecret: async () => {},
+    sshKeyCheck: async () => ({ status: "ok", algorithm: "ssh-ed25519", encrypted: false }),
     hostsThumbnail: async () => null,
     scanStart: async () => {},
     scanStop: async () => {},

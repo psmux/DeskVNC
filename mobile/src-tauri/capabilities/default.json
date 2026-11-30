@@ -12,6 +12,7 @@
     "allow-hosts-delete",
     "allow-hosts-set-secret",
     "allow-hosts-set-ssh-secret",
+    "allow-ssh-key-check",
     "allow-hosts-thumbnail",
     "allow-scan-start",
     "allow-scan-stop",

@@ -465,6 +465,14 @@ export function createMockApi(): Api {
       });
       save();
     },
+    async sshKeyCheck(key, passphrase) {
+      await wait(50);
+      if (key.length > 32 * 1024) return { status: "too-large" };
+      if (/PUBLIC KEY|^(ssh|ecdsa)-\S+ \S+/.test(key.trim())) return { status: "public-key" };
+      if (!key.includes("PRIVATE KEY")) return { status: "not-a-key" };
+      if (key.includes("ENCRYPTED") && !passphrase) return { status: "needs-passphrase" };
+      return { status: "ok", algorithm: "ssh-ed25519", encrypted: key.includes("ENCRYPTED") };
+    },
     async hostsThumbnail(id) {
       const host = hosts.find((h) => h.id === id);
       return host ? thumbnailFor(host) : null;

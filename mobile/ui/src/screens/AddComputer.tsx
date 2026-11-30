@@ -4,10 +4,10 @@
  * The rules live in lib/wizard.ts; this file only draws them.
  */
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import type { FoundComputer, HostOs, Protocol } from "../api/contract";
-import { IconBack, IconCheck, IconChevron, IconClose, IconLink, IconLock, IconPaste, IconPlay } from "../art/Icons";
+import { IconBack, IconCheck, IconChevron, IconClose, IconFile, IconLink, IconLock, IconPaste, IconPlay } from "../art/Icons";
 import { OsArt } from "../art/OsArt";
 import { PROTOCOL_HINT, PROTOCOL_TITLE, ProtocolIcon, ProtocolScene } from "../art/ProtocolArt";
 import { SceneKey, SceneSaved } from "../art/Scenes";
@@ -17,6 +17,7 @@ import { clipboardMessage, readClipboard } from "../lib/clipboard";
 import { LAYER, useBack } from "../lib/back";
 import { formatCode } from "../lib/code";
 import { haptic } from "../lib/haptics";
+import { keyCheckWords, readKeyFile } from "../lib/keyFile";
 import { boundaryKind, canContinue, newWizard, reduceWizard, STEPS, toDraft, tunnelSecret, type TunnelForm, type WizardState } from "../lib/wizard";
 import { useApp } from "../state/app";
 import { SWATCHES, swatch } from "../theme/palette";
@@ -376,7 +377,18 @@ function StepWhere({ s, dispatch, onEnter }: { s: WizardState; dispatch: React.D
  */
 function TunnelFields({ t, address, patch }: { t: TunnelForm; address: string; patch: (p: Partial<TunnelForm>) => void }) {
   const [pasteProblem, setPasteProblem] = useState<string | null>(null);
-  const keep = t.saved ? "Saved on this phone. Leave empty to keep it." : undefined;
+  const [keyNote, setKeyNote] = useState<{ words: string; problem: boolean } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  // Say at once what is wrong with a picked or pasted key, rather than at
+  // the next connect.
+  const checkKey = async (key: string, passphrase: string, fileName?: string): Promise<void> => {
+    try {
+      setKeyNote(keyCheckWords(await api.sshKeyCheck(key, passphrase || null), fileName));
+    } catch {
+      setKeyNote(null);
+    }
+  };
+  const keep =t.saved ? "Saved on this phone. Leave empty to keep it." : undefined;
   return (
     <div className="flex flex-col gap-4 rounded-[10px] border border-line bg-surface p-4">
       <div className="flex items-center gap-3">
@@ -430,24 +442,66 @@ function TunnelFields({ t, address, patch }: { t: TunnelForm; address: string; p
                   spellCheck={false}
                   className="w-full rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5 font-mono text-caption text-ink outline-none focus:border-accent"
                   value={t.key}
-                  onChange={(e) => patch({ key: e.target.value })}
+                  onChange={(e) => {
+                    patch({ key: e.target.value });
+                    setKeyNote(null);
+                  }}
                 />
-                <div className="mt-1 flex items-center justify-between px-1">
-                  <p className="text-footnote text-ink-dim">{pasteProblem ?? keep ?? "Kept in the phone's keychain, never in a plain file."}</p>
+                <p className={`mt-1 px-1 text-footnote ${keyNote?.problem ? "text-danger" : "text-ink-dim"}`} role={keyNote?.problem ? "alert" : undefined}>
+                  {pasteProblem ?? keyNote?.words ?? keep ?? "Kept in the phone's keychain, never in a plain file."}
+                </p>
+                <div className="flex items-center justify-end gap-1 px-1">
+                  {/* No accept filter: key files such as id_ed25519 have no
+                      extension or type the picker could match. */}
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    className="hidden"
+                    aria-hidden
+                    tabIndex={-1}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      setPasteProblem(null);
+                      const read = await readKeyFile(file);
+                      if ("problem" in read) {
+                        setKeyNote({ words: read.problem, problem: true });
+                        return;
+                      }
+                      patch({ key: read.text });
+                      await checkKey(read.text, t.passphrase, file.name);
+                    }}
+                  />
+                  <button type="button" className="flex min-h-11 items-center gap-1.5 px-2 font-semibold text-accent" onClick={() => fileRef.current?.click()}>
+                    <IconFile size={20} /> Choose file
+                  </button>
                   <button
                     type="button"
                     className="flex min-h-11 items-center gap-1.5 px-2 font-semibold text-accent"
                     onClick={async () => {
                       const { text, problem } = await pasted();
                       setPasteProblem(problem ?? (text ? null : "There is nothing on this phone's clipboard to paste."));
-                      if (text) patch({ key: text });
+                      if (text) {
+                        patch({ key: text });
+                        await checkKey(text, t.passphrase);
+                      }
                     }}
                   >
                     <IconPaste size={20} /> Paste
                   </button>
                 </div>
               </div>
-              <Field label="Key passphrase, if it has one" type="password" autoComplete="off" value={t.passphrase} onChange={(e) => patch({ passphrase: e.target.value })} />
+              <Field
+                label="Key passphrase, if it has one"
+                type="password"
+                autoComplete="off"
+                value={t.passphrase}
+                onChange={(e) => patch({ passphrase: e.target.value })}
+                onBlur={() => {
+                  if (t.key.trim()) void checkKey(t.key, t.passphrase);
+                }}
+              />
             </>
           )}
         </>

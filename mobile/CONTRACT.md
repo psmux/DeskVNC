@@ -18,6 +18,7 @@ by the UI, and unknown optional fields are ignored by Rust.
 | `hosts_delete` | `{ id }` | nothing |
 | `hosts_set_secret` | `{ id, username?, password? }` | nothing. Stored in the iOS Keychain or the Android Keystore, never in the hosts file |
 | `hosts_set_ssh_secret` | `{ id, password?, key?, passphrase? }` | nothing. The SSH tunnel's password, or its private key text and passphrase, in the same vault under its own entry. A new password and a new key replace each other |
+| `ssh_key_check` | `{ key, passphrase? }` | `KeyCheck`: `{ status: "ok", algorithm, encrypted }`, or a `status` of `needs-passphrase`, `wrong-passphrase`, `public-key`, `too-large` or `not-a-key`. A look at a pasted or picked private key before it is saved; nothing is stored |
 | `hosts_thumbnail` | `{ id }` | `string \| null`, a `data:image/jpeg;base64,...` URL, about 480 px wide |
 
 ## Discovery
