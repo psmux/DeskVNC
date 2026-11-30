@@ -699,8 +699,16 @@ pub async fn session_input(
 /// The webview took `count` frame messages, so the next may go. Without
 /// this the pump sends at most two and then one every
 /// `frames::TAKEN_TIMEOUT`.
+///
+/// Async on purpose, as every other command here: Tauri runs a plain `fn`
+/// command on the main thread, and on Android that queue answered so late
+/// that the pump spent most of its time waiting for the timeout instead.
 #[tauri::command]
-pub fn session_frames_taken(state: State<'_, AppState>, session_id: String, count: u32) {
+pub async fn session_frames_taken(
+    state: State<'_, AppState>,
+    session_id: String,
+    count: u32,
+) -> Result<(), String> {
     let sessions = state.sessions.lock();
     if let Some(s) = sessions.get(&session_id) {
         s.frames_taken
@@ -708,6 +716,7 @@ pub fn session_frames_taken(state: State<'_, AppState>, session_id: String, coun
             .fetch_add(count.min(64), Ordering::Relaxed);
         s.frames_taken.notify.notify_one();
     }
+    Ok(())
 }
 
 /// Type a string from the phone keyboard.
