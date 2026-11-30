@@ -110,7 +110,7 @@ pub fn free_busy_sidecars(dir: &Path, stamp: u64) -> Vec<String> {
 
 /// A running program's file can be read but not opened for writing.
 fn is_busy(path: &Path) -> bool {
-    std::fs::OpenOptions::new().append(true).open(path).is_err()
+    std::fs::OpenOptions::new().write(true).open(path).is_err()
 }
 
 /// The installer's arguments: silent, as an update, and start the app again
@@ -297,6 +297,7 @@ mod tests {
             .spawn()
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none(), "the stand in sidecar is still running");
         assert!(is_busy(&sidecar));
         assert_eq!(free_busy_sidecars(dir.path(), 9), vec!["dvv.exe".to_string()]);
         assert!(dir.path().join("dvv.exe.old-9").is_file());
