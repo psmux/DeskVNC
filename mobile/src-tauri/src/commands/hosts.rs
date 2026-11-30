@@ -216,3 +216,14 @@ mod tests {
         .is_err());
     }
 }
+
+/// Look at an SSH private key before it is saved: whether it is a private
+/// key at all, whether it needs its passphrase, and whether `passphrase`
+/// opens it. Nothing is stored and nothing secret comes back.
+#[tauri::command]
+pub async fn ssh_key_check(
+    key: String,
+    passphrase: Option<String>,
+) -> Result<crate::keycheck::KeyCheck, String> {
+    blocking(move || Ok::<_, String>(crate::keycheck::check(&key, passphrase.as_deref()))).await
+}

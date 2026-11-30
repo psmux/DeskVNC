@@ -21,6 +21,7 @@ import { parseSshHostKeyPrompt } from "../api/contract";
 import { SSH_SCHEME } from "../components/sheets/CertificateSheet";
 import { MSG_CURSOR, MSG_FRAMEBUFFER, messageType, parseCursorMessage, parseFrameMessage } from "./render/frameProtocol";
 import { WebGLRenderer } from "./render/WebGLRenderer";
+import { FrameReceipts } from "./frameReceipts";
 import { InputSender, SendLane } from "./input/packets";
 import { InputFailures, errorText } from "./input/failures";
 import { endKind, isLocalNetworkRefusal, isSignInRefusal, isUnreachable, mergeEnd, type EndKind } from "./status";
@@ -74,6 +75,10 @@ export interface RemoteSession {
    */
   inputTrouble: string | null;
   credentials: CredentialRequest | null;
+  /** A Mac with someone at its screen asks which session to take. */
+  macChoice: MacChoice | null;
+  /** Who at the Mac is being asked to share their screen, while they decide. */
+  macWaiting: string | null;
   cert: CertPromptData | null;
   error: string | null;
   remoteClipboard: string | null;
@@ -95,6 +100,8 @@ export interface RemoteSession {
   disconnect(): Promise<void>;
   answerCredentials(username: string | null, password: string | null, save: boolean): void;
   cancelCredentials(): void;
+  /** Answer the Mac's choice: true asks its user to share their screen. */
+  chooseMacSession(share: boolean): void;
   answerCert(accept: boolean): void;
   setQuality(q: Quality): void;
   snapshot(): Promise<boolean>;
@@ -113,6 +120,12 @@ export interface RemoteSession {
 
 const IDLE: SessionState = { state: "connecting" };
 
+export interface MacChoice {
+  consoleUser: string;
+  canShare: boolean;
+  canSeparate: boolean;
+}
+
 export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality: Quality = "auto"): RemoteSession {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [state, setState] = useState<SessionState>(IDLE);
@@ -123,6 +136,8 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
   const [route, setRoute] = useState<BoundaryRoute | null>(null);
   const [inputTrouble, setInputTrouble] = useState<string | null>(null);
   const [credentials, setCredentials] = useState<CredentialRequest | null>(null);
+  const [macChoice, setMacChoice] = useState<MacChoice | null>(null);
+  const [macWaiting, setMacWaiting] = useState<string | null>(null);
   const [cert, setCert] = useState<CertPromptData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [remoteClipboard, setRemoteClipboard] = useState<string | null>(null);
@@ -189,6 +204,9 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
     const videoOk = hasVideoDecoder();
     let frameCount = 0;
     let frameFlush = 0;
+    const receipts = new FrameReceipts((id, count) => {
+      if (!cancelled) void api.sessionFramesTaken(id, count).catch(() => {});
+    });
     if (refused.current && refused.current.target !== target) refused.current = null;
     const wire = refused.current ? withoutPassword(target) : target;
     let refusedHere = false;
@@ -216,6 +234,8 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
     setNeedsReconnect(false);
     setEnded(null);
     setCredentials(null);
+    setMacChoice(null);
+    setMacWaiting(null);
     setCert(null);
     setStats(null);
     setInputTrouble(null);
@@ -225,9 +245,12 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
 
     const onFrame = (buf: ArrayBuffer): void => {
       if (cancelled) return;
+      const t = messageType(buf);
+      // Every frame message is acknowledged, drawn or not, or Rust would
+      // hold the next one back until its timeout.
+      if (t === MSG_FRAMEBUFFER) receipts.took();
       const r = renderer.current;
       if (!r) return;
-      const t = messageType(buf);
       if (t === MSG_FRAMEBUFFER) {
         const msg = parseFrameMessage(buf);
         if (msg) r.applyFrame(msg);
@@ -255,6 +278,10 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
       switch (e.type) {
         case "state-changed": {
           setState(e.state);
+          if (e.state.state === "connected" || e.state.state === "disconnected") {
+            setMacChoice(null);
+            setMacWaiting(null);
+          }
           if (e.state.state === "connected") {
             go("connected");
           } else if (e.state.state === "disconnected") {
@@ -300,6 +327,17 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
         case "credentials-required":
           setCredentials(e.request);
           break;
+        case "mac-session-choice":
+          setMacChoice({ consoleUser: e.consoleUser, canShare: e.canShare, canSeparate: e.canSeparate });
+          break;
+        case "mac-session-waiting":
+          setMacChoice(null);
+          setMacWaiting(e.consoleUser);
+          break;
+        case "mac-session-granted":
+          setMacChoice(null);
+          setMacWaiting(null);
+          break;
         case "stats":
           setStats(e.stats);
           break;
@@ -335,6 +373,7 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
         }
         mySid = id;
         sid.current = id;
+        receipts.setSession(id);
         setSessionId(id);
         const failures = new InputFailures({
           onPersistent: (message) => {
@@ -512,6 +551,15 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
     if (id) void api.sessionDisconnect(id).catch(() => {});
   }, [api]);
 
+  const chooseMacSession = useCallback(
+    (share: boolean) => {
+      const id = sid.current;
+      setMacChoice(null);
+      if (id) void api.sessionChooseMacSession(id, share).catch((e) => setError(String(e)));
+    },
+    [api],
+  );
+
   const answerCert = useCallback(
     (accept: boolean) => {
       const c = cert;
@@ -552,6 +600,8 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
     stats,
     route,
     credentials,
+    macChoice,
+    macWaiting,
     cert,
     error,
     remoteClipboard,
@@ -568,6 +618,7 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
     disconnect,
     answerCredentials,
     cancelCredentials,
+    chooseMacSession,
     answerCert,
     setQuality,
     snapshot,

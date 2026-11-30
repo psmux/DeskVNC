@@ -10,6 +10,8 @@ mod android;
 mod codes;
 mod commands;
 mod events;
+mod frames;
+mod keycheck;
 mod keys;
 mod lifecycle;
 mod localnet;
@@ -134,6 +136,7 @@ pub fn run() {
             commands::hosts::hosts_delete,
             commands::hosts::hosts_set_secret,
             commands::hosts::hosts_set_ssh_secret,
+            commands::hosts::ssh_key_check,
             commands::hosts::hosts_thumbnail,
             commands::scan::scan_start,
             commands::scan::scan_stop,
@@ -143,7 +146,9 @@ pub fn run() {
             commands::session::session_input,
             commands::session::session_text,
             commands::session::session_key_combo,
+            commands::session::session_frames_taken,
             commands::session::session_credentials,
+            commands::session::session_choose_mac_session,
             commands::session::session_trust,
             commands::session::session_quality,
             commands::session::session_clipboard,

@@ -5,7 +5,7 @@
 import { Channel, invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { readPrefs } from "../lib/prefs";
 import { exactBuffer, largeBody } from "./binary";
-import type { Api, ConnectTarget, FoundComputer, Host, HostDraft, KeyCombo, LocalNetwork, Quality, ScanEvent, SessionEvent } from "./contract";
+import type { Api, ConnectTarget, FoundComputer, Host, HostDraft, KeyCheck, KeyCombo, LocalNetwork, Quality, ScanEvent, SessionEvent } from "./contract";
 
 export const tauriApi: Api = {
   hostsList: () => invoke<Host[]>("hosts_list"),
@@ -15,6 +15,7 @@ export const tauriApi: Api = {
     invoke<void>("hosts_set_secret", { id, username: username ?? undefined, password: password ?? undefined }),
   hostsSetSshSecret: (id, password, key, passphrase) =>
     invoke<void>("hosts_set_ssh_secret", { id, password: password ?? undefined, key: key ?? undefined, passphrase: passphrase ?? undefined }),
+  sshKeyCheck: (key, passphrase) => invoke<KeyCheck>("ssh_key_check", { key, passphrase: passphrase ?? undefined }),
   hostsThumbnail: (id) => invoke<string | null>("hosts_thumbnail", { id }),
 
   async scanStart(onEvent) {
@@ -48,10 +49,12 @@ export const tauriApi: Api = {
     }),
   sessionText: (sessionId, text) => invoke<void>("session_text", { sessionId, text }),
   sessionKeyCombo: (sessionId, combo: KeyCombo) => invoke<void>("session_key_combo", { sessionId, combo }),
+  sessionFramesTaken: (sessionId, count) => invoke<void>("session_frames_taken", { sessionId, count }),
   sessionCredentials: (sessionId, username, password, save) =>
     invoke<void>("session_credentials", { sessionId, username: username ?? undefined, password: password ?? undefined, save }),
   sessionTrust: (sessionId, fingerprint, scheme, accept) =>
     invoke<void>("session_trust", { sessionId, fingerprint, scheme, accept }),
+  sessionChooseMacSession: (sessionId, share) => invoke<void>("session_choose_mac_session", { sessionId, share }),
   sessionQuality: (sessionId, quality: Quality) => invoke<void>("session_quality", { sessionId, quality }),
   sessionClipboard: (sessionId, text) => invoke<void>("session_clipboard", { sessionId, text }),
   // RGBA body like the desktop capture_thumbnail, metadata in headers. Raw on

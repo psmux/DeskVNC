@@ -274,6 +274,7 @@ export function makeFakeApi(params = new URLSearchParams(location.search)): Api 
     hostsDelete: async () => {},
     hostsSetSecret: async () => {},
     hostsSetSshSecret: async () => {},
+    sshKeyCheck: async () => ({ status: "ok", algorithm: "ssh-ed25519", encrypted: false }),
     hostsThumbnail: async () => null,
     scanStart: async () => {},
     scanStop: async () => {},
@@ -399,6 +400,7 @@ export function makeFakeApi(params = new URLSearchParams(location.search)): Api 
       s.desk.text += text;
       s.dirty = true;
     },
+    async sessionFramesTaken() {},
     async sessionKeyCombo(sessionId, combo) {
       const s = sessions.get(sessionId);
       if (!s) return;
@@ -411,6 +413,7 @@ export function makeFakeApi(params = new URLSearchParams(location.search)): Api 
     async sessionTrust(sessionId, _fp, _scheme, accept) {
       if (accept) await sessions.get(sessionId)?.afterTrust();
     },
+    async sessionChooseMacSession() {},
     async sessionQuality() {},
     async sessionClipboard(sessionId, text) {
       const s = sessions.get(sessionId);
