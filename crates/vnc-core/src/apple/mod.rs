@@ -140,23 +140,54 @@ pub fn session_encodings() -> Vec<i32> {
     v
 }
 
-/// The messages that open the record layer: encodings, a full update
-/// request, the switch to server pushed updates, and clipboard sync. Each
-/// element is one message.
+/// The messages that open the record layer: for a separate session its
+/// display configuration, then encodings, a full update request, the switch
+/// to server pushed updates, and clipboard sync. Each element is one message.
 ///
-/// No SetDisplayConfiguration. A macOS 26 Mac answers one by adding a virtual
-/// display for the session (its log: `set virtual display count to 1`),
-/// which widens the desktop beside the real screens and can move the user's
-/// windows. Without it the Mac shares its real displays at their own size.
-/// The builder stays for a virtual display mode.
-pub fn opening_messages(width: u16, height: u16) -> Vec<Vec<u8>> {
+/// No SetDisplayConfiguration when sharing the Mac's own screen. A macOS 26
+/// Mac answers one by adding a virtual display for the session (its log:
+/// `set virtual display count to 1`), which widens the desktop beside the
+/// real screens and can move the user's windows. Without it the Mac shares
+/// its real displays at their own size.
+///
+/// A separate session (`virtual_display`) is the opposite case: it has no
+/// real display, only the virtual one, and Apple's own viewer describes that
+/// display first thing, as this client did before it learned to share the
+/// real screens. Without it a separate session has nothing to show.
+pub fn opening_messages(width: u16, height: u16, virtual_display: bool) -> Vec<Vec<u8>> {
     let full = Rect::new(0, 0, width, height);
-    vec![
+    let mut out = Vec::with_capacity(5);
+    if virtual_display {
+        let (w, h) = virtual_display_size(width, height);
+        out.push(wire::set_display_configuration(w, h, 0));
+    }
+    out.extend([
         crate::proto::messages::set_encodings(&session_encodings()),
         crate::proto::messages::framebuffer_update_request(false, full).to_vec(),
         wire::auto_framebuffer_update(full).to_vec(),
         wire::auto_pasteboard(true).to_vec(),
-    ]
+    ]);
+    out
+}
+
+/// The size to ask for a separate session's display: the size the Mac gave
+/// in ServerInit, or 1920x1080 when that is too small to be a real screen
+/// (a Mac that has no display for the session yet may give a placeholder).
+pub fn virtual_display_size(width: u16, height: u16) -> (u16, u16) {
+    if width >= 640 && height >= 480 {
+        (width, height)
+    } else {
+        (1920, 1080)
+    }
+}
+
+/// What a macOS Screen Sharing login hands the session: the rekey handle of
+/// its record layer, and whether the Mac granted a separate session, which
+/// runs on a virtual display the viewer must describe.
+#[derive(Debug, Clone)]
+pub struct AppleStart {
+    pub rekey: RekeyHandle,
+    pub virtual_display: bool,
 }
 
 /// What the run loop keeps for an Apple session.
@@ -220,6 +251,31 @@ impl AppleSession {
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn the_shared_screen_opening_has_no_display_configuration() {
+        let m = opening_messages(2880, 1800, false);
+        assert_eq!(m.len(), 4);
+        assert!(m
+            .iter()
+            .all(|r| r[0] != wire::client_msg::SET_DISPLAY_CONFIGURATION));
+        assert_eq!(m[0][0], crate::proto::messages::client_msg::SET_ENCODINGS);
+    }
+
+    #[test]
+    fn a_separate_session_opens_by_describing_its_display() {
+        let m = opening_messages(1440, 900, true);
+        assert_eq!(m.len(), 5);
+        assert_eq!(m[0], wire::set_display_configuration(1440, 900, 0));
+        assert_eq!(m[1][0], crate::proto::messages::client_msg::SET_ENCODINGS);
+    }
+
+    #[test]
+    fn a_placeholder_size_becomes_a_real_screen() {
+        assert_eq!(virtual_display_size(0, 0), (1920, 1080));
+        assert_eq!(virtual_display_size(64, 48), (1920, 1080));
+        assert_eq!(virtual_display_size(1280, 800), (1280, 800));
+    }
 
     #[test]
     fn pointer_maps_to_the_logical_size() {

@@ -7,14 +7,14 @@
 //! `framing.rs`, and input arrives in the desktop `send_input` layout.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use remote_core::{
-    ClientCommand, ConnectOptions, Credentials, PinScheme, ProtocolKind, QualityPreset,
-    SessionEvent, SessionState,
+    ClientCommand, ConnectOptions, Credentials, DecodedRect, PinScheme, ProtocolKind,
+    QualityPreset, SessionEvent, SessionState,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::codes::{self, Entered};
 use crate::events;
+use crate::frames::{FramePump, TAKEN_TIMEOUT};
 use crate::framing;
 use crate::keys::{self, KeyCombo};
 use crate::state::{AppState, Session, Sessions};
@@ -280,6 +281,7 @@ pub async fn session_connect(
     let background_ended = Arc::new(AtomicBool::new(false));
     let connected = Arc::new(AtomicBool::new(false));
     let kept_secret = Arc::new(Mutex::new(None));
+    let taken = Arc::new(FramesTaken::default());
     state.sessions.lock().insert(
         id.clone(),
         Session {
@@ -295,6 +297,7 @@ pub async fn session_connect(
             last_thumbnail: Mutex::new(None),
             connected: connected.clone(),
             kept_secret: kept_secret.clone(),
+            frames_taken: taken.clone(),
         },
     );
     forward_events(Forward {
@@ -311,6 +314,7 @@ pub async fn session_connect(
         kind,
         connected,
         kept_secret,
+        taken,
     });
     Ok(Connected { session_id: id })
 }
@@ -337,15 +341,12 @@ fn options_for(protocol: Protocol, address: &str, port: u16) -> ConnectOptions {
         port
     };
     match protocol {
-        Protocol::Vnc => {
-            let mut options = ConnectOptions::vnc(address, port);
-            // This app has no picker for a Mac's choice between the screen of
-            // the person at it and a session of one's own, so it keeps taking
-            // the separate session rather than waiting on a question it
-            // cannot show.
-            options.vnc_mut().mac_session = remote_core::MacSessionChoice::Separate;
-            options
-        }
+        // A Mac with someone at its screen asks which session to take, as on
+        // the desktop: the session screen shows the choice and answers with
+        // `session_choose_mac_session`. Forcing a separate session here gave
+        // a Mac at its login window an empty virtual display, a black
+        // screen (issue #104).
+        Protocol::Vnc => ConnectOptions::vnc(address, port),
         Protocol::Rdp => ConnectOptions::rdp(address, port),
         // The port rides along, as on the desktop: zero adds nothing.
         Protocol::Boundary => ConnectOptions {
@@ -369,6 +370,15 @@ struct Forward {
     kind: ProtocolKind,
     connected: Arc<AtomicBool>,
     kept_secret: Arc<Mutex<Option<Secret>>>,
+    taken: Arc<FramesTaken>,
+}
+
+/// How many frame messages the webview has said it took, and a wake up for
+/// the pump that waits on it (`session_frames_taken`).
+#[derive(Default)]
+pub struct FramesTaken {
+    pub count: AtomicU32,
+    pub notify: tokio::sync::Notify,
 }
 
 /// Pump one session's events to the UI until the session ends, then say so.
@@ -387,6 +397,7 @@ fn forward_events(f: Forward) {
         kind,
         connected,
         kept_secret,
+        taken,
     } = f;
     tauri::async_runtime::spawn(async move {
         // The UI sizes its canvas from `desktop-resize`, so no frame goes out
@@ -396,60 +407,100 @@ fn forward_events(f: Forward) {
         // is known.
         let mut sized = false;
         let mut repaint_when_sized = false;
-        while let Some(mut event) = rx.recv().await {
-            if kind == ProtocolKind::Boundary {
-                if let SessionEvent::StateChanged(state) = event {
-                    event = SessionEvent::StateChanged(events::boundary_state(state));
+        // The newest pixels, sent when the webview has room (see `frames`).
+        let mut pump = FramePump::default();
+        let mut batch: Vec<Vec<DecodedRect>> = Vec::new();
+        let send_frame = |rects: &[DecodedRect], damage: &remote_core::Rect| {
+            let bytes = framing::encode_frame(rects, damage);
+            if frames.send(InvokeResponseBody::Raw(bytes)).is_err() {
+                tracing::debug!(session = %session_id, "frame channel closed");
+            }
+        };
+        let mut open = true;
+        while open {
+            let first = tokio::select! {
+                event = rx.recv() => {
+                    if event.is_none() {
+                        open = false;
+                    }
+                    event
+                }
+                _ = taken.notify.notified() => None,
+                _ = tokio::time::sleep(TAKEN_TIMEOUT), if pump.has_pending() => None,
+            };
+            // Everything already waiting is handled before anything is sent,
+            // so a burst of updates becomes one message.
+            let mut queue: Vec<SessionEvent> = first.into_iter().collect();
+            if !queue.is_empty() {
+                while queue.len() < 256 {
+                    match rx.try_recv() {
+                        Ok(event) => queue.push(event),
+                        Err(_) => break,
+                    }
                 }
             }
-            if let SessionEvent::DesktopResize { .. } = &event {
-                if !sized && repaint_when_sized {
-                    let sender = sessions
-                        .lock()
-                        .get(&session_id)
-                        .map(|s| s.handle.commands.clone());
-                    if let Some(sender) = sender {
-                        let _ = sender.try_send(ClientCommand::Refresh);
+            for mut event in queue {
+                if kind == ProtocolKind::Boundary {
+                    if let SessionEvent::StateChanged(state) = event {
+                        event = SessionEvent::StateChanged(events::boundary_state(state));
                     }
                 }
-                sized = true;
+                if let SessionEvent::DesktopResize { width, height } = &event {
+                    // Updates before the resize belong to the old screen.
+                    batch.clear();
+                    pump.resize();
+                    if !sized && repaint_when_sized {
+                        let sender = sessions
+                            .lock()
+                            .get(&session_id)
+                            .map(|s| s.handle.commands.clone());
+                        if let Some(sender) = sender {
+                            let _ = sender.try_send(ClientCommand::Refresh);
+                        }
+                    }
+                    sized = true;
+                }
+                if let SessionEvent::StateChanged(SessionState::Connected) = &event {
+                    connected.store(true, Ordering::Relaxed);
+                    on_connected(&app, host_id.as_deref(), &pending_save, &kept_secret);
+                }
+                // A new handshake step means an earlier "remember" belonged to
+                // an attempt that is over, unless it is the one that connected.
+                if let SessionEvent::StateChanged(SessionState::Disconnected { .. }) = &event {
+                    pending_save.lock().take();
+                }
+                match event {
+                    SessionEvent::FramebufferUpdate { rects, damage } => {
+                        if paused.load(Ordering::Relaxed) {
+                            // Nobody is drawing. Dropped here, and the whole
+                            // screen is asked for again on the way back
+                            // (`crate::lifecycle`).
+                            continue;
+                        }
+                        if !sized {
+                            repaint_when_sized = true;
+                            continue;
+                        }
+                        let _ = damage;
+                        batch.push(rects);
+                    }
+                    SessionEvent::CursorUpdate(shape) => {
+                        let bytes = framing::encode_cursor(&shape);
+                        let _ = frames.send(InvokeResponseBody::Raw(bytes));
+                    }
+                    other => {
+                        if let Some(json) = events::event_json(&session_id, &other) {
+                            let _ = events.send(json);
+                        }
+                    }
+                }
             }
-            if let SessionEvent::StateChanged(SessionState::Connected) = &event {
-                connected.store(true, Ordering::Relaxed);
-                on_connected(&app, host_id.as_deref(), &pending_save, &kept_secret);
+            for _ in 0..taken.count.swap(0, Ordering::Relaxed) {
+                pump.taken();
             }
-            // A new handshake step means an earlier "remember" belonged to
-            // an attempt that is over, unless it is the one that connected.
-            if let SessionEvent::StateChanged(SessionState::Disconnected { .. }) = &event {
-                pending_save.lock().take();
-            }
-            match event {
-                SessionEvent::FramebufferUpdate { rects, damage } => {
-                    if paused.load(Ordering::Relaxed) {
-                        // Nobody is drawing. Dropped here, and the whole
-                        // screen is asked for again on the way back
-                        // (`crate::lifecycle`).
-                        continue;
-                    }
-                    if !sized {
-                        repaint_when_sized = true;
-                        continue;
-                    }
-                    let rects = framing::decode_jpeg_rects(rects);
-                    let bytes = framing::encode_frame(&rects, &damage);
-                    if frames.send(InvokeResponseBody::Raw(bytes)).is_err() {
-                        tracing::debug!(session = %session_id, "frame channel closed");
-                    }
-                }
-                SessionEvent::CursorUpdate(shape) => {
-                    let bytes = framing::encode_cursor(&shape);
-                    let _ = frames.send(InvokeResponseBody::Raw(bytes));
-                }
-                other => {
-                    if let Some(json) = events::event_json(&session_id, &other) {
-                        let _ = events.send(json);
-                    }
-                }
+            pump.apply(std::mem::take(&mut batch));
+            if let Some((rects, damage)) = pump.next(Instant::now()) {
+                send_frame(&rects, &damage);
             }
         }
         let entry = sessions.lock().remove(&session_id);
@@ -642,6 +693,28 @@ pub async fn session_input(
     Ok(())
 }
 
+/// The webview took `count` frame messages, so the next may go. Without
+/// this the pump sends at most two and then one every
+/// `frames::TAKEN_TIMEOUT`.
+///
+/// Async, as every other command here, so Tauri does not run it on the main
+/// thread.
+#[tauri::command]
+pub async fn session_frames_taken(
+    state: State<'_, AppState>,
+    session_id: String,
+    count: u32,
+) -> Result<(), String> {
+    let sessions = state.sessions.lock();
+    if let Some(s) = sessions.get(&session_id) {
+        s.frames_taken
+            .count
+            .fetch_add(count.min(64), Ordering::Relaxed);
+        s.frames_taken.notify.notify_one();
+    }
+    Ok(())
+}
+
 /// Type a string from the phone keyboard.
 #[tauri::command]
 pub async fn session_text(
@@ -777,6 +850,20 @@ impl From<Quality> for QualityPreset {
             Quality::Quality => QualityPreset::High,
         }
     }
+}
+
+/// Answer `mac-session-choice`: `share` asks the person at the Mac to share
+/// their screen, otherwise a separate session of one's own. Cancelling is
+/// `session_credentials` with nothing, as for a sign in.
+#[tauri::command]
+pub async fn session_choose_mac_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    share: bool,
+) -> Result<(), String> {
+    state
+        .send(&session_id, ClientCommand::ChooseMacSession { share })
+        .await
 }
 
 #[tauri::command]
@@ -950,6 +1037,18 @@ pub async fn session_disconnect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The phone asks which session a Mac with someone at it should give,
+    /// as the desktop does, and no longer forces a separate one: on a Mac at
+    /// its login window that gave an empty virtual display (issue #104).
+    #[test]
+    fn a_vnc_connect_asks_which_mac_session() {
+        let o = options_for(Protocol::Vnc, "192.0.2.10", 5900);
+        assert_eq!(
+            o.vnc_options().map(|v| v.mac_session),
+            Some(remote_core::MacSessionChoice::Ask)
+        );
+    }
 
     #[test]
     fn connect_targets_parse_from_the_wire() {

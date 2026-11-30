@@ -111,6 +111,14 @@ export type SessionEvent =
   | { sessionId: string; type: "boundary-route"; route: BoundaryRoute }
   /** Why the computer is not taking taps and keys, or null once it does again. */
   | { sessionId: string; type: "boundary-input"; trouble: string | null }
+  /**
+   * A Mac with someone at its screen offers a choice: ask them to share it,
+   * or a separate session of one's own. Answer with `sessionChooseMacSession`.
+   */
+  | { sessionId: string; type: "mac-session-choice"; consoleUser: string; canShare: boolean; canSeparate: boolean }
+  /** The Mac is waiting for its user to accept sharing their screen. */
+  | { sessionId: string; type: "mac-session-waiting"; consoleUser: string }
+  | { sessionId: string; type: "mac-session-granted" }
   | { sessionId: string; type: "error"; message: string }
   | { sessionId: string; type: "ended"; durationS: number };
 
@@ -160,6 +168,11 @@ export function parseSshHostKeyPrompt(message: string): SshHostKeyPrompt | null 
 export const LOCAL_NETWORK_REFUSED =
   "Android is not letting DeskVNC reach the local network, so it cannot get to this computer. Allow Nearby devices for DeskVNC.";
 
+/** What `ssh_key_check` makes of a private key. */
+export type KeyCheck =
+  | { status: "ok"; algorithm: string; encrypted: boolean }
+  | { status: "needs-passphrase" | "wrong-passphrase" | "public-key" | "too-large" | "not-a-key" };
+
 export interface Api {
   hostsList(): Promise<Host[]>;
   hostsSave(host: HostDraft): Promise<Host>;
@@ -168,6 +181,8 @@ export interface Api {
   /** The tunnel's secret: a string sets it, null keeps it, "" forgets it.
    *  A new password and a new key replace each other. */
   hostsSetSshSecret(id: string, password: string | null, key: string | null, passphrase: string | null): Promise<void>;
+  /** A look at a private key before it is saved. Nothing is stored. */
+  sshKeyCheck(key: string, passphrase: string | null): Promise<KeyCheck>;
   hostsThumbnail(id: string): Promise<string | null>;
 
   scanStart(onEvent: (e: ScanEvent) => void): Promise<void>;
@@ -189,8 +204,12 @@ export interface Api {
   sessionInput(sessionId: string, seq: number, body: Uint8Array): Promise<void>;
   sessionText(sessionId: string, text: string): Promise<void>;
   sessionKeyCombo(sessionId: string, combo: KeyCombo): Promise<void>;
+  /** The screen took `count` frame messages, so Rust may send the next. */
+  sessionFramesTaken(sessionId: string, count: number): Promise<void>;
   sessionCredentials(sessionId: string, username: string | null, password: string | null, save: boolean): Promise<void>;
   sessionTrust(sessionId: string, fingerprint: string, scheme: string, accept: boolean): Promise<void>;
+  /** Answer `mac-session-choice`: true shares the screen of the person at the Mac. */
+  sessionChooseMacSession(sessionId: string, share: boolean): Promise<void>;
   sessionQuality(sessionId: string, quality: Quality): Promise<void>;
   sessionClipboard(sessionId: string, text: string): Promise<void>;
   sessionSnapshot(sessionId: string, rgba: Uint8Array, width: number, height: number): Promise<void>;
