@@ -3,6 +3,7 @@
  * Shown once per mode (remembered on the phone) and again from the touch mode
  * sheet.
  */
+import { useEffect } from "react";
 import type { TouchMode } from "../input/gestures";
 import { load, save } from "../storage";
 import { GestureScene, type CoachGesture } from "./art";
@@ -27,15 +28,24 @@ const TIPS: Record<TouchMode, { g: CoachGesture; text: string }[]> = {
   ],
 };
 
+// Also kept in memory, so a webview whose storage throws still shows the
+// tips once per app run rather than on every reconnect.
+const seenThisRun = new Set<TouchMode>();
+
 export function coachSeen(mode: TouchMode): boolean {
-  return load(`coach.${mode}`) === "1";
+  return seenThisRun.has(mode) || load(`coach.${mode}`) === "1";
 }
 
 export function markCoachSeen(mode: TouchMode): void {
+  seenThisRun.add(mode);
   save(`coach.${mode}`, "1");
 }
 
 export function Coach({ mode, onDone }: { mode: TouchMode; onDone(): void }) {
+  // Seen once it is on screen. Marking only on "Got it" brought the card back
+  // on every reconnect after Back closed it, or after the session dropped
+  // while it was open.
+  useEffect(() => markCoachSeen(mode), [mode]);
   return (
     <div className="dv-s-coach" role="dialog" aria-modal="true" aria-label="How to use your fingers">
       <div className="dv-s-coach-card">

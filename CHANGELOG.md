@@ -29,6 +29,9 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   prompt is now kept for the rest of the session. An automatic reconnect
   used to dial with the keys the session started with, met the same key as
   unknown and asked about it again.
+* Phone app: the touch tips card shows once per touch mode. It was only
+  remembered when "Got it" was pressed, so a card closed with Back, or one
+  that was open when the connection dropped, came back on every reconnect.
 
 ## [0.36.10] (2026-11-29)
 
