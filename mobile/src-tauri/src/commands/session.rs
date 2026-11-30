@@ -7,13 +7,13 @@
 //! `framing.rs`, and input arrives in the desktop `send_input` layout.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use remote_core::{
-    ClientCommand, ConnectOptions, Credentials, PinScheme, ProtocolKind, QualityPreset,
+    ClientCommand, DecodedRect, ConnectOptions, Credentials, PinScheme, ProtocolKind, QualityPreset,
     SessionEvent, SessionState,
 };
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::codes::{self, Entered};
 use crate::events;
+use crate::frames::{FramePump, TAKEN_TIMEOUT};
 use crate::framing;
 use crate::keys::{self, KeyCombo};
 use crate::state::{AppState, Session, Sessions};
@@ -280,6 +281,7 @@ pub async fn session_connect(
     let background_ended = Arc::new(AtomicBool::new(false));
     let connected = Arc::new(AtomicBool::new(false));
     let kept_secret = Arc::new(Mutex::new(None));
+    let taken = Arc::new(FramesTaken::default());
     state.sessions.lock().insert(
         id.clone(),
         Session {
@@ -295,6 +297,7 @@ pub async fn session_connect(
             last_thumbnail: Mutex::new(None),
             connected: connected.clone(),
             kept_secret: kept_secret.clone(),
+            frames_taken: taken.clone(),
         },
     );
     forward_events(Forward {
@@ -311,6 +314,7 @@ pub async fn session_connect(
         kind,
         connected,
         kept_secret,
+        taken,
     });
     Ok(Connected { session_id: id })
 }
@@ -369,6 +373,31 @@ struct Forward {
     kind: ProtocolKind,
     connected: Arc<AtomicBool>,
     kept_secret: Arc<Mutex<Option<Secret>>>,
+    taken: Arc<FramesTaken>,
+}
+
+/// How many frame messages the webview has said it took, and a wake up for
+/// the pump that waits on it (`session_frames_taken`).
+#[derive(Default)]
+pub struct FramesTaken {
+    pub count: AtomicU32,
+    pub notify: tokio::sync::Notify,
+}
+
+/// The box around a message's rects, its damage.
+fn bounds(rects: &[DecodedRect]) -> remote_core::Rect {
+    rects
+        .iter()
+        .map(|r| r.rect)
+        .reduce(|a, b| {
+            let x = a.x.min(b.x);
+            let y = a.y.min(b.y);
+            let r = (u32::from(a.x) + u32::from(a.width)).max(u32::from(b.x) + u32::from(b.width));
+            let bt =
+                (u32::from(a.y) + u32::from(a.height)).max(u32::from(b.y) + u32::from(b.height));
+            remote_core::Rect::new(x, y, (r - u32::from(x)) as u16, (bt - u32::from(y)) as u16)
+        })
+        .unwrap_or(remote_core::Rect::new(0, 0, 0, 0))
 }
 
 /// Pump one session's events to the UI until the session ends, then say so.
@@ -387,6 +416,7 @@ fn forward_events(f: Forward) {
         kind,
         connected,
         kept_secret,
+        taken,
     } = f;
     tauri::async_runtime::spawn(async move {
         // The UI sizes its canvas from `desktop-resize`, so no frame goes out
@@ -396,13 +426,51 @@ fn forward_events(f: Forward) {
         // is known.
         let mut sized = false;
         let mut repaint_when_sized = false;
-        while let Some(mut event) = rx.recv().await {
+        // The newest pixels, sent when the webview has room (see `frames`).
+        let mut pump = FramePump::new();
+        let mut batch: Vec<Vec<DecodedRect>> = Vec::new();
+        let send_frame = |rects: &[DecodedRect], damage: &remote_core::Rect| {
+            let bytes = framing::encode_frame(rects, damage);
+            if frames.send(InvokeResponseBody::Raw(bytes)).is_err() {
+                tracing::debug!(session = %session_id, "frame channel closed");
+            }
+        };
+        let mut open = true;
+        while open {
+            let first = tokio::select! {
+                event = rx.recv() => {
+                    if event.is_none() {
+                        open = false;
+                    }
+                    event
+                }
+                _ = taken.notify.notified() => None,
+                _ = tokio::time::sleep(TAKEN_TIMEOUT), if pump.has_dirty() => None,
+            };
+            // Everything already waiting is handled before anything is sent,
+            // so a burst of updates becomes one message.
+            let mut queue: Vec<SessionEvent> = first.into_iter().collect();
+            if !queue.is_empty() {
+                while queue.len() < 256 {
+                    match rx.try_recv() {
+                        Ok(event) => queue.push(event),
+                        Err(_) => break,
+                    }
+                }
+            }
+            for mut event in queue {
             if kind == ProtocolKind::Boundary {
                 if let SessionEvent::StateChanged(state) = event {
                     event = SessionEvent::StateChanged(events::boundary_state(state));
                 }
             }
-            if let SessionEvent::DesktopResize { .. } = &event {
+            if let SessionEvent::DesktopResize { width, height } = &event {
+                // Updates before the resize belong to the old screen.
+                for out in pump.apply(std::mem::take(&mut batch)) {
+                    send_frame(&out, &bounds(&out));
+                    pump.sent(Instant::now());
+                }
+                pump.resize(*width, *height);
                 if !sized && repaint_when_sized {
                     let sender = sessions
                         .lock()
@@ -435,11 +503,8 @@ fn forward_events(f: Forward) {
                         repaint_when_sized = true;
                         continue;
                     }
-                    let rects = framing::decode_jpeg_rects(rects);
-                    let bytes = framing::encode_frame(&rects, &damage);
-                    if frames.send(InvokeResponseBody::Raw(bytes)).is_err() {
-                        tracing::debug!(session = %session_id, "frame channel closed");
-                    }
+                    let _ = damage;
+                    batch.push(rects);
                 }
                 SessionEvent::CursorUpdate(shape) => {
                     let bytes = framing::encode_cursor(&shape);
@@ -450,6 +515,17 @@ fn forward_events(f: Forward) {
                         let _ = events.send(json);
                     }
                 }
+            }
+            }
+            for _ in 0..taken.count.swap(0, Ordering::Relaxed) {
+                pump.taken();
+            }
+            for out in pump.apply(std::mem::take(&mut batch)) {
+                send_frame(&out, &bounds(&out));
+                pump.sent(Instant::now());
+            }
+            if let Some((rects, damage)) = pump.next(Instant::now()) {
+                send_frame(&rects, &damage);
             }
         }
         let entry = sessions.lock().remove(&session_id);
@@ -640,6 +716,20 @@ pub async fn session_input(
         }
     }
     Ok(())
+}
+
+/// The webview took `count` frame messages, so the next may go. Without
+/// this the pump sends at most two and then one every
+/// `frames::TAKEN_TIMEOUT`.
+#[tauri::command]
+pub fn session_frames_taken(state: State<'_, AppState>, session_id: String, count: u32) {
+    let sessions = state.sessions.lock();
+    if let Some(s) = sessions.get(&session_id) {
+        s.frames_taken
+            .count
+            .fetch_add(count.min(64), Ordering::Relaxed);
+        s.frames_taken.notify.notify_one();
+    }
 }
 
 /// Type a string from the phone keyboard.

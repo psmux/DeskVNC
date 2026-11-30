@@ -21,6 +21,7 @@ import { parseSshHostKeyPrompt } from "../api/contract";
 import { SSH_SCHEME } from "../components/sheets/CertificateSheet";
 import { MSG_CURSOR, MSG_FRAMEBUFFER, messageType, parseCursorMessage, parseFrameMessage } from "./render/frameProtocol";
 import { WebGLRenderer } from "./render/WebGLRenderer";
+import { FrameReceipts } from "./frameReceipts";
 import { InputSender, SendLane } from "./input/packets";
 import { InputFailures, errorText } from "./input/failures";
 import { endKind, isLocalNetworkRefusal, isSignInRefusal, isUnreachable, mergeEnd, type EndKind } from "./status";
@@ -189,6 +190,9 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
     const videoOk = hasVideoDecoder();
     let frameCount = 0;
     let frameFlush = 0;
+    const receipts = new FrameReceipts((id, count) => {
+      if (!cancelled) void api.sessionFramesTaken(id, count).catch(() => {});
+    });
     if (refused.current && refused.current.target !== target) refused.current = null;
     const wire = refused.current ? withoutPassword(target) : target;
     let refusedHere = false;
@@ -229,6 +233,7 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
       if (!r) return;
       const t = messageType(buf);
       if (t === MSG_FRAMEBUFFER) {
+        receipts.took();
         const msg = parseFrameMessage(buf);
         if (msg) r.applyFrame(msg);
         frameCount++;
@@ -335,6 +340,7 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
         }
         mySid = id;
         sid.current = id;
+        receipts.setSession(id);
         setSessionId(id);
         const failures = new InputFailures({
           onPersistent: (message) => {

@@ -196,6 +196,8 @@ export interface Api {
   sessionInput(sessionId: string, seq: number, body: Uint8Array): Promise<void>;
   sessionText(sessionId: string, text: string): Promise<void>;
   sessionKeyCombo(sessionId: string, combo: KeyCombo): Promise<void>;
+  /** The screen took `count` frame messages, so Rust may send the next. */
+  sessionFramesTaken(sessionId: string, count: number): Promise<void>;
   sessionCredentials(sessionId: string, username: string | null, password: string | null, save: boolean): Promise<void>;
   sessionTrust(sessionId: string, fingerprint: string, scheme: string, accept: boolean): Promise<void>;
   sessionQuality(sessionId: string, quality: Quality): Promise<void>;

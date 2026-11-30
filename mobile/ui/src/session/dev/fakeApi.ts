@@ -400,6 +400,7 @@ export function makeFakeApi(params = new URLSearchParams(location.search)): Api 
       s.desk.text += text;
       s.dirty = true;
     },
+    async sessionFramesTaken() {},
     async sessionKeyCombo(sessionId, combo) {
       const s = sessions.get(sessionId);
       if (!s) return;

@@ -46,6 +46,8 @@ pub struct Session {
     /// asked to remember, once the server accepted it, until
     /// `session_save_host` gives it a host to belong to.
     pub kept_secret: Arc<Mutex<Option<Secret>>>,
+    /// Frame messages the webview says it took (`crate::frames`).
+    pub frames_taken: Arc<crate::commands::session::FramesTaken>,
 }
 
 pub type Sessions = Arc<Mutex<HashMap<String, Session>>>;

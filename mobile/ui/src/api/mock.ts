@@ -338,6 +338,9 @@ export function createMockSessions(describe: (hostId: string) => { name: string;
     async sessionText(sessionId: string, text: string) {
       sessionFor(sessionId).desktop.type(text);
     },
+    async sessionFramesTaken() {
+      // The mock sends every frame as it makes it.
+    },
     async sessionKeyCombo(sessionId: string, combo: KeyCombo) {
       sessionFor(sessionId).desktop.say(COMBO_TEXT[combo]);
     },

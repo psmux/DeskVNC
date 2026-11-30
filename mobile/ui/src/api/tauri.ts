@@ -49,6 +49,7 @@ export const tauriApi: Api = {
     }),
   sessionText: (sessionId, text) => invoke<void>("session_text", { sessionId, text }),
   sessionKeyCombo: (sessionId, combo: KeyCombo) => invoke<void>("session_key_combo", { sessionId, combo }),
+  sessionFramesTaken: (sessionId, count) => invoke<void>("session_frames_taken", { sessionId, count }),
   sessionCredentials: (sessionId, username, password, save) =>
     invoke<void>("session_credentials", { sessionId, username: username ?? undefined, password: password ?? undefined, save }),
   sessionTrust: (sessionId, fingerprint, scheme, accept) =>

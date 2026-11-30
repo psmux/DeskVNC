@@ -10,6 +10,7 @@ mod android;
 mod codes;
 mod commands;
 mod events;
+mod frames;
 mod keycheck;
 mod keys;
 mod lifecycle;
@@ -145,6 +146,7 @@ pub fn run() {
             commands::session::session_input,
             commands::session::session_text,
             commands::session::session_key_combo,
+            commands::session::session_frames_taken,
             commands::session::session_credentials,
             commands::session::session_trust,
             commands::session::session_quality,

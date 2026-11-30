@@ -51,6 +51,7 @@ that does not resolve, gives `[]`, not an error. It never authenticates.
 | `session_input` | binary body (raw, or on Android the JSON array of numbers Tauri makes of it), headers `x-session-id`, `x-input-seq` | nothing. Body format is the desktop `send_input` format |
 | `session_text` | `{ sessionId, text }` | nothing. Types a string, used by the phone keyboard |
 | `session_key_combo` | `{ sessionId, combo: KeyCombo }` | nothing |
+| `session_frames_taken` | `{ sessionId, count }` | nothing. The screen took `count` frame messages. Rust keeps at most two on the way and holds newer pixels until one is taken, so a slow screen gets the newest picture instead of a backlog |
 | `session_credentials` | `{ sessionId, username?, password?, save }` | nothing. Answers `credentials-required` |
 | `session_trust` | `{ sessionId, fingerprint, scheme, accept }` | nothing. Answers `certificate-prompt` |
 | `session_quality` | `{ sessionId, quality: "auto" \| "speed" \| "balanced" \| "quality" }` | nothing |
