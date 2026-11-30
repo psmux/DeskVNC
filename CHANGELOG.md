@@ -36,6 +36,36 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ### Fixed
 
+* Phone app: in touch mode, resting a finger on a scrollbar thumb or a
+  window title for half a second and then pulling it now drags with the
+  left button. It used to right click and ignore the rest of the touch.
+  A long press without a move still right clicks, now when the finger
+  lifts, the way RealVNC's touch panel and AVNC confirm a long press.
+* Phone app: in trackpad mode the press that starts a tap and drag may
+  come up to 300 ms after the tap (Android's own double tap time, up from
+  260 ms), so a slightly slow "tap, then press and drag" no longer clicks
+  and moves the pointer instead. Slow finger moves now move the pointer
+  slower than the finger, and the part of a step below one desktop pixel is
+  carried over, so the pointer can stop on a scrollbar a few pixels wide
+  with the whole desktop showing, and a slow move while zoomed in moves it
+  at all.
+* Phone app: an RDP server key approved at the "First time connecting"
+  prompt is now kept for the rest of the session. An automatic reconnect
+  used to dial with the keys the session started with, met the same key as
+  unknown and asked about it again.
+* Phone app: the touch tips card shows once per touch mode. It was only
+  remembered when "Got it" was pressed, so a card closed with Back, or one
+  that was open when the connection dropped, came back on every reconnect.
+* VNC: a password typed into a prompt that stayed open until the server
+  gave up on the connection (about two minutes against TigerVNC) is now
+  sent on a fresh connection. The app used to reconnect, ask for the
+  password again and drop what had been typed.
+* Phone app: closing the phone keyboard no longer leaves a white panel
+  over the bottom of the session for a moment. The page and the Android
+  WebView behind it now take the session's black while the session is on
+  screen, so the strip the keyboard leaves is black until the page catches
+  up.
+
 * Phone app: Ctrl, Alt and the system key from a soft keyboard that has its
   own modifier keys, such as LeanType or HeliBoard, now reach the computer
   (#104). Such a keyboard keeps Ctrl to itself and sends the next key with

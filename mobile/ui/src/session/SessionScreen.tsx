@@ -45,6 +45,7 @@ import {
   panBy,
   placement,
   screenToFb,
+  trackpadStep,
   viewForStage,
   zoomAt,
   type Size,
@@ -185,6 +186,8 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const pointer = useRef({ x: 0, y: 0, movedAt: 0 });
   const mask = useRef(0);
   const scrollAcc = useRef({ x: 0, y: 0 });
+  /** What trackpad steps left over below a desktop pixel. */
+  const pointerRest = useRef({ x: 0, y: 0 });
   const modsRef = useRef(mods);
   modsRef.current = mods;
   const modeRef = useRef(mode);
@@ -507,9 +510,10 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
         switch (a.type) {
           case "move": {
             const sc = placement(view.current, st, f).scale;
-            const d = Math.hypot(a.dx, a.dy);
-            const gain = 1 + Math.min(1.4, Math.max(0, (d - 2) / 10));
-            movePointerTo(pointer.current.x + (a.dx * gain) / sc, pointer.current.y + (a.dy * gain) / sc);
+            const r = pointerRest.current;
+            const step = trackpadStep(f, pointer.current.x, pointer.current.y, r.x, r.y, a.dx, a.dy, sc);
+            movePointerTo(step.x, step.y);
+            pointerRest.current = { x: step.rx, y: step.ry };
             if (!isFit(view.current)) {
               setView(ensureVisible(view.current, st, f, pointer.current.x, pointer.current.y, FOLLOW_MARGIN));
             }

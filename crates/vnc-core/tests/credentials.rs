@@ -448,6 +448,37 @@ async fn an_accepted_answer_is_reused_by_the_automatic_reconnect() {
     handle.shutdown();
 }
 
+/// The server gives up on the connection while the password prompt is
+/// open, the way a phone saw os error 103 after two minutes. What the person
+/// typed was never judged, so it goes to the next connection instead of a
+/// second prompt that has lost it.
+#[tokio::test]
+async fn a_password_typed_after_the_server_gave_up_is_sent_on_the_next_connection() {
+    let server = MockServer::start(
+        MockConfig::new()
+            .security(&[SEC_VNC_AUTH])
+            .password("swordfish")
+            .close_during_auth_first_n(1),
+    )
+    .await;
+
+    let (handle, mut events) = spawn_session(options(server.port()));
+    wait_prompt(&mut events, DEFAULT_TIMEOUT).await;
+    // Answer only once the server has closed the waiting socket.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    send(&handle, provide("swordfish")).await;
+    events.wait_connected(DEFAULT_TIMEOUT).await;
+
+    assert_eq!(
+        prompts_seen(&events),
+        1,
+        "the password was asked for again: {:?}",
+        events.summary()
+    );
+    assert_eq!(server.connection_count(), 2);
+    handle.shutdown();
+}
+
 /// The other half of the rule: only an ACCEPTED answer is kept. A user name
 /// and password the server refused must never be replayed by a reconnect.
 #[tokio::test]

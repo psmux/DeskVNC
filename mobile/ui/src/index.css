@@ -125,6 +125,13 @@ body {
   -webkit-touch-callout: none;
 }
 
+/* The session's black stage is up (src/lib/systemBars.ts, holdDarkCover):
+   whatever shows past the page while the WebView resizes is black too. */
+html.dv-dark-cover,
+html.dv-dark-cover body {
+  background: #000;
+}
+
 input,
 textarea {
   -webkit-user-select: text;

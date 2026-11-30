@@ -73,6 +73,18 @@ describe("trackpad", () => {
     expect(g.types()).toEqual(["down", "move", "move", "up"]);
   });
 
+  it("tap then drag still holds the button when the second touch comes a little late", () => {
+    // 280 ms between lifting and pressing again is inside Android's own
+    // double tap time; it used to click and then only move the pointer.
+    const g = rig("trackpad").down(1, 50, 50).wait(60).up(1).wait(280).down(1, 50, 50).move(1, 80, 60).move(1, 120, 70).up(1).wait(400);
+    expect(g.types()).toEqual(["down", "move", "move", "up"]);
+  });
+
+  it("tap then hold then drag holds the button for the drag", () => {
+    const g = rig("trackpad").down(1, 50, 50).wait(60).up(1).wait(100).down(1, 50, 50).wait(700).move(1, 50, 90).move(1, 50, 160).up(1).wait(400);
+    expect(g.types()).toEqual(["down", "move", "move", "up"]);
+  });
+
   it("two finger tap is a right click", () => {
     const g = rig("trackpad").down(1, 100, 100).down(2, 140, 100).wait(80).up(1).up(2);
     expect(g.out).toEqual([{ type: "click", button: "right" }]);
@@ -101,12 +113,35 @@ describe("direct touch", () => {
     expect(g.out).toEqual([{ type: "click", button: "left", x: 210, y: 330 }]);
   });
 
-  it("long press fills the ring and right clicks", () => {
+  it("long press fills the ring and right clicks when the finger lifts", () => {
     const g = rig("direct").down(1, 90, 90).wait(LONG_PRESS_MS + 40);
+    expect(g.types()).toEqual(["ring", "ring"]);
+    g.up(1);
     expect(g.types()).toEqual(["ring", "ring", "click"]);
     expect(g.out[2]).toEqual({ type: "click", button: "right", x: 90, y: 90 });
-    g.up(1);
-    expect(g.out).toHaveLength(3);
+  });
+
+  it("press, hold, then drag pulls with the left button instead of right clicking", () => {
+    // A scrollbar thumb: the finger rests on it, then pulls it down.
+    const g = rig("direct").down(1, 300, 120).wait(LONG_PRESS_MS + 300).move(1, 300, 140).move(1, 300, 220).up(1).wait(400);
+    expect(g.out.filter((a) => a.type === "click")).toEqual([]);
+    expect(g.out.filter((a) => a.type !== "ring")).toEqual([
+      { type: "point", x: 300, y: 120 },
+      { type: "down", x: 300, y: 120 },
+      { type: "point", x: 300, y: 140 },
+      { type: "point", x: 300, y: 220 },
+      { type: "up" },
+    ]);
+  });
+
+  it("a short rest before a drag still drags from where the finger went down", () => {
+    const g = rig("direct").down(1, 300, 120).wait(350).move(1, 300, 160).up(1);
+    expect(g.out.filter((a) => a.type !== "ring")).toEqual([
+      { type: "point", x: 300, y: 120 },
+      { type: "down", x: 300, y: 120 },
+      { type: "point", x: 300, y: 160 },
+      { type: "up" },
+    ]);
   });
 
   it("moving cancels the long press ring and drags instead", () => {
