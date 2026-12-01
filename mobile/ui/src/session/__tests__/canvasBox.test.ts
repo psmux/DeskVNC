@@ -5,9 +5,9 @@
  * the old, shorter size until the next measure. The browser scales those
  * pixels to the box, more down than across.
  */
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { canvasBox, fitCanvas, type CanvasLike } from "../render/canvasBox";
+import css from "../session.css?raw";
 
 // Pixel 7 sized emulator, CSS pixels: the stage upright with Gboard and the
 // key bar up, then with the keyboard closed. Held sideways, the same.
@@ -76,7 +76,6 @@ describe("the canvas box and its pixels", () => {
 
 describe("the canvas style", () => {
   it("gives the canvas no size of its own, so only the session sizes it", () => {
-    const css = readFileSync(new URL("../session.css", import.meta.url), "utf8");
     const rule = /\.dv-s-canvas\s*\{([^}]*)\}/.exec(css);
     expect(rule).not.toBeNull();
     const body = rule![1];
