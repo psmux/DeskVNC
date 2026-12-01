@@ -3,6 +3,7 @@
  *  viewport, auto-fades to a chevron after 3s idle or when collapsed by hand,
  *  recalled by hover-at-edge or Ctrl/Cmd+Shift+M, which also puts it away
  *  again. Its position is remembered and shared by every mounted toolbar. */
+import { routeBadge, routeWords } from "../lib/boundaryRoute";
 import {
   useCallback,
   useEffect,
@@ -633,7 +634,7 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
 
         {/* connection status */}
         <ToolButton
-          label="Connection status"
+          label={props.boundaryRoute ? `Connection status: ${routeWords(props.boundaryRoute)}` : "Connection status"}
           active={openMenu === "status"}
           onClick={() => setOpenMenu(openMenu === "status" ? null : "status")}
         >
@@ -644,6 +645,11 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
           <span className="inline-block w-[5ch] text-right text-xs tabular-nums text-secondary">
             {latency !== null ? `${Math.round(latency)}ms` : "-"}
           </span>
+          {props.boundaryRoute ? (
+            <span className="rounded border border-subtle px-1 text-[10px] font-medium leading-4 text-secondary">
+              {routeBadge(props.boundaryRoute)}
+            </span>
+          ) : null}
         </ToolButton>
 
         <Divider />
@@ -1288,10 +1294,7 @@ export function SessionStatusDetails({
   );
 }
 
-/** A Boundary route in the words the status details show. */
-export function routeWords(route: BoundaryRoute): string {
-  return route === "direct" ? "Direct" : "Through a relay";
-}
+export { routeWords } from "../lib/boundaryRoute";
 
 function encodingName(enc: number): string {
   switch (enc) {

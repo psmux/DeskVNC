@@ -54,10 +54,23 @@ describe("what a tab's menu offers for keeping its machine", () => {
     expect(tabHostAction(params({ profileId: "deleted" }), [saved({ id: "h1" })])).toEqual(ADD);
   });
 
-  it("leaves Boundary out, as the automatic save does", () => {
-    const boundary = params({ protocol: "boundary", address: "123456789", port: 0 });
-    expect(tabHostAction(boundary, [])).toBeNull();
-    expect(tabHostAction({ ...boundary, profileId: "h1" }, [saved({ id: "h1", protocol: "boundary" })])).toBeNull();
+  it("offers nothing for a Boundary session reached through an invitation", () => {
+    const invited = params({ protocol: "boundary", address: "boundary-6f1c2d3e-0000-4000-8000-000000000000", port: 0 });
+    expect(tabHostAction(invited, [])).toBeNull();
+    expect(tabHostAction(params({ protocol: "boundary", address: "123456789", port: 0 }), [])).toBeNull();
+  });
+
+  it("offers Add for a Boundary computer opened by machine ID", () => {
+    const id = "5a1e0c3d00000000000000000000000000000000000000000000000000000001";
+    expect(tabHostAction(params({ protocol: "boundary", address: id, port: 0 }), [])).toEqual(ADD);
+    expect(tabHostAction(params({ protocol: "boundary", address: `${id}@192.0.2.10:5940`, port: 0 }), [])).toEqual(ADD);
+  });
+
+  it("offers Edit for a saved Boundary host, so a paired computer can be named from its tab", () => {
+    const id = "5a1e0c3d00000000000000000000000000000000000000000000000000000001";
+    const host = saved({ id: "h1", protocol: "boundary", address: id, port: 0, friendlyName: "Front Desk" });
+    const boundary = params({ protocol: "boundary", address: id, port: 0, profileId: "h1" });
+    expect(tabHostAction(boundary, [host])).toEqual({ kind: "edit", host });
   });
 
   it("needs an address", () => {

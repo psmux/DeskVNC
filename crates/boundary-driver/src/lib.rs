@@ -549,7 +549,7 @@ async fn drive(
     let mut size = (0u16, 0u16);
     // The route last told to the window, and whether there is a route to
     // watch at all: the watch ends with the session.
-    let mut shown_route: Option<bool> = None;
+    let mut shown_route: Option<(bool, Option<std::net::SocketAddr>)> = None;
     let mut watching_route = true;
     // The whole screen as it stands, for a window or mirror that asks for
     // all of it again: updates after the first carry only what changed.
@@ -566,13 +566,15 @@ async fn drive(
         tokio::select! {
             event = session.events.recv() => match event {
                 Some(Event::Status(status)) => emit(events, SessionEvent::StateChanged(SessionState::Authenticating { method: status })).await?,
-                Some(Event::Connected { control, .. }) => {
+                Some(Event::Connected { control, computer, .. }) => {
                     allowed = control;
                     if let Some(client) = session.tools() {
                         tools_allowed = client.allowed();
                         published.registry.lock().insert(published.session_id.clone(), client);
                     }
-                    emit(events, SessionEvent::DesktopName("Boundary support".into())).await?;
+                    // The computer's own name, from a host that says; the
+                    // window names an older one itself.
+                    emit(events, SessionEvent::DesktopName(computer.unwrap_or_else(|| "Boundary support".into()))).await?;
                     permission(events, allowed, tools_allowed).await?;
                     emit(events, SessionEvent::StateChanged(SessionState::Connected)).await?;
                     connected_at.get_or_insert_with(Instant::now);
@@ -616,9 +618,10 @@ async fn drive(
                     Some(Route::Relay) => false,
                     _ => continue,
                 };
-                if shown_route != Some(direct) {
-                    shown_route = Some(direct);
-                    emit(events, SessionEvent::Protocol(remote_core::ProtocolEvent::BoundaryRoute { direct })).await?;
+                let addr = if direct { info.direct_addr } else { None };
+                if shown_route != Some((direct, addr)) {
+                    shown_route = Some((direct, addr));
+                    emit(events, SessionEvent::Protocol(remote_core::ProtocolEvent::BoundaryRoute { direct, addr })).await?;
                 }
                 if let (true, Some(book), Some(machine), Some(addr)) = (direct, book.as_ref(), info.remote, info.direct_addr) {
                     if let Some(book) = book.lock().as_mut() {

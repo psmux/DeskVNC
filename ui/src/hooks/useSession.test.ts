@@ -21,7 +21,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   emit: async () => {},
 }));
 
-const { useSession } = await import("./useSession");
+const { useSession, tabNameFor, BOUNDARY_GENERIC_NAME } = await import("./useSession");
 type Params = Parameters<typeof useSession>[0];
 type Api = ReturnType<typeof useSession>;
 
@@ -90,5 +90,32 @@ describe("a session saved as a host while it is connected", () => {
     await flush();
     expect(connects()).toHaveLength(2);
     expect(connects()[1].profileId).toBe("h1");
+  });
+});
+
+describe("the name a Boundary tab shows", () => {
+  const id = "5a1e0c3d00000000000000000000000000000000000000000000000000000001";
+
+  it("keeps a saved host's name, whatever the computer calls itself", () => {
+    expect(tabNameFor("boundary", "h1", id, BOUNDARY_GENERIC_NAME)).toBeNull();
+    expect(tabNameFor("boundary", "h1", id, "FRONTDESK")).toBeNull();
+  });
+
+  it("uses the name the computer says", () => {
+    expect(tabNameFor("boundary", null, id, "FRONTDESK")).toBe("FRONTDESK");
+    expect(tabNameFor("boundary", null, "boundary-6f1c2d3e", "Front Desk")).toBe("Front Desk");
+  });
+
+  it("names an older computer opened by machine ID after its ID", () => {
+    expect(tabNameFor("boundary", null, id, BOUNDARY_GENERIC_NAME)).toBe("Boundary 5a1e0c3d");
+    expect(tabNameFor("boundary", null, `${id}@192.0.2.10:5940`, BOUNDARY_GENERIC_NAME)).toBe("Boundary 5a1e0c3d");
+  });
+
+  it("keeps the generic name for an invitation to an older computer", () => {
+    expect(tabNameFor("boundary", null, "boundary-6f1c2d3e", BOUNDARY_GENERIC_NAME)).toBe(BOUNDARY_GENERIC_NAME);
+  });
+
+  it("leaves other protocols to the server", () => {
+    expect(tabNameFor("vnc", "h1", "192.0.2.10", "Studio")).toBe("Studio");
   });
 });

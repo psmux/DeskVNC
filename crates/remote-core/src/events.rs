@@ -230,9 +230,12 @@ pub enum ProtocolEvent {
     },
     /// How a support session's packets travel, sent when it is first known
     /// and on every change: `direct` straight between the two computers,
-    /// otherwise through a relay.
+    /// otherwise through a relay. `addr` is the address the other computer
+    /// answers at while the route is direct, which tells a LAN from a VPN
+    /// from the internet.
     BoundaryRoute {
         direct: bool,
+        addr: Option<std::net::SocketAddr>,
     },
     /// Why a support session's computer is not taking this helper's typing
     /// and clicks, in words to show, or `None` once it takes them again. The

@@ -98,7 +98,7 @@ flat, with `sessionId` and `type`. The phone UI handles at least:
 `error`, `ended`, for a Mac with someone at it `mac-session-choice`,
 `{ consoleUser, canShare, canSeparate }` (which session to take),
 `mac-session-waiting`, `{ consoleUser }` (the Mac waits for that person to
-accept) and `mac-session-granted`, and for Boundary `boundary-route`, `{ route: "direct" | "relay" }`,
+accept) and `mac-session-granted`, and for Boundary `boundary-route`, `{ route: "direct" | "relay", addr: string | null }` (`addr` is where a direct route reaches the computer),
 and `boundary-input`, `{ trouble: string | null }`: why the computer is not taking
 taps and keys (a Mac at its lock screen, say), or null once it does again.
 

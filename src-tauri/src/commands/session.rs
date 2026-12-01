@@ -150,8 +150,12 @@ fn event_json(session_id: &str, event: &SessionEvent) -> Option<serde_json::Valu
         SessionEvent::Protocol(ProtocolEvent::BoundaryClipboard { write, read }) => {
             json!({ "type": "boundary-clipboard", "write": write, "read": read })
         }
-        SessionEvent::Protocol(ProtocolEvent::BoundaryRoute { direct }) => {
-            json!({ "type": "boundary-route", "route": if *direct { "direct" } else { "relay" } })
+        SessionEvent::Protocol(ProtocolEvent::BoundaryRoute { direct, addr }) => {
+            json!({
+                "type": "boundary-route",
+                "route": if *direct { "direct" } else { "relay" },
+                "addr": addr.map(|a| a.to_string()),
+            })
         }
         SessionEvent::Protocol(ProtocolEvent::BoundaryInput { trouble }) => {
             json!({ "type": "boundary-input", "trouble": trouble })
