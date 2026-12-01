@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.36.12] (2026-12-02)
+
 ### Fixed
 
 * A Boundary tab offered only the close commands when right clicked, so a
