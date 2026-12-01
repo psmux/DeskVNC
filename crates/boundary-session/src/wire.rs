@@ -738,7 +738,10 @@ mod tests {
         else {
             panic!("not a grant");
         };
-        assert_eq!((control, tools, clipboard, computer), (true, Some(false), None, None));
+        assert_eq!(
+            (control, tools, clipboard, computer),
+            (true, Some(false), None, None)
+        );
         // A grant to a helper that did not ask about clipboard is written
         // exactly as an older host wrote it, and one with rights is still
         // read by an older helper.

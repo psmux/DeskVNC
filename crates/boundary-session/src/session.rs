@@ -3030,7 +3030,10 @@ mod relay_tests {
 
     #[test]
     fn a_computer_name_is_cleaned_for_a_tab() {
-        assert_eq!(computer_label("  Front Desk\n".into()), Some("Front Desk".into()));
+        assert_eq!(
+            computer_label("  Front Desk\n".into()),
+            Some("Front Desk".into())
+        );
         assert_eq!(computer_label("\u{1b}[2J".into()), Some("[2J".into()));
         assert_eq!(computer_label(" \t ".into()), None);
         assert_eq!(computer_label("x".repeat(200)).unwrap().len(), 80);
