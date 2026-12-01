@@ -686,7 +686,13 @@ async fn the_host_refuses_what_it_may_not_take_and_goes_on() {
         )
         .await;
         approve(&mut host, Approval::View, false).await;
-        let granted = take(&mut recv).await;
+        let mut granted = take(&mut recv).await;
+        // The host also says what the computer is called, which differs from
+        // machine to machine; the rights are what this test is about.
+        let computer = granted["Granted"]
+            .as_object_mut()
+            .and_then(|g| g.remove("computer"));
+        assert!(computer.is_none_or(|c| c.is_string()));
         assert_eq!(
             granted,
             json!({"Granted": {"control": false, "clipboard": {"write": false, "read": false}}})

@@ -10,8 +10,30 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* A Boundary tab offered only the close commands when right clicked, so a
+  computer opened by machine ID could not be kept, and a saved Boundary
+  computer could not be renamed from its tab. A tab opened by machine ID now
+  offers "Add to saved hosts", and a tab of a saved Boundary host offers
+  "Edit saved host". A session reached through an invitation still offers
+  neither: it names no computer to come back to.
+* Every Boundary tab read "Boundary support", however the computer was
+  reached. A saved host's tab now keeps the name it was saved under. DeskVNC
+  Support now tells the helper its computer's name when it lets them in, so
+  an unsaved computer's tab, an invitation's included, is called by that
+  name. A computer with an older DeskVNC Support opened by machine ID is
+  called "Boundary" and the start of its ID.
+
 ### Added
 
+* The route a Boundary session takes is shown in the session toolbar, beside
+  the latency: LAN, VPN or Internet for a direct connection, or Relay when it
+  goes through an iroh relay. Hovering it, or opening the connection status,
+  gives the whole route with the address the other computer answers at, such
+  as "Direct over the LAN, 192.168.1.20:5940". VPN means the shared range
+  mesh VPNs use (100.64.0.0/10); Internet means iroh punched a direct path
+  across the internet.
 * Phone app: a choice of pointer in trackpad mode. Settings, under
   Touching the remote screen, and the touch sheet in a session (tap the
   computer's name, then Trackpad) offer Ring, the soft circle the app always

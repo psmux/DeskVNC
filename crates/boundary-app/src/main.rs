@@ -715,7 +715,7 @@ impl App {
                         });
                         attention::raise(ctx);
                     }
-                    Event::Connected { peer, control } => {
+                    Event::Connected { peer, control, .. } => {
                         self.expires = None;
                         self.codes.clear();
                         self.pending = None;

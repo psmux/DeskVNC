@@ -51,9 +51,12 @@ export function parseCredentialState(raw: unknown): SessionCredentialState {
 /**
  * What a tab's right click menu offers for keeping its machine.
  *
- * Boundary is left out for the same reason the automatic save leaves it out:
- * a paired computer is already saved and has its own editor, and one reached
- * through an invitation is one time help, not a machine to keep.
+ * Boundary is offered too, unlike in the automatic save, because only the
+ * person can tell a computer worth keeping from one time help: a session
+ * opened by machine ID (`id` or `id@host[:port]`) can be added, and one of a
+ * saved Boundary host can be edited. A session reached through an invitation
+ * has only a prepared stand in for an address, which names no computer, so it
+ * offers nothing.
  *
  * "add": the session has no saved host behind it, so the person can make one.
  * "edit": the session belongs to a saved host, and the person can name it and
@@ -71,10 +74,26 @@ export function tabHostAction(
   params: Pick<SessionParams, "profileId" | "address" | "protocol">,
   hosts: readonly HostProfile[],
 ): TabHostAction | null {
-  if ((params.address ?? "").trim() === "" || !canAutoSave(params.protocol)) return null;
+  const address = (params.address ?? "").trim();
+  if (address === "") return null;
+  if (params.protocol === "boundary") return boundaryTabHostAction(params.profileId, address, hosts);
+  if (!canAutoSave(params.protocol)) return null;
   if (params.profileId === null) return { kind: "add" };
   const host = hosts.find((h) => h.id === params.profileId);
   return host ? { kind: "edit", host } : { kind: "add" };
+}
+
+/** A Boundary address that names a computer: its machine ID, alone or before `@host[:port]`. */
+const BOUNDARY_MACHINE = /^[0-9a-f]{64}(?:@.+)?$/i;
+
+function boundaryTabHostAction(
+  profileId: string | null,
+  address: string,
+  hosts: readonly HostProfile[],
+): TabHostAction | null {
+  const host = profileId === null ? undefined : hosts.find((h) => h.id === profileId);
+  if (host) return { kind: "edit", host };
+  return BOUNDARY_MACHINE.test(address) ? { kind: "add" } : null;
 }
 
 /** The menu item's words for each action. */

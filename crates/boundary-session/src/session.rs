@@ -47,6 +47,9 @@ pub enum Event {
     Connected {
         peer: String,
         control: bool,
+        /// On the helper's side: what the computer calls itself, from a host
+        /// that says. `None` from an older host, and on the host's side.
+        computer: Option<String>,
     },
     Control(bool),
     /// On the helper's side: the person changed whether commands and files
@@ -1168,6 +1171,8 @@ where
                 write: allowed,
                 read: read_now,
             }),
+            // The name it shows in Nearby, unless it found none to show.
+            computer: Some(crate::nearby::computer_name()).filter(|n| n != "This computer"),
         },
     )
     .await?;
@@ -1209,7 +1214,13 @@ where
         p.generation += 1;
         ours = p.generation;
     });
-    worker.emit(Event::Connected { peer, control }).await?;
+    worker
+        .emit(Event::Connected {
+            peer,
+            control,
+            computer: None,
+        })
+        .await?;
     if control != allowed {
         wire::write(&mut send, &Message::Control(control)).await?;
     }
@@ -2709,12 +2720,13 @@ async fn watch(
         "Approval timed out",
     )
     .await??;
-    let (control, tools, clipboard) = match grant {
+    let (control, tools, clipboard, computer) = match grant {
         Message::Granted {
             control,
             tools,
             clipboard,
-        } => (control, tools, clipboard),
+            computer,
+        } => (control, tools, clipboard, computer.and_then(computer_label)),
         Message::Refused(reason) => return Err(Refusal(reason).into()),
         _ => return Err(Refusal("The person declined this connection".into()).into()),
     };
@@ -2734,6 +2746,7 @@ async fn watch(
         .emit(Event::Connected {
             peer: connection.remote_id().to_string(),
             control,
+            computer,
         })
         .await?;
     // Only a host that answered about the clipboard serves it, and only it
@@ -3003,9 +3016,28 @@ fn ended_by_host(connection: &Connection) -> Option<anyhow::Error> {
     }
 }
 
+/// A computer's name as a host sent it, fit for a tab: control characters
+/// dropped, trimmed, at most 80 characters. `None` when nothing is left.
+fn computer_label(name: String) -> Option<String> {
+    let clean: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_string())
+}
+
 #[cfg(test)]
 mod relay_tests {
     use super::*;
+
+    #[test]
+    fn a_computer_name_is_cleaned_for_a_tab() {
+        assert_eq!(
+            computer_label("  Front Desk\n".into()),
+            Some("Front Desk".into())
+        );
+        assert_eq!(computer_label("\u{1b}[2J".into()), Some("[2J".into()));
+        assert_eq!(computer_label(" \t ".into()), None);
+        assert_eq!(computer_label("x".repeat(200)).unwrap().len(), 80);
+    }
 
     #[tokio::test]
     async fn a_timeout_is_said_in_plain_words() {

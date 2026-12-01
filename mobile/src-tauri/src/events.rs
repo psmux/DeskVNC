@@ -78,8 +78,12 @@ pub fn event_json(session_id: &str, event: &SessionEvent) -> Option<Value> {
         SessionEvent::Protocol(ProtocolEvent::BoundaryClipboard { write, read }) => {
             json!({ "type": "boundary-clipboard", "write": write, "read": read })
         }
-        SessionEvent::Protocol(ProtocolEvent::BoundaryRoute { direct }) => {
-            json!({ "type": "boundary-route", "route": if *direct { "direct" } else { "relay" } })
+        SessionEvent::Protocol(ProtocolEvent::BoundaryRoute { direct, addr }) => {
+            json!({
+                "type": "boundary-route",
+                "route": if *direct { "direct" } else { "relay" },
+                "addr": addr.map(|a| a.to_string()),
+            })
         }
         SessionEvent::Protocol(ProtocolEvent::BoundaryInput { trouble }) => {
             json!({ "type": "boundary-input", "trouble": trouble })
@@ -213,7 +217,7 @@ mod tests {
         for (direct, route) in [(true, "direct"), (false, "relay")] {
             let v = event_json(
                 "s1",
-                &SessionEvent::Protocol(ProtocolEvent::BoundaryRoute { direct }),
+                &SessionEvent::Protocol(ProtocolEvent::BoundaryRoute { direct, addr: None }),
             )
             .unwrap();
             assert_eq!(v["type"], "boundary-route");

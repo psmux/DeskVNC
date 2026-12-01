@@ -347,6 +347,34 @@ export function authMethodLabel(method: string): string {
   }
 }
 
+/** The generic name the Boundary driver reports for a computer that does not say its own. */
+export const BOUNDARY_GENERIC_NAME = "Boundary support";
+
+const MACHINE_ID_AT_FRONT = /^([0-9a-f]{64})(?:@.*)?$/i;
+
+/**
+ * What a session's tab should be called once the server reports a desktop
+ * name, or null to keep the name it has.
+ *
+ * Boundary needs its own rule, since every computer reached through it used
+ * to read "Boundary support". A saved host keeps the name the person gave it.
+ * A computer that says its own name (DeskVNC Support 0.36.12 and later) is
+ * called that. An older one opened by machine ID is called by the start of
+ * its ID, so two of them are never told apart only by their order.
+ */
+export function tabNameFor(
+  protocol: SessionParams["protocol"],
+  profileId: string | null,
+  address: string | null,
+  name: string,
+): string | null {
+  if (protocol !== "boundary") return name;
+  if (profileId !== null) return null;
+  if (name !== BOUNDARY_GENERIC_NAME) return name;
+  const id = MACHINE_ID_AT_FRONT.exec((address ?? "").trim());
+  return id ? `Boundary ${id[1].slice(0, 8).toLowerCase()}` : name;
+}
+
 export function useSession(
   params: SessionParams,
   bridge: SessionBridge,
@@ -530,13 +558,19 @@ export function useSession(
           setBoundaryClipboardWrite(ev.write);
           break;
         case "boundary-route":
-          setBoundaryRoute(ev.route);
+          setBoundaryRoute({ route: ev.route, addr: typeof ev.addr === "string" ? ev.addr : null });
           break;
         case "boundary-input":
           setBoundaryInputTrouble(typeof ev.trouble === "string" ? ev.trouble : null);
           break;
         case "desktop-name":
-          setDesktopName(ev.name);
+          // A Boundary computer has no desktop name of its own: the driver
+          // reports the generic "Boundary support". A saved host's tab keeps
+          // the name the person gave it instead.
+          {
+            const next = tabNameFor(params.protocol, profileIdRef.current, params.address, ev.name);
+            if (next !== null) setDesktopName(next);
+          }
           break;
         case "screen-layout":
           setScreens(Array.isArray(ev.screens) ? ev.screens : []);

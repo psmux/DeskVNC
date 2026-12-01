@@ -676,7 +676,13 @@ export interface DisplayOption extends RemoteScreen {
 }
 
 /** How a Boundary session travels: straight between the computers, or through a relay. */
-export type BoundaryRoute = "direct" | "relay";
+export type BoundaryRouteKind = "direct" | "relay";
+
+/** A Boundary route, with the address the other computer answers at while it is direct. */
+export interface BoundaryRoute {
+  route: BoundaryRouteKind;
+  addr: string | null;
+}
 
 /**
  * JSON payload of `session://event`. The discriminator and `sessionId` are on
@@ -686,7 +692,7 @@ export type BoundaryRoute = "direct" | "relay";
 export type SessionEvent =
   | { type: "boundary-control"; control: boolean }
   | { type: "boundary-clipboard"; write: boolean; read: boolean }
-  | { type: "boundary-route"; route: BoundaryRoute }
+  | { type: "boundary-route"; route: BoundaryRouteKind; addr?: string | null }
   /** Why the computer is not taking typing and clicks, or null once it does again. */
   | { type: "boundary-input"; trouble: string | null }
   | { type: "state-changed"; state: SessionState }

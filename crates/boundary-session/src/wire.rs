@@ -260,6 +260,10 @@ pub enum Message {
         /// clipboard right now.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clipboard: Option<ClipboardRights>,
+        /// What the computer is called, for the helper to name its tab by.
+        /// An older host leaves it out, and an older helper ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer: Option<String>,
     },
     Denied,
     Control(bool),
@@ -648,6 +652,7 @@ mod tests {
                     write: true,
                     read: true,
                 }),
+                computer: Some("Front Desk".into()),
             },
         ] {
             let bytes = serde_json::to_vec(&message).unwrap();
@@ -728,11 +733,15 @@ mod tests {
             control,
             tools,
             clipboard,
+            computer,
         } = serde_json::from_slice(&old).unwrap()
         else {
             panic!("not a grant");
         };
-        assert_eq!((control, tools, clipboard), (true, Some(false), None));
+        assert_eq!(
+            (control, tools, clipboard, computer),
+            (true, Some(false), None, None)
+        );
         // A grant to a helper that did not ask about clipboard is written
         // exactly as an older host wrote it, and one with rights is still
         // read by an older helper.
@@ -740,6 +749,7 @@ mod tests {
             control: true,
             tools: Some(false),
             clipboard: None,
+            computer: None,
         })
         .unwrap();
         assert_eq!(plain, old);
@@ -750,6 +760,7 @@ mod tests {
                 write: false,
                 read: true,
             }),
+            computer: Some("Front Desk".into()),
         })
         .unwrap();
         assert!(matches!(
