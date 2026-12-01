@@ -53,7 +53,7 @@ import {
   type Size,
   type View,
 } from "./input/viewport";
-import { fitCanvas } from "./render/canvasBox";
+import { fitCanvas, stageReach } from "./render/canvasBox";
 import { backWords, sanitizeScreenFit } from "./screenFit";
 import { haptic } from "./haptics";
 import { badgeLevel, stepOf, stepWords, LEVEL_WORDS } from "./status";
@@ -265,7 +265,9 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     const dpr = window.devicePixelRatio || 1;
     // The canvas's box and its pixels change together, here and only here
     // (render/canvasBox.ts says why).
-    const resized = canvasRef.current && st.w > 0 && st.h > 0 ? fitCanvas(canvasRef.current, st.w, st.h, dpr) : false;
+    // As tall as the stage can get, so the keyboard never resizes it.
+    const reach = stageReach(st.w, st.h, window.screen?.width ?? 0, window.screen?.height ?? 0);
+    const resized = canvasRef.current && st.w > 0 && st.h > 0 ? fitCanvas(canvasRef.current, st.w, st.h, dpr, reach) : false;
     if (!r || st.w === 0 || f.w === 0) return;
     const p = placement(view.current, st, f);
     r.setTransformOverride({ x: p.x * dpr, y: p.y * dpr, scaleX: p.sx * dpr, scaleY: p.sy * dpr });
@@ -319,8 +321,8 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       const from = stageSize.current;
       stageSize.current = { w, h };
       setStage((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-      // applyView below sizes the canvas for the new stage and draws at the
-      // new size straight away.
+      // applyView below sizes the canvas for the new stage (only a turn of
+      // the phone gives it new pixels) and draws straight away.
       // The keyboard opening or closing changes the stage: keep the picture
       // its size and the spot being typed into on screen (input/viewport.ts).
       // Read the keyboard now rather than trust the last resize event, which

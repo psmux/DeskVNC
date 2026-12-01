@@ -6,7 +6,7 @@
  * pixels to the box, more down than across.
  */
 import { describe, expect, it } from "vitest";
-import { canvasBox, fitCanvas, type CanvasLike } from "../render/canvasBox";
+import { canvasBox, fitCanvas, stageReach, type CanvasLike } from "../render/canvasBox";
 
 // Pixel 7 sized emulator, CSS pixels: the stage upright with Gboard and the
 // key bar up, then with the keyboard closed. Held sideways, the same.
@@ -15,6 +15,9 @@ const uprightKb = { w: 411, h: 433 };
 const upright = { w: 411, h: 822 };
 const sidewaysKb = { w: 914, h: 94 };
 const sideways = { w: 914, h: 383 };
+// The screen in CSS pixels, as window.screen gives it.
+const screen = { w: 412, h: 915 };
+const reachOf = (st: { w: number; h: number }): number => stageReach(st.w, st.h, screen.w, screen.h);
 
 function canvas(): CanvasLike {
   return { width: 300, height: 150, style: { width: "", height: "" } };
@@ -70,6 +73,44 @@ describe("the canvas box and its pixels", () => {
     expect(shownShape(upright, c)).toBeLessThan(0.6);
     fitCanvas(c, sidewaysKb.w, sidewaysKb.h, dpr);
     expect(shownShape(sideways, c)).toBeLessThan(0.3);
+  });
+});
+
+describe("the keyboard and the canvas", () => {
+  it("the canvas reaches as far as the stage can grow, upright and sideways", () => {
+    expect(reachOf(uprightKb)).toBe(915);
+    expect(reachOf(upright)).toBe(915);
+    expect(reachOf(sidewaysKb)).toBe(412);
+    expect(reachOf(sideways)).toBe(412);
+    // Never shorter than the stage, and no screen to go by means the stage.
+    expect(stageReach(411, 1000, 412, 915)).toBe(1000);
+    expect(stageReach(411, 433, 0, 0)).toBe(433);
+  });
+
+  // Android shows a canvas's last picture scaled to its box until one drawn
+  // at its new size arrives, which took half a second on the emulator. So
+  // the keyboard must not give the canvas new pixels at all.
+  it("opening and closing the keyboard leaves the canvas as it is", () => {
+    for (const [kb, open] of [
+      [uprightKb, upright],
+      [sidewaysKb, sideways],
+    ]) {
+      const c = canvas();
+      fitCanvas(c, open.w, open.h, dpr, reachOf(open));
+      const before = { w: c.width, h: c.height, css: { ...c.style } };
+      expect(fitCanvas(c, kb.w, kb.h, dpr, reachOf(kb))).toBe(false);
+      expect(fitCanvas(c, open.w, open.h, dpr, reachOf(open))).toBe(false);
+      expect({ w: c.width, h: c.height, css: { ...c.style } }).toEqual(before);
+      expect(shownShape(boxOf(c), c)).toBeCloseTo(1, 9);
+    }
+  });
+
+  it("turning the phone does give it new pixels, box and store together", () => {
+    const c = canvas();
+    fitCanvas(c, upright.w, upright.h, dpr, reachOf(upright));
+    expect(fitCanvas(c, sideways.w, sideways.h, dpr, reachOf(sideways))).toBe(true);
+    expect(shownShape(boxOf(c), c)).toBeCloseTo(1, 9);
+    expect(boxOf(c).h).toBeGreaterThanOrEqual(sideways.h);
   });
 });
 
