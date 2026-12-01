@@ -547,7 +547,7 @@ impl Model {
                         });
                         raise = true;
                     }
-                    Event::Connected { peer, control } => {
+                    Event::Connected { peer, control, .. } => {
                         self.codes.clear();
                         self.pending = None;
                         self.connected = true;
