@@ -69,6 +69,8 @@ import { sessionBackStep } from "./back";
 import { readPrefs, setPrefs, usePrefs } from "../lib/prefs";
 import { KeyButton } from "./ui/KeyButton";
 import { keyButtonTap } from "./input/keyButton";
+import { KeyboardIntent } from "./input/keyboardIntent";
+import { pointerLook, sanitizePointerStyle } from "./pointerStyle";
 import { Toolbar, type ToolbarAction } from "./ui/Toolbar";
 import "./session.css";
 
@@ -161,11 +163,9 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const kbNow = useRef({ shown: false, tight: false, safeTop: 0 });
   const kbMeasured = useRef(false);
   const kbRead = useRef<() => void>(() => {});
-  // Whether the person last asked for the keyboard (rather than closed it),
-  // and when the typing field last lost its focus and the phone last turned.
-  const wantKeyboard = useRef(false);
-  const lostFocusAt = useRef(-Infinity);
-  const turnedAt = useRef(-Infinity);
+  // Whether the person wants the keyboard, apart from where the focus is
+  // (input/keyboardIntent.ts says why the two differ).
+  const intent = useRef(new KeyboardIntent());
   const viewBeforeKb = useRef<View | null>(null);
   const safeProbeRef = useRef<HTMLDivElement | null>(null);
 
@@ -347,13 +347,15 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       const h = window.innerHeight;
       if (w !== lastWidth) {
         lastWidth = w;
-        turnedAt.current = performance.now();
+        intent.current.turned(performance.now());
         regainRef.current();
+        // A keyboard closed during the turn only counts once the turn is over.
+        setTimeout(() => kbRead.current(), TURN_MS + 100);
       }
       const t = Math.max(tallest.get(w) ?? 0, h);
       tallest.set(w, t);
       const a = document.activeElement;
-      const editing = wantKeyboard.current || a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || (a instanceof HTMLElement && a.isContentEditable);
+      const editing = intent.current.want || a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || (a instanceof HTMLElement && a.isContentEditable);
       const { shown, overlay: kb } = keyboardShown({
         width: w,
         height: h,
@@ -374,6 +376,11 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       root.classList.toggle("kb-open", shown);
       root.classList.toggle("kb-tight", tight);
       setKb((prev) => (prev.px === px && prev.shown === shown && prev.tight === tight ? prev : { px, shown, tight }));
+      // The keyboard went away by the person's hand (Back, its hide key).
+      // Let go of the field: while it keeps focus, Android brings the
+      // keyboard back after every tap or click on the stage.
+      const field = inputRef.current;
+      if (intent.current.measured(shown, performance.now()) && field && document.activeElement === field) field.blur();
     };
     update();
     kbRead.current = update;
@@ -475,7 +482,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const openKeyboard = useCallback((open: boolean) => {
     const el = inputRef.current;
     if (!el) return;
-    wantKeyboard.current = open;
+    intent.current.ask(open);
     if (open) {
       hidden.current.open();
       el.focus({ preventScroll: true });
@@ -492,11 +499,9 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   /** Focus the typing field again when a turn of the phone took it away. */
   const regainFocus = useCallback(() => {
     const el = inputRef.current;
-    if (!el || !wantKeyboard.current || document.activeElement === el) return;
+    if (!el) return;
     const a = document.activeElement;
-    if (a && a !== document.body) return;
-    const now = performance.now();
-    if (now - lostFocusAt.current > TURN_MS || now - turnedAt.current > TURN_MS) return;
+    if (!intent.current.regain(performance.now(), a === el, !!a && a !== el && a !== document.body)) return;
     openKeyboard(true);
   }, [openKeyboard]);
   const regainRef = useRef(regainFocus);
@@ -994,6 +999,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const keyBarVisible = showDesktop && (keyboardOn || keysOn);
   const keyButtonVisible = prefs.keyButton && s.phase === "connected" && !toolbarOpen && !coach && !sheet && !askLeave;
   const ringStyle = ring ? { left: ring.x, top: ring.y } : undefined;
+  const look = pointerLook(prefs.pointerStyle, mode, s.hasCursorShape);
 
   return (
     // kb-open and kb-tight are set straight on the element as the keyboard
@@ -1009,8 +1015,8 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
         <canvas ref={s.attachCanvas} className="dv-s-canvas" />
         {showDesktop ? (
           <>
-            <div ref={haloRef} className={`dv-s-halo${mode === "trackpad" ? "" : " is-hidden"}`} aria-hidden="true" />
-            <div ref={pointerRef} className={`dv-s-pointer${mode === "trackpad" && !s.hasCursorShape ? "" : " is-hidden"}`} aria-hidden="true">
+            <div ref={haloRef} className={`dv-s-halo${look.marker ? ` is-${look.marker}` : " is-hidden"}`} aria-hidden="true" />
+            <div ref={pointerRef} className={`dv-s-pointer${look.arrow ? "" : " is-hidden"}`} aria-hidden="true">
               <svg width="22" height="30" viewBox="0 0 11 15.5">
                 <path d="M0.5 0.5 L0.5 13 L3.8 9.9 L6.2 15 L8.2 14.1 L5.9 9.1 L10.3 9.1 Z" fill="#fff" stroke="#111" strokeWidth="0.9" strokeLinejoin="round" />
               </svg>
@@ -1102,8 +1108,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
           // drop the field's focus while the keyboard stays on screen: the
           // key bar went away and the keyboard read as closed until the next
           // key. Nobody asked for that blur, so take the focus back.
-          if (wantKeyboard.current) {
-            lostFocusAt.current = performance.now();
+          if (intent.current.blurred(performance.now())) {
             for (const ms of [700, 2000, 3500]) setTimeout(() => regainRef.current(), ms);
           }
         }}
@@ -1223,10 +1228,13 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       {sheet === "mode" ? (
         <ModeSheet
           mode={mode}
+          pointer={sanitizePointerStyle(prefs.pointerStyle)}
           onPick={(m) => {
             setMode(m);
             setSheet(null);
           }}
+          // The sheet stays open: the pointer behind it changes as you pick.
+          onPointer={(pointerStyle) => setPrefs({ pointerStyle })}
           onClose={() => setSheet(null)}
           onShowTips={() => {
             setSheet(null);

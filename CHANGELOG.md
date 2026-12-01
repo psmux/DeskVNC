@@ -10,6 +10,26 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Phone app: a choice of pointer in trackpad mode. Settings, under
+  Touching the remote screen, and the touch sheet in a session (tap the
+  computer's name, then Trackpad) offer Ring, the soft circle the app always
+  drew and still the default, Dot, None and Bold. None leaves just the
+  pointer with nothing round it. A pick in the session shows at once.
+
+### Fixed
+
+* Phone app on Android: the keyboard kept coming back after you closed it.
+  Once it had been opened, closing it with Back or the keyboard's own hide
+  key left the hidden typing field focused, and Android's WebView shows the
+  keyboard again after any tap the page handles itself and after any mouse
+  click while a text field has focus. So every tap, drag or click on the
+  computer's screen popped it up again. The app now notices the keyboard
+  going away, takes that as you closing it, and lets go of the field. It
+  only opens from the keyboard button, the toolbar or a three finger tap.
+  Turning the phone with the keyboard up still keeps it up.
+
 ## [0.36.11] (2026-12-01)
 
 ### Added
