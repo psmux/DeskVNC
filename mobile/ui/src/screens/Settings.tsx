@@ -11,6 +11,8 @@ import { Sheet } from "../components/Sheet";
 import { haptic } from "../lib/haptics";
 import { setPrefs, usePrefs, type ThemeChoice, type TouchMode } from "../lib/prefs";
 import { POINTER_STYLES, sanitizePointerStyle, type PointerStyle } from "../session/pointerStyle";
+import { SCREEN_FITS, sanitizeScreenFit, type ScreenFit } from "../session/screenFit";
+import { ScreenFitArt } from "../session/ui/ScreenFitArt";
 import { PointerArt } from "../session/ui/PointerArt";
 import { NameSheet } from "./Help";
 import { ScreenHeader, ScreenScroll } from "./layout";
@@ -187,6 +189,18 @@ export function Settings({ onShowWelcome }: { onShowWelcome: () => void }) {
               options={POINTER_STYLES.map((s) => ({ value: s.value, label: s.label, art: <PointerArt style={s.value} /> }))}
             />
             <p className="mt-2 px-1 text-footnote text-ink-dim">What marks the pointer in trackpad mode. None leaves just the arrow.</p>
+          </div>
+          <div className="border-t border-line p-3">
+            <p className="mb-2 px-1 font-semibold">Screen fit</p>
+            <Segmented<ScreenFit>
+              label="Screen fit"
+              value={sanitizeScreenFit(prefs.screenFit)}
+              onChange={(screenFit) => setPrefs({ screenFit })}
+              options={SCREEN_FITS.map((f) => ({ value: f.value, label: f.label, art: <ScreenFitArt fit={f.value} /> }))}
+            />
+            <p className="mt-2 px-1 text-footnote text-ink-dim">
+              {SCREEN_FITS.find((f) => f.value === sanitizeScreenFit(prefs.screenFit))?.text}. You can change it during a session too, and pinch to zoom from any of them.
+            </p>
           </div>
         </Group>
 

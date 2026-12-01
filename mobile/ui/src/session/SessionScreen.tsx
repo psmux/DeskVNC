@@ -42,15 +42,19 @@ import {
   keyboardShown,
   lerpView,
   momentumStep,
+  overflows,
   panBy,
   placement,
   screenToFb,
   trackpadStep,
   viewForStage,
   zoomAt,
+  type ScreenFit,
   type Size,
   type View,
 } from "./input/viewport";
+import { fitCanvas, stageReach } from "./render/canvasBox";
+import { backWords, sanitizeScreenFit } from "./screenFit";
 import { haptic } from "./haptics";
 import { badgeLevel, stepOf, stepWords, LEVEL_WORDS } from "./status";
 import { hasVideoDecoder, useRemoteSession } from "./useRemoteSession";
@@ -183,6 +187,23 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const view = useRef<View>({ zoom: 1, cx: 0, cy: 0 });
   const stageSize = useRef<Size>({ w: 0, h: 0 });
   const fb = useRef<Size>({ w: 0, h: 0 });
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const attachCanvas = s.attachCanvas;
+  const setCanvas = useCallback(
+    (el: HTMLCanvasElement | null) => {
+      canvasRef.current = el;
+      attachCanvas(el);
+    },
+    [attachCanvas],
+  );
+  // How the picture sits on the stage before any pinch (Settings, and the
+  // touch sheet here). Read through a ref so the view math always has the
+  // current one.
+  const screenFit = sanitizeScreenFit(prefs.screenFit);
+  const fitRef = useRef<ScreenFit>(screenFit);
+  fitRef.current = screenFit;
+  /** The view a desktop starts at, and that "back" goes to. */
+  const homeView = (): View => initialView(fb.current, fitRef.current, window.devicePixelRatio || 1);
   const pointer = useRef({ x: 0, y: 0, movedAt: 0 });
   const mask = useRef(0);
   const scrollAcc = useRef({ x: 0, y: 0 });
@@ -241,12 +262,17 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     const r = s.renderer.current;
     const st = stageSize.current;
     const f = fb.current;
-    if (!r || st.w === 0 || f.w === 0) return;
     const dpr = window.devicePixelRatio || 1;
-    // The renderer may have been made after the last measure; size it here too.
-    r.setCanvasSize(Math.round(st.w * dpr), Math.round(st.h * dpr));
+    // The canvas's box and its pixels change together, here and only here
+    // (render/canvasBox.ts says why).
+    // As tall as the stage can get, so the keyboard never resizes it.
+    const reach = stageReach(st.w, st.h, window.screen?.width ?? 0, window.screen?.height ?? 0);
+    const resized = canvasRef.current && st.w > 0 && st.h > 0 ? fitCanvas(canvasRef.current, st.w, st.h, dpr, reach) : false;
+    if (!r || st.w === 0 || f.w === 0) return;
     const p = placement(view.current, st, f);
-    r.setTransformOverride({ x: p.x * dpr, y: p.y * dpr, scaleX: p.scale * dpr, scaleY: p.scale * dpr });
+    r.setTransformOverride({ x: p.x * dpr, y: p.y * dpr, scaleX: p.sx * dpr, scaleY: p.sy * dpr });
+    // A new size cleared the canvas: put the picture back before it is shown.
+    if (resized) r.drawNow();
     const z = !isFit(view.current);
     setZoomed((prev) => (prev === z ? prev : z));
     placePointerOverlay();
@@ -277,7 +303,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     const changed = fb.current.w !== s.desktop.w || fb.current.h !== s.desktop.h;
     fb.current = { w: s.desktop.w, h: s.desktop.h };
     if (changed) {
-      view.current = initialView(fb.current);
+      view.current = homeView();
       pointer.current = { x: Math.round(s.desktop.w / 2), y: Math.round(s.desktop.h / 2), movedAt: 0 };
       s.renderer.current?.setCursorPosition(pointer.current.x, pointer.current.y);
     }
@@ -295,8 +321,8 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       const from = stageSize.current;
       stageSize.current = { w, h };
       setStage((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-      const dpr = window.devicePixelRatio || 1;
-      s.renderer.current?.setCanvasSize(Math.round(w * dpr), Math.round(h * dpr));
+      // applyView below sizes the canvas for the new stage (only a turn of
+      // the phone gives it new pixels) and draws straight away.
       // The keyboard opening or closing changes the stage: keep the picture
       // its size and the spot being typed into on screen (input/viewport.ts).
       // Read the keyboard now rather than trust the last resize event, which
@@ -477,6 +503,42 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
 
   const edgeFinger = useRef({ x: 0, y: 0 });
 
+  // A new screen fit applies at once, from its starting zoom. With the phone
+  // keyboard up the picture follows the keyboard's rules (input/viewport.ts)
+  // and the new fit shows when it closes.
+  const fitApplied = useRef(screenFit);
+  useEffect(() => {
+    if (fitApplied.current === screenFit) return;
+    fitApplied.current = screenFit;
+    const f = fb.current;
+    const st = stageSize.current;
+    if (f.w === 0 || st.w === 0) return;
+    stopAnim();
+    const home = clampView(homeView(), st, f);
+    if (kbMeasured.current) {
+      const k = kbNow.current;
+      const next = viewForStage({
+        view: home,
+        from: st,
+        to: st,
+        fb: f,
+        kbBefore: false,
+        kbAfter: true,
+        saved: null,
+        spot: pointer.current,
+        topInset: k.tight ? k.safeTop : 0,
+        margin: FOLLOW_MARGIN,
+      });
+      viewBeforeKb.current = next.saved;
+      view.current = next.view;
+    } else {
+      view.current = home;
+    }
+    applyView();
+    // homeView reads refs only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screenFit, applyView, stopAnim]);
+
   // ------------------------------------------------------------ gestures
 
   const openKeyboard = useCallback((open: boolean) => {
@@ -514,12 +576,12 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       for (const a of acts) {
         switch (a.type) {
           case "move": {
-            const sc = placement(view.current, st, f).scale;
+            const pl = placement(view.current, st, f);
             const r = pointerRest.current;
-            const step = trackpadStep(f, pointer.current.x, pointer.current.y, r.x, r.y, a.dx, a.dy, sc);
+            const step = trackpadStep(f, pointer.current.x, pointer.current.y, r.x, r.y, a.dx, a.dy, pl.sx, pl.sy);
             movePointerTo(step.x, step.y);
             pointerRest.current = { x: step.rx, y: step.ry };
-            if (!isFit(view.current)) {
+            if (overflows(view.current, st, f)) {
               setView(ensureVisible(view.current, st, f, pointer.current.x, pointer.current.y, FOLLOW_MARGIN));
             }
             break;
@@ -527,7 +589,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
           case "point": {
             const p = screenToFb(view.current, st, f, a.x, a.y);
             movePointerTo(p.x, p.y);
-            if (mask.current & BUTTON.left && !isFit(view.current)) {
+            if (mask.current & BUTTON.left && overflows(view.current, st, f)) {
               const ex = a.x < EDGE_ZONE ? -1 : a.x > st.w - EDGE_ZONE ? 1 : 0;
               const ey = a.y < EDGE_ZONE ? -1 : a.y > st.h - EDGE_ZONE ? 1 : 0;
               edgeFinger.current = { x: a.x, y: a.y };
@@ -1012,7 +1074,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     >
       <div ref={safeProbeRef} className="dv-s-safe-probe" aria-hidden="true" />
       <div ref={stageRef} className="dv-s-stage" aria-label="The computer's screen" role="application">
-        <canvas ref={s.attachCanvas} className="dv-s-canvas" />
+        <canvas ref={setCanvas} className="dv-s-canvas" />
         {showDesktop ? (
           <>
             <div ref={haloRef} className={`dv-s-halo${look.marker ? ` is-${look.marker}` : " is-hidden"}`} aria-hidden="true" />
@@ -1058,10 +1120,10 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
           />
           {zoomed && !kb.shown ? (
             <button type="button" className="dv-s-zoomchip" onClick={() => {
-              anim.current = { raf: 0, kind: "zoom", vx: 0, vy: 0, from: { ...view.current }, to: clampView(initialView(fb.current), stageSize.current, fb.current), t0: performance.now() };
+              anim.current = { raf: 0, kind: "zoom", vx: 0, vy: 0, from: { ...view.current }, to: clampView(homeView(), stageSize.current, fb.current), t0: performance.now() };
               runAnim();
             }}>
-              <IconZoomOut size={20} /> Show the whole screen
+              <IconZoomOut size={20} /> {backWords(prefs.screenFit)}
             </button>
           ) : null}
           {keyButtonVisible ? (
@@ -1229,6 +1291,9 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
         <ModeSheet
           mode={mode}
           pointer={sanitizePointerStyle(prefs.pointerStyle)}
+          screenFit={sanitizeScreenFit(prefs.screenFit)}
+          // Applies at once, behind the sheet, like the pointer.
+          onScreenFit={(screenFit) => setPrefs({ screenFit })}
           onPick={(m) => {
             setMode(m);
             setSheet(null);

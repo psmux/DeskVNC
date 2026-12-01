@@ -17,8 +17,36 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   computer's name, then Trackpad) offer Ring, the soft circle the app always
   drew and still the default, Dot, None and Bold. None leaves just the
   pointer with nothing round it. A pick in the session shows at once.
+* Phone app: a Screen fit setting, for how the computer's screen sits on the
+  phone. Fit shows the whole screen in its own shape and stays the default,
+  as before. Fill width makes it as wide as the phone and leaves the rest a
+  drag away, which helps with a wide desktop on a phone held sideways.
+  Stretch fills the phone and gives up the desktop's shape. Original shows
+  one computer pixel per phone pixel, the sharpest it gets, and pans. It is
+  in Settings next to Pointer, and in a session in the sheet the toolbar's
+  Trackpad or Touch button opens (now called Touch and screen), where a pick
+  applies at once. Pinch zoom works from all four, and a tap lands on the
+  pixel under your finger in each. While the phone keyboard is up a
+  stretched picture keeps its real shape, since the short space above the
+  keyboard would squash it flat, and it stretches again once the keyboard
+  closes.
 
 ### Fixed
+
+* Phone app: the computer's screen could show stretched tall for a moment,
+  or longer on a busy phone, when the keyboard closed. The picture's canvas
+  took its size on screen from the page's layout, which grows the instant
+  the keyboard goes, while its pixels kept the old, shorter size until the
+  next resize callback came round and the next frame was drawn. In between,
+  the browser scaled the old picture to the new box, more down than across.
+  Turning the phone did the same the other way. The canvas now has no size
+  of its own in the style sheet: its size on screen and its pixels are set
+  together from one measure, and the picture is drawn at the new size in
+  the same step. That still left about half a second of stretch on Android,
+  which keeps showing a canvas's last frame scaled to its new size until
+  the GPU has a new one. So the canvas is now as tall as the phone's screen
+  and the space above the keyboard just clips it. Opening or closing the
+  keyboard no longer resizes it at all; only turning the phone does.
 
 * Phone app on Android: the keyboard kept coming back after you closed it.
   Once it had been opened, closing it with Back or the keyboard's own hide

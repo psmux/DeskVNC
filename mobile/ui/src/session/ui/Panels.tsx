@@ -4,8 +4,10 @@ import type { BoundaryRoute, Quality, SessionStats } from "../../api/contract";
 import type { TouchMode } from "../input/gestures";
 import { LEVEL_WORDS, formatSpeed, qualityLevel, routeWords } from "../status";
 import { POINTER_STYLES, type PointerStyle } from "../pointerStyle";
+import { SCREEN_FITS, type ScreenFit } from "../screenFit";
 import { ModePicture } from "./art";
 import { PointerArt } from "./PointerArt";
+import { ScreenFitArt } from "./ScreenFitArt";
 import { Sheet } from "./Sheet";
 import { READ_FAILED, WRITE_FAILED, clipboardMessage, readClipboard, writeClipboard } from "../../lib/clipboard";
 import { IconClipboard, IconCopy, IconPaste, IconQuality, IconSend, IconTouch, IconWifi } from "./icons";
@@ -13,15 +15,19 @@ import { IconClipboard, IconCopy, IconPaste, IconQuality, IconSend, IconTouch, I
 export function ModeSheet({
   mode,
   pointer,
+  screenFit,
   onPick,
   onPointer,
+  onScreenFit,
   onClose,
   onShowTips,
 }: {
   mode: TouchMode;
   pointer: PointerStyle;
+  screenFit: ScreenFit;
   onPick(m: TouchMode): void;
   onPointer(p: PointerStyle): void;
+  onScreenFit(f: ScreenFit): void;
   onClose(): void;
   onShowTips(): void;
 }) {
@@ -30,7 +36,7 @@ export function ModeSheet({
     { m: "direct", title: "Touch", text: "Tap right where you want to click, like on a phone." },
   ];
   return (
-    <Sheet title="How touching works" icon={<IconTouch />} onClose={onClose}>
+    <Sheet title="Touch and screen" icon={<IconTouch />} onClose={onClose}>
       <div className="dv-s-cards two">
         {cards.map((c) => (
           <button
@@ -66,6 +72,23 @@ export function ModeSheet({
           </div>
         </>
       ) : null}
+      <p className="dv-s-subhead">Screen fit</p>
+      <div className="dv-s-cards four pointers" role="radiogroup" aria-label="Screen fit">
+        {SCREEN_FITS.map((f) => (
+          <button
+            key={f.value}
+            type="button"
+            role="radio"
+            className={`dv-s-card small${screenFit === f.value ? " is-on" : ""}`}
+            aria-checked={screenFit === f.value}
+            onClick={() => onScreenFit(f.value)}
+          >
+            <ScreenFitArt fit={f.value} />
+            <strong>{f.label}</strong>
+          </button>
+        ))}
+      </div>
+      <p className="dv-s-note">{SCREEN_FITS.find((f) => f.value === screenFit)?.text}. Pinch to zoom from any of them.</p>
       <button type="button" className="dv-s-link" onClick={onShowTips}>
         Show me the gestures
       </button>

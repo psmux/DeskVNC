@@ -1548,6 +1548,17 @@ export class WebGLRenderer {
     this.dirty = true;
   }
 
+  /**
+   * Draw now instead of on the next animation frame. Setting the canvas's
+   * size clears it; drawing in the same task means the frame the browser
+   * paints next already has the picture at the new size.
+   */
+  drawNow(): void {
+    if (this.disposed || !this.running) return;
+    this.dirty = false;
+    this.draw();
+  }
+
   private draw(): void {
     this.uploadHeldVideo();
     traceMark("frame_drawn");
