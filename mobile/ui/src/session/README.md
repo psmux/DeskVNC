@@ -12,7 +12,9 @@ The remote desktop viewer of the phone app. `SessionScreen.tsx` exports
 | `render/` | WebGL2 renderer and frame parser, copied from the desktop `ui/src/render/` |
 | `input/packets.ts` | Input bodies in the `send_input` layout, `InputSender` with `x-input-seq` |
 | `input/gestures.ts` | Touch gestures as a pure state machine |
-| `input/viewport.ts` | Zoom and pan math |
+| `input/viewport.ts` | Zoom and pan math, for each screen fit |
+| `screenFit.ts` | Screen fit choices (Fit, Fill width, Stretch, Original) and their words |
+| `render/canvasBox.ts` | Sets the canvas's size on screen and its pixels together, so the picture never stretches between measures |
 | `input/keys.ts` | Key bar keys, sticky modifiers, the hidden text field differ |
 | `input/keysyms.ts` | Copied from the desktop `ui/src/render/keysyms.ts` |
 | `ui/` | Connecting scene, toolbar, key bar, coach, sheets, illustrations |
