@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.36.11] (2026-12-01)
+
 ### Added
 
 * Update checks (#102). Preferences has an Updates tab, and the app menu
