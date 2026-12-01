@@ -3,20 +3,43 @@
  * it can be tested without a DOM.
  *
  * Everything here is in CSS pixels on the screen side and framebuffer pixels
- * on the desktop side. `zoom` is relative to "fit": 1 shows the whole desktop,
- * 2 shows it twice as big. `cx`, `cy` is the desktop point at the centre of
+ * on the desktop side. `zoom` is relative to where the person's screen fit
+ * setting puts the picture: 1 is that starting size (the whole desktop, for
+ * Fit), 2 is twice as big. `cx`, `cy` is the desktop point at the centre of
  * the screen.
  */
+
+/**
+ * How the picture sits on the stage at zoom 1. The setting is in Settings
+ * and in the touch sheet (session/screenFit.ts has the words for it).
+ *
+ * * fit: the whole desktop, keeping its shape. What the app always did.
+ * * width: the desktop's width fills the stage, keeping its shape; the rest
+ *   is a drag away.
+ * * stretch: the whole stage, ignoring the desktop's shape.
+ * * original: one desktop pixel to one screen pixel, sharpest, panned.
+ */
+export type ScreenFit = "fit" | "width" | "stretch" | "original";
 
 export interface View {
   zoom: number;
   cx: number;
   cy: number;
+  /** Fit when left out. */
+  fit?: ScreenFit;
+  /** Device pixels per CSS pixel, which Original size needs. 1 when left out. */
+  dpr?: number;
 }
 
 export interface Size {
   w: number;
   h: number;
+}
+
+/** Screen pixels per desktop pixel across and down. The two differ only when stretched. */
+export interface Scales {
+  x: number;
+  y: number;
 }
 
 export const MIN_ZOOM = 1;
@@ -29,40 +52,89 @@ export function fitScale(screen: Size, fb: Size): number {
   return Math.min(screen.w / fb.w, screen.h / fb.h);
 }
 
-/** CSS pixels per framebuffer pixel. */
-export function scaleOf(v: View, screen: Size, fb: Size): number {
-  return fitScale(screen, fb) * v.zoom;
+/** CSS pixels per framebuffer pixel at zoom 1 for the view's screen fit. */
+export function baseScales(v: View, screen: Size, fb: Size): Scales {
+  if (fb.w <= 0 || fb.h <= 0) return { x: 1, y: 1 };
+  switch (v.fit ?? "fit") {
+    case "width": {
+      const s = screen.w / fb.w;
+      return { x: s, y: s };
+    }
+    case "stretch":
+      return { x: screen.w / fb.w, y: screen.h / fb.h };
+    case "original": {
+      const s = 1 / (v.dpr && v.dpr > 0 ? v.dpr : 1);
+      return { x: s, y: s };
+    }
+    default: {
+      const s = fitScale(screen, fb);
+      return { x: s, y: s };
+    }
+  }
 }
 
-export function initialView(fb: Size): View {
-  return { zoom: 1, cx: fb.w / 2, cy: fb.h / 2 };
+/** CSS pixels per framebuffer pixel, across and down. */
+export function scalesOf(v: View, screen: Size, fb: Size): Scales {
+  const b = baseScales(v, screen, fb);
+  return { x: b.x * v.zoom, y: b.y * v.zoom };
+}
+
+/** CSS pixels per framebuffer pixel across (the same down unless stretched). */
+export function scaleOf(v: View, screen: Size, fb: Size): number {
+  return scalesOf(v, screen, fb).x;
+}
+
+/**
+ * How far the zoom may go. Pinching out stops at the whole desktop, and in
+ * at eight times that, whatever the screen fit; so from Fill width or
+ * Original size a pinch can still show the whole screen.
+ */
+export function zoomRange(v: View, screen: Size, fb: Size): { min: number; max: number } {
+  const b = baseScales(v, screen, fb);
+  const unit = Math.min(b.x, b.y);
+  const fit = fitScale(screen, fb);
+  if (!(unit > 0) || !(fit > 0)) return { min: MIN_ZOOM, max: MAX_ZOOM };
+  return { min: Math.min(MIN_ZOOM, fit / unit), max: Math.max(MIN_ZOOM, (MAX_ZOOM * fit) / unit) };
+}
+
+function clampZoom(v: View, screen: Size, fb: Size, zoom: number): number {
+  const r = zoomRange(v, screen, fb);
+  return Math.min(r.max, Math.max(r.min, zoom));
+}
+
+/** The starting view for a desktop: zoom 1, centred. */
+export function initialView(fb: Size, fit?: ScreenFit, dpr?: number): View {
+  const v: View = { zoom: 1, cx: fb.w / 2, cy: fb.h / 2 };
+  if (fit && fit !== "fit") v.fit = fit;
+  if (fit === "original" && dpr) v.dpr = dpr;
+  return v;
 }
 
 /** Keep the zoom in range and the desktop covering as much of the screen as it can. */
 export function clampView(v: View, screen: Size, fb: Size): View {
-  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.zoom));
-  const s = fitScale(screen, fb) * zoom;
-  const halfW = screen.w / (2 * s);
-  const halfH = screen.h / (2 * s);
+  const zoom = clampZoom(v, screen, fb, v.zoom);
+  const b = baseScales(v, screen, fb);
+  const halfW = screen.w / (2 * b.x * zoom);
+  const halfH = screen.h / (2 * b.y * zoom);
   const cx = fb.w <= 2 * halfW ? fb.w / 2 : Math.min(fb.w - halfW, Math.max(halfW, v.cx));
   const cy = fb.h <= 2 * halfH ? fb.h / 2 : Math.min(fb.h - halfH, Math.max(halfH, v.cy));
-  return { zoom, cx, cy };
+  return { ...v, zoom, cx, cy };
 }
 
-/** Top left of the desktop on screen, plus the scale. */
-export function placement(v: View, screen: Size, fb: Size): { x: number; y: number; scale: number } {
-  const scale = scaleOf(v, screen, fb);
-  return { x: screen.w / 2 - v.cx * scale, y: screen.h / 2 - v.cy * scale, scale };
+/** Top left of the desktop on screen, plus the scale across and down. */
+export function placement(v: View, screen: Size, fb: Size): { x: number; y: number; sx: number; sy: number } {
+  const s = scalesOf(v, screen, fb);
+  return { x: screen.w / 2 - v.cx * s.x, y: screen.h / 2 - v.cy * s.y, sx: s.x, sy: s.y };
 }
 
 export function screenToFb(v: View, screen: Size, fb: Size, sx: number, sy: number): { x: number; y: number } {
   const p = placement(v, screen, fb);
-  return { x: (sx - p.x) / p.scale, y: (sy - p.y) / p.scale };
+  return { x: (sx - p.x) / p.sx, y: (sy - p.y) / p.sy };
 }
 
 export function fbToScreen(v: View, screen: Size, fb: Size, fx: number, fy: number): { x: number; y: number } {
   const p = placement(v, screen, fb);
-  return { x: p.x + fx * p.scale, y: p.y + fy * p.scale };
+  return { x: p.x + fx * p.sx, y: p.y + fy * p.sy };
 }
 
 /** Clamp a desktop point inside the framebuffer. */
@@ -76,18 +148,24 @@ export function clampToFb(fb: Size, x: number, y: number): { x: number; y: numbe
 /** Multiply the zoom by `factor`, keeping the desktop point under (sx, sy) where it is. */
 export function zoomAt(v: View, screen: Size, fb: Size, factor: number, sx: number, sy: number): View {
   const anchor = screenToFb(v, screen, fb, sx, sy);
-  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.zoom * factor));
-  const s = fitScale(screen, fb) * zoom;
+  const zoom = clampZoom(v, screen, fb, v.zoom * factor);
+  const b = baseScales(v, screen, fb);
   // anchor must land on (sx, sy): sx = W/2 - cx*s + anchor.x*s
-  const cx = anchor.x - (sx - screen.w / 2) / s;
-  const cy = anchor.y - (sy - screen.h / 2) / s;
-  return clampView({ zoom, cx, cy }, screen, fb);
+  const cx = anchor.x - (sx - screen.w / 2) / (b.x * zoom);
+  const cy = anchor.y - (sy - screen.h / 2) / (b.y * zoom);
+  return clampView({ ...v, zoom, cx, cy }, screen, fb);
 }
 
 /** Move the picture by (dx, dy) screen pixels, the way a finger drags it. */
 export function panBy(v: View, screen: Size, fb: Size, dx: number, dy: number): View {
-  const s = scaleOf(v, screen, fb);
-  return clampView({ zoom: v.zoom, cx: v.cx - dx / s, cy: v.cy - dy / s }, screen, fb);
+  const s = scalesOf(v, screen, fb);
+  return clampView({ ...v, cx: v.cx - dx / s.x, cy: v.cy - dy / s.y }, screen, fb);
+}
+
+/** Whether part of the desktop lies off the stage, so there is somewhere to pan to. */
+export function overflows(v: View, screen: Size, fb: Size): boolean {
+  const s = scalesOf(v, screen, fb);
+  return fb.w * s.x > screen.w + 0.5 || fb.h * s.y > screen.h + 0.5;
 }
 
 /**
@@ -96,7 +174,7 @@ export function panBy(v: View, screen: Size, fb: Size, dx: number, dy: number): 
  * when zoomed in.
  */
 export function ensureVisible(v: View, screen: Size, fb: Size, fx: number, fy: number, margin: number): View {
-  const s = scaleOf(v, screen, fb);
+  const s = scalesOf(v, screen, fb);
   const p = fbToScreen(v, screen, fb, fx, fy);
   const m = Math.min(margin, screen.w / 3, screen.h / 3);
   let dx = 0;
@@ -106,7 +184,7 @@ export function ensureVisible(v: View, screen: Size, fb: Size, fx: number, fy: n
   if (p.y < m) dy = m - p.y;
   else if (p.y > screen.h - m) dy = screen.h - m - p.y;
   if (dx === 0 && dy === 0) return v;
-  return clampView({ zoom: v.zoom, cx: v.cx - dx / s, cy: v.cy - dy / s }, screen, fb);
+  return clampView({ ...v, cx: v.cx - dx / s.x, cy: v.cy - dy / s.y }, screen, fb);
 }
 
 /*
@@ -138,32 +216,35 @@ export interface PointerStep {
 
 /**
  * Move the pointer at (x, y) by a finger move of (dx, dy) screen pixels at
- * `scale` screen pixels per desktop pixel, carrying the remainder (rx, ry).
+ * `scale` screen pixels per desktop pixel (`scaleY` down, when the picture
+ * is stretched), carrying the remainder (rx, ry).
  */
-export function trackpadStep(fb: Size, x: number, y: number, rx: number, ry: number, dx: number, dy: number, scale: number): PointerStep {
+export function trackpadStep(fb: Size, x: number, y: number, rx: number, ry: number, dx: number, dy: number, scale: number, scaleY = scale): PointerStep {
   const g = trackpadGain(Math.hypot(dx, dy));
   const s = scale > 0 ? scale : 1;
+  const sy = scaleY > 0 ? scaleY : 1;
   const tx = x + rx + (dx * g) / s;
-  const ty = y + ry + (dy * g) / s;
+  const ty = y + ry + (dy * g) / sy;
   const c = clampToFb(fb, Math.round(tx), Math.round(ty));
   // At an edge the remainder would only build up against it.
   return { x: c.x, y: c.y, rx: c.x === Math.round(tx) ? tx - c.x : 0, ry: c.y === Math.round(ty) ? ty - c.y : 0 };
 }
 
-/** Zoom in on a spot, or back out to the whole screen. */
+/** Zoom in on a spot, or back out to where the screen fit setting starts. */
 export function toggleZoomAt(v: View, screen: Size, fb: Size, sx: number, sy: number): View {
-  if (v.zoom > 1.05) return clampView(initialView(fb), screen, fb);
+  if (!isFit(v)) return clampView(initialView(fb, v.fit, v.dpr), screen, fb);
   return zoomAt(v, screen, fb, DOUBLE_TAP_ZOOM / v.zoom, sx, sy);
 }
 
+/** Whether the view is at the zoom its screen fit starts at (the whole desktop, for Fit). */
 export function isFit(v: View): boolean {
-  return v.zoom <= 1.02;
+  return Math.abs(v.zoom - 1) <= 0.02;
 }
 
 /** Linear blend of two views, for animating a double tap zoom. */
 export function lerpView(a: View, b: View, t: number): View {
   const e = t < 0 ? 0 : t > 1 ? 1 : 1 - Math.pow(1 - t, 3);
-  return { zoom: a.zoom + (b.zoom - a.zoom) * e, cx: a.cx + (b.cx - a.cx) * e, cy: a.cy + (b.cy - a.cy) * e };
+  return { ...b, zoom: a.zoom + (b.zoom - a.zoom) * e, cx: a.cx + (b.cx - a.cx) * e, cy: a.cy + (b.cy - a.cy) * e };
 }
 
 /**
@@ -190,6 +271,10 @@ export function momentumStep(vx: number, vy: number, dtMs: number): { vx: number
  * keyboard up the picture now keeps the size it had (and fills at least the
  * stage's width), and the spot being typed into stays in view. When the
  * keyboard closes, the view from before it opened comes back.
+ *
+ * A stretched picture is not kept stretched over the short stage: it would
+ * be squashed to a third of its height. While the keyboard is up it keeps
+ * its width and its true shape, and goes back to stretched when it closes.
  */
 
 /** A desktop point. */
@@ -221,12 +306,16 @@ export function widthFitScale(stage: Size, fb: Size): number {
   return fb.w > 0 ? stage.w / fb.w : 1;
 }
 
-/** A view of scale `scale` that puts `spot` at screen point (sx, sy), kept on the desktop. */
-function viewWithSpotAt(scale: number, stage: Size, fb: Size, spot: Spot, sx: number, sy: number): View {
-  const fit = fitScale(stage, fb);
-  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fit > 0 ? scale / fit : 1));
-  const s = fit * zoom;
-  return clampView({ zoom, cx: spot.x - (sx - stage.w / 2) / s, cy: spot.y - (sy - stage.h / 2) / s }, stage, fb);
+/**
+ * A view like `like`, of scale `scale` the same across and down, that puts
+ * `spot` at screen point (sx, sy), kept on the desktop.
+ */
+function viewWithSpotAt(like: View, scale: number, stage: Size, fb: Size, spot: Spot, sx: number, sy: number): View {
+  const u: View = like.fit === "stretch" ? { ...like, fit: "width" } : like;
+  const unit = baseScales(u, stage, fb).x;
+  const zoom = clampZoom(u, stage, fb, unit > 0 ? scale / unit : 1);
+  const s = unit * zoom;
+  return clampView({ ...u, zoom, cx: spot.x - (sx - stage.w / 2) / s, cy: spot.y - (sy - stage.h / 2) / s }, stage, fb);
 }
 
 /** The view for a stage that just changed size, and the view to go back to once the keyboard closes. */
@@ -237,7 +326,7 @@ export function viewForStage(c: StageChange): { view: View; saved: View | null }
   if (!c.kbAfter) {
     // Closed, or never open: the view the person chose, kept on the desktop.
     let v = clampView(c.kbBefore && c.saved ? c.saved : view, to, fb);
-    if (c.kbBefore && !isFit(v)) v = ensureVisible(v, to, fb, spot.x, spot.y, c.margin);
+    if (c.kbBefore && overflows(v, to, fb)) v = ensureVisible(v, to, fb, spot.x, spot.y, c.margin);
     return { view: v, saved: null };
   }
 
@@ -256,7 +345,7 @@ export function viewForStage(c: StageChange): { view: View; saved: View | null }
   const p = sameWidth ? fbToScreen(view, from, fb, spot.x, spot.y) : { x: to.w / 2, y: top + (to.h - top) / 2 };
   const sx = Math.min(to.w - mx, Math.max(mx, p.x));
   const sy = Math.min(to.h - my, Math.max(top + my, p.y));
-  return { view: viewWithSpotAt(scale, to, fb, spot, sx, sy), saved };
+  return { view: viewWithSpotAt(view, scale, to, fb, spot, sx, sy), saved };
 }
 
 export interface PageSize {
