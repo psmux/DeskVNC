@@ -156,10 +156,11 @@ describe("a tap lands on the desktop pixel under the finger", () => {
 describe("pinch zoom from any screen fit", () => {
   for (const f of FITS) {
     it(`${f}: the point under the fingers stays put, and a pinch out reaches the whole desktop`, () => {
+      // Pinched at the middle, so nothing has to give way at an edge.
       const v0 = home(f, sideways);
-      const before = screenToFb(v0, sideways, fb, 300, 200);
-      const v1 = zoomAt(v0, sideways, fb, 1.7, 300, 200);
-      const after = screenToFb(v1, sideways, fb, 300, 200);
+      const before = screenToFb(v0, sideways, fb, 457, 190);
+      const v1 = zoomAt(v0, sideways, fb, 1.7, 457, 190);
+      const after = screenToFb(v1, sideways, fb, 457, 190);
       expect(after.x).toBeCloseTo(before.x, 6);
       expect(after.y).toBeCloseTo(before.y, 6);
       const out = zoomAt(v0, sideways, fb, 0.01, 300, 200);

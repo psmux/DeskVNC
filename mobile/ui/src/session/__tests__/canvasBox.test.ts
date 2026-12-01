@@ -7,7 +7,6 @@
  */
 import { describe, expect, it } from "vitest";
 import { canvasBox, fitCanvas, type CanvasLike } from "../render/canvasBox";
-import css from "../session.css?raw";
 
 // Pixel 7 sized emulator, CSS pixels: the stage upright with Gboard and the
 // key bar up, then with the keyboard closed. Held sideways, the same.
@@ -75,7 +74,11 @@ describe("the canvas box and its pixels", () => {
 });
 
 describe("the canvas style", () => {
-  it("gives the canvas no size of its own, so only the session sizes it", () => {
+  it("gives the canvas no size of its own, so only the session sizes it", async () => {
+    // Node's fs, which the tests run on; the app's own types leave Node out.
+    const fsName = "node:fs";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsName)) as { readFileSync(path: URL, enc: "utf8"): string };
+    const css = readFileSync(new URL("../session.css", import.meta.url), "utf8");
     const rule = /\.dv-s-canvas\s*\{([^}]*)\}/.exec(css);
     expect(rule).not.toBeNull();
     const body = rule![1];
