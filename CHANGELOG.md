@@ -42,7 +42,11 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   Turning the phone did the same the other way. The canvas now has no size
   of its own in the style sheet: its size on screen and its pixels are set
   together from one measure, and the picture is drawn at the new size in
-  the same step, so it keeps its shape throughout.
+  the same step. That still left about half a second of stretch on Android,
+  which keeps showing a canvas's last frame scaled to its new size until
+  the GPU has a new one. So the canvas is now as tall as the phone's screen
+  and the space above the keyboard just clips it. Opening or closing the
+  keyboard no longer resizes it at all; only turning the phone does.
 
 * Phone app on Android: the keyboard kept coming back after you closed it.
   Once it had been opened, closing it with Back or the keyboard's own hide
