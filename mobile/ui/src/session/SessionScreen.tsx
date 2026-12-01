@@ -262,10 +262,11 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     const r = s.renderer.current;
     const st = stageSize.current;
     const f = fb.current;
-    if (!r || st.w === 0 || f.w === 0) return;
     const dpr = window.devicePixelRatio || 1;
-    // The renderer may have been made after the last measure; size it here too.
-    const resized = canvasRef.current ? fitCanvas(canvasRef.current, st.w, st.h, dpr) : false;
+    // The canvas's box and its pixels change together, here and only here
+    // (render/canvasBox.ts says why).
+    const resized = canvasRef.current && st.w > 0 && st.h > 0 ? fitCanvas(canvasRef.current, st.w, st.h, dpr) : false;
+    if (!r || st.w === 0 || f.w === 0) return;
     const p = placement(view.current, st, f);
     r.setTransformOverride({ x: p.x * dpr, y: p.y * dpr, scaleX: p.sx * dpr, scaleY: p.sy * dpr });
     // A new size cleared the canvas: put the picture back before it is shown.
@@ -318,9 +319,8 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       const from = stageSize.current;
       stageSize.current = { w, h };
       setStage((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-      // The canvas's box and its pixels change together (render/canvasBox.ts
-      // says why), and applyView below draws at the new size straight away.
-      if (canvasRef.current) fitCanvas(canvasRef.current, w, h, window.devicePixelRatio || 1);
+      // applyView below sizes the canvas for the new stage and draws at the
+      // new size straight away.
       // The keyboard opening or closing changes the stage: keep the picture
       // its size and the spot being typed into on screen (input/viewport.ts).
       // Read the keyboard now rather than trust the last resize event, which
