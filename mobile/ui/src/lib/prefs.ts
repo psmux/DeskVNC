@@ -7,6 +7,7 @@
  */
 import { useSyncExternalStore } from "react";
 import type { Quality } from "../api/contract";
+import type { PointerStyle } from "../session/pointerStyle";
 
 export type ThemeChoice = "system" | "light" | "dark";
 export type TouchMode = "trackpad" | "direct";
@@ -31,6 +32,8 @@ export interface Prefs {
   /** Where that button sits: a side edge and a fraction of the free height
    *  (0 top, 1 bottom), so it survives turning and folding the phone. */
   keyButtonPos: { edge: "left" | "right"; y: number };
+  /** What marks the pointer in trackpad mode (session/pointerStyle.ts). */
+  pointerStyle: PointerStyle;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -46,6 +49,7 @@ export const DEFAULT_PREFS: Prefs = {
   neverRelay: false,
   keyButton: true,
   keyButtonPos: { edge: "right", y: 1 },
+  pointerStyle: "ring",
 };
 
 const KEY = "deskvnc.mobile.prefs";

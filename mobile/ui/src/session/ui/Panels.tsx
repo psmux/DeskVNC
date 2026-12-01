@@ -3,12 +3,28 @@ import { useState } from "react";
 import type { BoundaryRoute, Quality, SessionStats } from "../../api/contract";
 import type { TouchMode } from "../input/gestures";
 import { LEVEL_WORDS, formatSpeed, qualityLevel, routeWords } from "../status";
+import { POINTER_STYLES, type PointerStyle } from "../pointerStyle";
 import { ModePicture } from "./art";
+import { PointerArt } from "./PointerArt";
 import { Sheet } from "./Sheet";
 import { READ_FAILED, WRITE_FAILED, clipboardMessage, readClipboard, writeClipboard } from "../../lib/clipboard";
 import { IconClipboard, IconCopy, IconPaste, IconQuality, IconSend, IconTouch, IconWifi } from "./icons";
 
-export function ModeSheet({ mode, onPick, onClose, onShowTips }: { mode: TouchMode; onPick(m: TouchMode): void; onClose(): void; onShowTips(): void }) {
+export function ModeSheet({
+  mode,
+  pointer,
+  onPick,
+  onPointer,
+  onClose,
+  onShowTips,
+}: {
+  mode: TouchMode;
+  pointer: PointerStyle;
+  onPick(m: TouchMode): void;
+  onPointer(p: PointerStyle): void;
+  onClose(): void;
+  onShowTips(): void;
+}) {
   const cards: { m: TouchMode; title: string; text: string }[] = [
     { m: "trackpad", title: "Trackpad", text: "Slide a finger to move the pointer, tap to click. Best for small things." },
     { m: "direct", title: "Touch", text: "Tap right where you want to click, like on a phone." },
@@ -30,6 +46,26 @@ export function ModeSheet({ mode, onPick, onClose, onShowTips }: { mode: TouchMo
           </button>
         ))}
       </div>
+      {mode === "trackpad" ? (
+        <>
+          <p className="dv-s-subhead">Pointer</p>
+          <div className="dv-s-cards four pointers" role="radiogroup" aria-label="Pointer">
+            {POINTER_STYLES.map((p) => (
+              <button
+                key={p.value}
+                type="button"
+                role="radio"
+                className={`dv-s-card small${pointer === p.value ? " is-on" : ""}`}
+                aria-checked={pointer === p.value}
+                onClick={() => onPointer(p.value)}
+              >
+                <PointerArt style={p.value} />
+                <strong>{p.label}</strong>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
       <button type="button" className="dv-s-link" onClick={onShowTips}>
         Show me the gestures
       </button>

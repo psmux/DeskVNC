@@ -10,6 +10,8 @@ import { Segmented, Toggle } from "../components/Field";
 import { Sheet } from "../components/Sheet";
 import { haptic } from "../lib/haptics";
 import { setPrefs, usePrefs, type ThemeChoice, type TouchMode } from "../lib/prefs";
+import { POINTER_STYLES, sanitizePointerStyle, type PointerStyle } from "../session/pointerStyle";
+import { PointerArt } from "../session/ui/PointerArt";
 import { NameSheet } from "./Help";
 import { ScreenHeader, ScreenScroll } from "./layout";
 
@@ -175,6 +177,16 @@ export function Settings({ onShowWelcome }: { onShowWelcome: () => void }) {
               ]}
             />
             <p className="mt-2 px-1 text-footnote text-ink-dim">Automatic picks for you. Faster helps on a weak connection.</p>
+          </div>
+          <div className="border-t border-line p-3">
+            <p className="mb-2 px-1 font-semibold">Pointer</p>
+            <Segmented<PointerStyle>
+              label="Pointer"
+              value={sanitizePointerStyle(prefs.pointerStyle)}
+              onChange={(pointerStyle) => setPrefs({ pointerStyle })}
+              options={POINTER_STYLES.map((s) => ({ value: s.value, label: s.label, art: <PointerArt style={s.value} /> }))}
+            />
+            <p className="mt-2 px-1 text-footnote text-ink-dim">What marks the pointer in trackpad mode. None leaves just the arrow.</p>
           </div>
         </Group>
 
