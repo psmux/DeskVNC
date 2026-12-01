@@ -8,6 +8,7 @@
 import { useSyncExternalStore } from "react";
 import type { Quality } from "../api/contract";
 import type { PointerStyle } from "../session/pointerStyle";
+import type { ScreenFit } from "../session/screenFit";
 
 export type ThemeChoice = "system" | "light" | "dark";
 export type TouchMode = "trackpad" | "direct";
@@ -34,6 +35,8 @@ export interface Prefs {
   keyButtonPos: { edge: "left" | "right"; y: number };
   /** What marks the pointer in trackpad mode (session/pointerStyle.ts). */
   pointerStyle: PointerStyle;
+  /** How the computer's screen sits on the phone's (session/screenFit.ts). */
+  screenFit: ScreenFit;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -50,6 +53,7 @@ export const DEFAULT_PREFS: Prefs = {
   keyButton: true,
   keyButtonPos: { edge: "right", y: 1 },
   pointerStyle: "ring",
+  screenFit: "fit",
 };
 
 const KEY = "deskvnc.mobile.prefs";

@@ -128,11 +128,14 @@
   touch-action: none;
 }
 
+/* No size here on purpose: the session sets the canvas's width and height
+   together with its pixels (render/canvasBox.ts). Sized by CSS to the stage,
+   the old picture was stretched to the new box whenever the stage changed
+   before the next measure, as it does when the phone keyboard closes. */
 .dv-s-canvas {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  left: 0;
+  top: 0;
   display: block;
 }
 
