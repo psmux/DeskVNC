@@ -227,7 +227,7 @@ describe("round trips", () => {
 });
 
 describe("parseConnectTarget for a Boundary computer", () => {
-  const id = "DE5AC5DF984D2A0B2A5BCF8425537AB7C3B82FA3FE5161E9A541652177626CBC";
+  const id = "AC00000000000000000000000000000000000000000000000000000000000000";
   it("takes a machine ID and keeps no port", () => {
     const result = parseConnectTarget(`  ${id} `, "boundary");
     expect(result.ok && result.target).toMatchObject({
@@ -278,7 +278,7 @@ describe("parseConnectTarget for a Boundary computer", () => {
 });
 
 describe("discoveredEndpoint", () => {
-  const id = "3AE432AB7FD87DBD85B26C69E3D00BE3F1AD47688DF3E79E650EA9C8F0440723";
+  const id = "AB00000000000000000000000000000000000000000000000000000000000000";
 
   it("pins a Boundary computer's key and keeps the port it was found on", () => {
     const e = discoveredEndpoint({ address: "192.168.50.40", port: 61234, protocol: "boundary", boundaryId: id });

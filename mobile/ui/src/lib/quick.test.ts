@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FoundComputer, Host } from "../api/contract";
 import { chooseService, choiceKey, orderServices, readQuickInput } from "./quick";
 
-const ID = "3ae432ab7fd87dbd85b26c69e3d00be3f1ad47688df3e79e650ea9c8f0440723";
+const ID = "0300000000000000000000000000000000000000000000000000000000000000";
 
 function host(over: Partial<Host>): Host {
   return {

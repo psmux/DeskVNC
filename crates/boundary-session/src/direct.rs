@@ -380,7 +380,7 @@ fn is_private(ip: std::net::IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ID: &str = "3ae432ab7fd87dbd85b26c69e3d00be3f1ad47688df3e79e650ea9c8f0440723";
+    const ID: &str = "0300000000000000000000000000000000000000000000000000000000000000";
 
     fn at(id: bool, host: &str, port: u16) -> Target {
         Target::At {

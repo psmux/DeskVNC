@@ -552,7 +552,7 @@ mod tests {
     #[tokio::test]
     async fn a_boundary_computer_slow_to_greet_is_still_found() {
         const LINE: &[u8] =
-            b"BOUNDARY1 3ae432ab7fd87dbd85b26c69e3d00be3f1ad47688df3e79e650ea9c8f0440723\n";
+            b"BOUNDARY1 0300000000000000000000000000000000000000000000000000000000000000\n";
         let port = slow_speaker(LINE, Duration::from_millis(550)).await;
         let rows = identify("127.0.0.1", Some(port), Duration::from_millis(1500)).await;
         assert_eq!(rows.len(), 1, "{rows:?}");
@@ -568,7 +568,7 @@ mod tests {
             .await
             .is_some());
         const LINE: &[u8] =
-            b"BOUNDARY1 3ae432ab7fd87dbd85b26c69e3d00be3f1ad47688df3e79e650ea9c8f0440723\n";
+            b"BOUNDARY1 0300000000000000000000000000000000000000000000000000000000000000\n";
         let bnd = slow_speaker(LINE, Duration::from_millis(550)).await;
         let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, bnd));
         assert!(boundary::fingerprint(addr, Duration::from_millis(500))
@@ -579,7 +579,7 @@ mod tests {
     #[tokio::test]
     async fn a_boundary_computer_on_a_given_port_is_found() {
         const LINE: &[u8] =
-            b"BOUNDARY1 3ae432ab7fd87dbd85b26c69e3d00be3f1ad47688df3e79e650ea9c8f0440723\n";
+            b"BOUNDARY1 0300000000000000000000000000000000000000000000000000000000000000\n";
         let port = speaker(LINE).await;
         let rows = identify("127.0.0.1", Some(port), Duration::from_millis(400)).await;
         assert_eq!(rows.len(), 1, "{rows:?}");

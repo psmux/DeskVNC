@@ -242,7 +242,7 @@ mod integration_tests {
     /// same address finds nothing there.
     #[tokio::test]
     async fn scan_finds_a_boundary_computer() {
-        const ID: &str = "3ae432ab7fd87dbd85b26c69e3d00be3f1ad47688df3e79e650ea9c8f0440723";
+        const ID: &str = "0300000000000000000000000000000000000000000000000000000000000000";
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
