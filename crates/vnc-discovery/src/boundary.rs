@@ -118,7 +118,7 @@ pub fn clean_name(name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const ID: &str = "3ae432ab7fd87dbd85b26c69e3d00be3f1ad47688df3e79e650ea9c8f0440723";
+    const ID: &str = "0300000000000000000000000000000000000000000000000000000000000000";
 
     #[test]
     fn the_greeting_gives_the_id() {

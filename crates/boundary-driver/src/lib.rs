@@ -993,7 +993,7 @@ mod tests {
 
     #[test]
     fn a_saved_port_is_added_only_where_one_is_missing() {
-        let id = "3ae432ab7fd87dbd85b26c69e3d00be3f1ad47688df3e79e650ea9c8f0440723";
+        let id = "0300000000000000000000000000000000000000000000000000000000000000";
         assert_eq!(with_port(id, 5940), id);
         assert_eq!(with_port("10.42.0.2", 0), "10.42.0.2");
         assert_eq!(with_port("10.42.0.2", 6000), "10.42.0.2:6000");
