@@ -143,7 +143,10 @@ pub fn normalize_fingerprint(s: &str) -> String {
 /// not an even run of hex digits is returned normalised and otherwise as is.
 pub fn display_fingerprint(s: &str) -> String {
     let bare = normalize_fingerprint(s);
-    if bare.is_empty() || bare.len() % 2 != 0 || !bare.chars().all(|c| c.is_ascii_hexdigit()) {
+    if bare.is_empty()
+        || !bare.len().is_multiple_of(2)
+        || !bare.chars().all(|c| c.is_ascii_hexdigit())
+    {
         return bare;
     }
     bare.as_bytes()
