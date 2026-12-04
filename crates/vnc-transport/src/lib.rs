@@ -131,6 +131,28 @@ pub fn normalize_fingerprint(s: &str) -> String {
         .collect()
 }
 
+/// Any stored or typed fingerprint in the one form people are shown:
+/// uppercase hex pairs joined by colons, the same as [`format_fingerprint`].
+///
+/// A pin can reach the database without its colons (an older build, a pasted
+/// value, an answer that came back through a UI that dropped them), and the
+/// comparison never cares. The message that reports a changed key did care,
+/// because it printed the stored pin in whatever form it was normalised to
+/// and the new key in colon form. Two 64 digit strings in two shapes read as
+/// two kinds of value, which is what issue #111 looked like. Anything that is
+/// not an even run of hex digits is returned normalised and otherwise as is.
+pub fn display_fingerprint(s: &str) -> String {
+    let bare = normalize_fingerprint(s);
+    if bare.is_empty() || bare.len() % 2 != 0 || !bare.chars().all(|c| c.is_ascii_hexdigit()) {
+        return bare;
+    }
+    bare.as_bytes()
+        .chunks(2)
+        .map(|pair| std::str::from_utf8(pair).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -182,6 +204,22 @@ mod tests {
     #[test]
     fn fingerprint_formatting() {
         assert_eq!(format_fingerprint(&[0xde, 0xad, 0xbe, 0xef]), "DE:AD:BE:EF");
+    }
+
+    /// The stored pin and the presented key are shown in the same form
+    /// whatever form the pin was stored in (issue #111).
+    #[test]
+    fn a_stored_pin_is_displayed_like_a_presented_key() {
+        let raw = [0xde, 0xad, 0xbe, 0xef];
+        let shown = format_fingerprint(&raw);
+        assert_eq!(display_fingerprint("DEADBEEF"), shown);
+        assert_eq!(display_fingerprint("deadbeef"), shown);
+        assert_eq!(display_fingerprint("de:ad:be:ef"), shown);
+        assert_eq!(display_fingerprint(&shown), shown);
+        // Not a hex string: left alone apart from normalising.
+        assert_eq!(display_fingerprint("abc"), "ABC");
+        assert_eq!(display_fingerprint("xyz1"), "XYZ1");
+        assert_eq!(display_fingerprint(""), "");
     }
 
     #[test]

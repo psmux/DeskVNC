@@ -474,7 +474,7 @@ mod tests {
 
         match err {
             TransportError::CertificateMismatch { expected, actual } => {
-                assert_eq!(expected, "DEADBEEF");
+                assert_eq!(expected, "DE:AD:BE:EF");
                 let der = cert.to_der().expect("der");
                 let want =
                     format_fingerprint(&Sha256::digest(der::extract_spki(&der).expect("spki")));

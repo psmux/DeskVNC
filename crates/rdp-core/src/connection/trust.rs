@@ -30,13 +30,19 @@
 //! fingerprint being shown is the one the handshake produced, and the
 //! handshake carries no secret of ours.
 //!
-//! # A changed pin is still a hard stop
+//! # A changed pin stops the connection, and then asks
 //!
 //! [`vnc_transport::TrustDecision::Changed`] is documented as a hard stop
-//! (`crates/vnc-transport/src/lib.rs:78`) and this module keeps it one. The
-//! prompt exists for a key with no pin, which is nearly every RDP host on
-//! first contact; a key that replaced a pinned one is the case the pin was
-//! stored to catch.
+//! (`crates/vnc-transport/src/lib.rs:78`), and the connection it happens on
+//! still stops: the verifier aborts the handshake, so nothing is sent to a
+//! key nobody approved. What changed with issue #111 is what the person sees
+//! next. It used to be a dialog with the two fingerprints and a Close button,
+//! which left somebody whose server had simply renewed its certificate with
+//! no way forward short of finding and deleting the pin. Now
+//! `crate::session::connect::establish` hands the mismatch to [`review_change`],
+//! which shows the changed identity prompt (red, typed confirmation, Cancel
+//! focused). A yes is recorded as a replacement and the next socket is
+//! pinned to the new key; anything else ends the attempt as before.
 
 use remote_core::{ClientCommand, PinScheme, SessionEvent};
 use tokio::sync::mpsc;
@@ -129,8 +135,20 @@ async fn ask(
     certificate: Option<&vnc_transport::CertificateDigests>,
     asked_scheme: PinScheme,
     events: &mpsc::Sender<SessionEvent>,
-    prompt: Prompt<'_>,
+    mut prompt: Prompt<'_>,
 ) -> Result<()> {
+    // A machine a redirection sent us to, presenting the very key the user
+    // already trusted for the machine that sent us. Same private key, same
+    // holder: asking again would only teach people to click through.
+    if prompt.ask.vouches(asked_scheme, fingerprint) {
+        tracing::info!(
+            %fingerprint,
+            scheme = %asked_scheme,
+            "the redirection target presents a key already trusted in this session"
+        );
+        prompt.ask.trusted(asked_scheme, fingerprint.to_owned());
+        return Ok(());
+    }
     tracing::info!(
         %fingerprint,
         scheme = %asked_scheme,
@@ -141,7 +159,7 @@ async fn ask(
         SessionEvent::CertificatePrompt {
             fingerprint: fingerprint.to_owned(),
             subject: subject.to_owned(),
-            // The changed case never reaches here: it is a hard stop above.
+            // The changed case comes through `review_change` instead.
             is_change: false,
             scheme: asked_scheme,
             certificate: certificate.cloned(),
@@ -154,6 +172,84 @@ async fn ask(
         cancel,
         ask: chain,
     } = prompt;
+    wait_for_answer(fingerprint, asked_scheme, commands, cancel).await?;
+    // A retry after a refused password reconnects and meets this key again;
+    // it was approved a moment ago and is not asked about twice
+    // (`crate::session::connect::establish`).
+    chain.trusted(asked_scheme, fingerprint.to_owned());
+    Ok(())
+}
+
+/// Show the changed identity prompt for a key that does not match its pin,
+/// and record the new key as a replacement if the person accepts it.
+///
+/// The connection that met the key is already closed (the verifier aborted
+/// the handshake), so on `Ok` the caller dials again, and
+/// [`super::Ask::pin_trusted`] puts the new key in over the old pin.
+///
+/// Both fingerprints arrive in the colon form
+/// (`vnc_transport::display_fingerprint`), and the one shown and answered is
+/// the new key's. The old one is only logged: the dialog already says the
+/// key changed, and two long hex strings side by side is the layout that
+/// made issue #111 read like a format mismatch.
+///
+/// # Errors
+///
+/// [`RdpError::CertificateMismatch`] again when there is nobody to ask or
+/// this chain has already asked [`super::credentials::MAX_CHANGE_PROMPTS`]
+/// times, [`RdpError::CertificateUntrusted`] when the person cancels, and
+/// [`RdpError::Cancelled`] when the window goes away.
+pub async fn review_change(
+    expected: &str,
+    actual: &str,
+    scheme: PinScheme,
+    events: &mpsc::Sender<SessionEvent>,
+    prompt: Option<Prompt<'_>>,
+) -> Result<()> {
+    let mismatch = || RdpError::CertificateMismatch {
+        expected: expected.to_owned(),
+        actual: actual.to_owned(),
+    };
+    let Some(prompt) = prompt else {
+        return Err(mismatch());
+    };
+    let Prompt {
+        commands,
+        cancel,
+        ask: chain,
+    } = prompt;
+    if !chain.may_review_change() {
+        return Err(mismatch());
+    }
+    tracing::warn!(
+        %expected,
+        %actual,
+        %scheme,
+        "the server key does not match its pin; asking the user to review the new one"
+    );
+    remote_core::emit(
+        events,
+        SessionEvent::CertificatePrompt {
+            fingerprint: actual.to_owned(),
+            subject: String::new(),
+            is_change: true,
+            scheme,
+            certificate: None,
+        },
+    )
+    .await?;
+    wait_for_answer(actual, scheme, commands, cancel).await?;
+    chain.replaced(scheme, actual.to_owned());
+    Ok(())
+}
+
+/// Pump the command channel until the open trust dialog is answered.
+async fn wait_for_answer(
+    fingerprint: &str,
+    asked_scheme: PinScheme,
+    commands: &mut mpsc::Receiver<ClientCommand>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
     loop {
         let cmd = tokio::select! {
             biased;
@@ -170,10 +266,6 @@ async fn ask(
                 permanent,
             }) => {
                 decide(fingerprint, &answered, asked_scheme, scheme, permanent)?;
-                // A retry after a refused password reconnects and meets this
-                // key again; it was approved a moment ago and is not asked
-                // about twice (`crate::session::connect::establish`).
-                chain.trusted(asked_scheme, fingerprint.to_owned());
                 return Ok(());
             }
             // The dialog's cancel button, and the disconnect that a user who
@@ -284,6 +376,139 @@ mod tests {
         assert!(matches!(err, RdpError::CertificateMismatch { .. }));
         assert!(err.needs_user_action());
         assert!(!err.is_transient());
+    }
+
+    /// Issue #111. A key that does not match its pin used to end in a dialog
+    /// with a Close button and nothing else. Now the person is shown the new
+    /// key in the changed identity dialog, and accepting it pins the new key
+    /// over the old one for the next socket.
+    #[tokio::test]
+    async fn a_changed_key_is_shown_for_review_and_replaces_the_pin_when_accepted() {
+        let (events, mut rx) = mpsc::channel(8);
+        let (tx, mut commands) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        let answerer = tokio::spawn(async move {
+            match rx.recv().await.expect("a prompt") {
+                SessionEvent::CertificatePrompt {
+                    fingerprint,
+                    is_change,
+                    scheme,
+                    ..
+                } => {
+                    assert_eq!(fingerprint, "C0:FF:EE");
+                    assert!(is_change, "shown as a change, not as a first visit");
+                    assert_eq!(scheme, PinScheme::RdpTls);
+                    tx.send(ClientCommand::TrustCertificate {
+                        fingerprint,
+                        permanent: true,
+                        scheme,
+                    })
+                    .await
+                    .expect("send");
+                }
+                other => panic!("expected a certificate prompt, got {other:?}"),
+            }
+        });
+
+        let mut chain = Ask::new();
+        review_change(
+            "AA:BB:CC",
+            "C0:FF:EE",
+            PinScheme::RdpTls,
+            &events,
+            Some(Prompt {
+                commands: &mut commands,
+                cancel: &cancel,
+                ask: &mut chain,
+            }),
+        )
+        .await
+        .expect("accepted");
+        answerer.await.expect("answerer");
+
+        let mut pins = remote_core::CertPins::one(PinScheme::RdpTls, "AA:BB:CC");
+        chain.pin_trusted(&mut pins);
+        assert_eq!(pins.for_scheme(PinScheme::RdpTls), Some("C0:FF:EE"));
+    }
+
+    /// Cancel still ends it, and with nobody to ask, or once the chain has
+    /// asked as often as it may, the change is the hard stop it always was.
+    #[tokio::test]
+    async fn a_changed_key_stays_a_stop_when_declined_or_unanswerable() {
+        let (events, mut rx) = mpsc::channel(8);
+        let err = review_change("AA", "BB", PinScheme::RdpTls, &events, None)
+            .await
+            .expect_err("nobody to ask");
+        assert!(matches!(err, RdpError::CertificateMismatch { .. }), "{err}");
+
+        let (tx, mut commands) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        tx.send(ClientCommand::CancelCredentials).await.expect("send");
+        let mut chain = Ask::new();
+        let err = review_change(
+            "AA",
+            "BB",
+            PinScheme::RdpTls,
+            &events,
+            Some(Prompt {
+                commands: &mut commands,
+                cancel: &cancel,
+                ask: &mut chain,
+            }),
+        )
+        .await
+        .expect_err("declined");
+        assert!(matches!(err, RdpError::CertificateUntrusted(_)), "{err}");
+        assert!(matches!(
+            rx.recv().await,
+            Some(SessionEvent::CertificatePrompt { is_change: true, .. })
+        ));
+        let mut pins = remote_core::CertPins::one(PinScheme::RdpTls, "AA");
+        chain.pin_trusted(&mut pins);
+        assert_eq!(pins.for_scheme(PinScheme::RdpTls), Some("AA"), "nothing replaced");
+
+        // Spend the rest of the budget, then the next change is not asked about.
+        while chain.may_review_change() {}
+        let err = review_change(
+            "AA",
+            "BB",
+            PinScheme::RdpTls,
+            &events,
+            Some(Prompt {
+                commands: &mut commands,
+                cancel: &cancel,
+                ask: &mut chain,
+            }),
+        )
+        .await
+        .expect_err("out of prompts");
+        assert!(matches!(err, RdpError::CertificateMismatch { .. }), "{err}");
+    }
+
+    /// A redirection target presenting a key already trusted for the machine
+    /// that sent us there is approved without a dialog.
+    #[tokio::test]
+    async fn a_vouched_key_is_approved_without_a_prompt() {
+        let (events, mut rx) = mpsc::channel(8);
+        let (_tx, mut commands) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        let mut chain = Ask::new();
+        chain.vouch(PinScheme::RdpTls, ["aabbcc".to_owned()]);
+        approve(
+            &unknown(),
+            &events,
+            Some(Prompt {
+                commands: &mut commands,
+                cancel: &cancel,
+                ask: &mut chain,
+            }),
+        )
+        .await
+        .expect("vouched for");
+        assert!(rx.try_recv().is_err(), "no dialog was shown");
+        let mut pins = remote_core::CertPins::default();
+        chain.pin_trusted(&mut pins);
+        assert_eq!(pins.for_scheme(PinScheme::RdpTls), Some("AA:BB:CC"));
     }
 
     /// Headless, and every unit test that drives the phases directly: the

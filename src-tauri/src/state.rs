@@ -336,6 +336,13 @@ pub struct SessionFacts {
     /// said, which is every support app older than clipboard over Boundary,
     /// and then both directions stay off.
     pub clipboard: Option<ClipboardRights>,
+    /// An RDP session only: a Server Redirection sent it on from the address
+    /// the person dialled to another machine (or another session behind the
+    /// same address). From then on the certificate it meets is the target's,
+    /// and `trust_certificate` must not store that key as the pin of the
+    /// dialled address, where it would make the next connection to the
+    /// broker report a changed identity (issue #111).
+    pub redirected: bool,
 }
 
 /// What a Boundary computer lets the helper do with its clipboard.
@@ -383,6 +390,7 @@ impl Default for SessionFacts {
             control: None,
             remote_clipboard: None,
             clipboard: None,
+            redirected: false,
         }
     }
 }

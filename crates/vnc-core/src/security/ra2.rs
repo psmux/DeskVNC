@@ -375,7 +375,7 @@ fn evaluate_trust(key: &PublicKey, bits: u32, pin: Option<&str>) -> Result<Trust
         match pin.map(normalize_fingerprint).filter(|p| !p.is_empty()) {
             Some(expected) if expected == actual => TrustDecision::PinnedMatch,
             Some(expected) => TrustDecision::Changed {
-                expected,
+                expected: vnc_transport::display_fingerprint(&expected),
                 actual: fingerprint,
             },
             // A bare RSA key: there is no certificate to take digests of.
@@ -1799,8 +1799,8 @@ mod tests {
         let TrustDecision::Changed { expected, actual } = decision else {
             panic!("a substituted key must be Changed, got {decision:?}");
         };
-        assert_eq!(expected, normalize_fingerprint(&pinned));
-        assert_ne!(normalize_fingerprint(&actual), expected);
+        assert_eq!(expected, pinned, "shown in the same form as the key");
+        assert_ne!(actual, expected);
     }
 
     #[test]

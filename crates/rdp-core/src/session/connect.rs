@@ -104,10 +104,12 @@ pub async fn run_once(
 
     let dial = carry.dial_options(options);
     let mut ask = connection::Ask::new();
+    ask.vouch(remote_core::PinScheme::RdpTls, carry.vouched.iter().cloned());
     let established = establish(&dial, &opts, arc, events, commands, cancel, &mut ask).await;
     // Kept whatever happened next, because the supervisor may well dial
     // again after a failure that came after the approval.
     ask.pin_trusted(&mut carry.trusted);
+    ask.pin_replaced(&mut carry.replaced);
     let (connected, framer) = match established {
         Ok(pair) => pair,
         // A broker can redirect before the session is up (MS-RDPBCGR 1.3.8),
@@ -116,6 +118,21 @@ pub async fn run_once(
         // is why the supervisor is handed an outcome rather than the error.
         Err(RdpError::Redirected(redirect)) => {
             tracing::info!(%redirect, "redirected during the connection sequence");
+            // The shell is told the same way as for a redirection that
+            // arrives once the session is up (`run_loop`). It needs to know:
+            // the key the next attempt meets belongs to the target, and an
+            // approval of it must not be stored over the pin of the address
+            // the person dialled.
+            remote_core::emit(
+                events,
+                SessionEvent::Protocol(remote_core::ProtocolEvent::Rdp(
+                    remote_core::RdpEvent::Redirected {
+                        target: redirect.describe(),
+                        session_id: redirect.session_id,
+                    },
+                )),
+            )
+            .await?;
             carry.redirect = Some(*redirect);
             return Ok(Attempt::ServerDisconnect {
                 user_requested: false,
@@ -279,6 +296,26 @@ async fn establish(
                     "the server rejected the credentials the user supplied; asking again"
                 );
                 ask.refused(e.user_message());
+            }
+            // The RDP certificate does not match its pin. The handshake was
+            // aborted, so nothing was sent; what is left to decide is whether
+            // the person wants the new key. They are shown it in the changed
+            // identity dialog, and a yes dials again with it pinned. A no, a
+            // closed window, or a second change in the same chain still ends
+            // here as it always did (issue #111).
+            Err(RdpError::CertificateMismatch { expected, actual }) => {
+                connection::trust::review_change(
+                    &expected,
+                    &actual,
+                    remote_core::PinScheme::RdpTls,
+                    events,
+                    Some(connection::Prompt {
+                        commands,
+                        cancel,
+                        ask: &mut *ask,
+                    }),
+                )
+                .await?;
             }
             Err(e) => return Err(e),
         }
