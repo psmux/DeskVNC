@@ -183,7 +183,7 @@ export function DeleteGroupDialog({
                   onChange={() => setMode("group")}
                   data-autofocus
                 />
-                {t("Move them to another group")}
+                {t("Move to another group")}
               </label>
               <Select
                 wrapperClassName="ml-6"
@@ -208,7 +208,7 @@ export function DeleteGroupDialog({
               onChange={() => setMode("none")}
               data-autofocus={targets.length === 0 ? true : undefined}
             />
-            {t("Take them out of every group")}
+            {t("Put in no group")}
           </label>
         </fieldset>
         <div className="flex justify-end gap-2.5">
