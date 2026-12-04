@@ -507,8 +507,10 @@ mod tests {
         options
             .cert_pins
             .set(PinScheme::RdpTls, Some(BROKER_KEY.into()));
-        let mut carry = Continuity::default();
-        carry.redirect = Some(broker_redirect());
+        let mut carry = Continuity {
+            redirect: Some(broker_redirect()),
+            ..Continuity::default()
+        };
         let _ = absorb_attempt(
             &mut options,
             &mut carry,
