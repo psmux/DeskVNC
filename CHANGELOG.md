@@ -10,6 +10,26 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Groups and tags can now be renamed and deleted (#115). Each group in the
+  sidebar has a "…" button (shown on hover and on keyboard focus) and a right
+  click menu with "Rename group…" and "Delete group…". Tags get the same from
+  a right click, or from the pencil beside the Tags heading, which turns a
+  click on a tag into "edit this tag" until you press it again. A tag's
+  colour can be changed in the same dialog.
+* Renaming a group onto the name of a group next to it, or a tag onto the
+  name of another tag, asks first and then merges the two. The hosts move
+  across and the old one goes away.
+* An empty group or an unused tag is deleted after a plain confirm. A group
+  that still holds hosts asks where they go, another group or no group, and
+  never deletes a host. A tag in use says how many hosts it comes off before
+  it is deleted. Subgroups are kept too: they follow the hosts into the
+  group picked, or move up one level when the hosts go to no group.
+* Every rename, merge and delete ends in a toast with Undo.
+* Context menus can now be used from the keyboard: the first item takes the
+  focus, the arrow keys move, Enter picks and Escape closes.
+
 ## [0.36.12] (2026-12-02)
 
 ### Fixed
