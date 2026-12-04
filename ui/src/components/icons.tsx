@@ -134,6 +134,9 @@ export const IconRefresh = (p: IconProps): ReactNode => (
 export const IconEdit = (p: IconProps): ReactNode => (
   <Icon {...p}><path d="M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" /></Icon>
 );
+export const IconMore = (p: IconProps): ReactNode => (
+  <Icon {...p}><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></Icon>
+);
 export const IconTrash = (p: IconProps): ReactNode => (
   <Icon {...p}><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /></Icon>
 );

@@ -1,5 +1,5 @@
 /** Library left sidebar: Nearby / All Hosts / Favorites / Recents / Groups / Tags. */
-import { useState, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import type { HostGroup, HostProfile, HostTag } from "../lib/types";
 import { classNames } from "../lib/util";
 import {
@@ -13,6 +13,9 @@ import {
   IconZap,
   IconGear,
   IconPlus,
+  IconEdit,
+  IconMore,
+  IconCheck,
 } from "./icons";
 import { AgentConnect } from "./AgentConnect";
 import { useT } from "../i18n";
@@ -40,6 +43,7 @@ export function Sidebar({
   onNewTag,
   onOpenPreferences,
   onGroupContextMenu,
+  onTagContextMenu,
   dragging = false,
   dropOverKey = null,
 }: {
@@ -62,6 +66,8 @@ export function Sidebar({
    * sessions, which the sidebar knows nothing about.
    */
   onGroupContextMenu?: (group: HostGroup, x: number, y: number) => void;
+  /** Secondary click on a tag, or a click on one while editing tags. */
+  onTagContextMenu?: (tag: HostTag, x: number, y: number) => void;
   /**
    * Hosts are being dragged over the library right now. Groups and tags are
    * drop targets, so they light up to say so; the Library owns the gesture
@@ -89,6 +95,13 @@ export function Sidebar({
    * too; this has no second way in.
    */
   const [agentsOpen, setAgentsOpen] = useState(false);
+  /**
+   * While on, a click on a tag opens its menu (rename, delete) instead of
+   * filtering by it. The right click works too, but nobody finds that, and
+   * it is no use from the keyboard.
+   */
+  const [editingTagsRaw, setEditingTags] = useState(false);
+  const editingTags = editingTagsRaw && tags.length > 0 && onTagContextMenu !== undefined;
 
   return (
     <>
@@ -157,7 +170,23 @@ export function Sidebar({
         onAdd={onNewTag}
         addLabel={t("New tag")}
         extra={
-          tags.length > 1 ? (
+          <>
+          {tags.length > 0 && onTagContextMenu ? (
+            <button
+              type="button"
+              className={classNames(
+                "rounded-sm p-0.5 hover:bg-inset hover:text-primary",
+                editingTags ? "text-accent" : "text-tertiary",
+              )}
+              aria-pressed={editingTags}
+              aria-label={editingTags ? t("Done editing tags") : t("Edit tags")}
+              title={editingTags ? t("Done editing tags") : t("Rename or delete tags")}
+              onClick={() => setEditingTags((on) => !on)}
+            >
+              {editingTags ? <IconCheck size={13} /> : <IconEdit size={12} />}
+            </button>
+          ) : null}
+          {tags.length > 1 && !editingTags ? (
             <button
               type="button"
               className="rounded-sm px-1.5 py-0.5 text-2xs font-semibold tracking-wide text-tertiary hover:bg-inset hover:text-primary"
@@ -169,7 +198,8 @@ export function Sidebar({
             >
               {tagMode === "and" ? t("AND") : t("OR")}
             </button>
-          ) : null
+          ) : null}
+          </>
         }
       >
         {tags.length === 0 ? (
@@ -185,7 +215,9 @@ export function Sidebar({
                 <button
                   key={tag.id}
                   type="button"
-                  aria-pressed={active}
+                  aria-pressed={editingTags ? undefined : active}
+                  aria-haspopup={editingTags ? "menu" : undefined}
+                  aria-label={editingTags ? t("Edit the tag {name}", { name: tag.name }) : undefined}
                   data-drop={`tag:${tag.id}`}
                   title={dragging ? t("Drop here to tag with {name}", { name: tag.name }) : undefined}
                   className={classNames(
@@ -194,15 +226,28 @@ export function Sidebar({
                       ? "border-transparent font-medium text-white"
                       : "border-subtle text-secondary hover:border-strong",
                     over && "ring-2 ring-accent ring-offset-1 ring-offset-surface",
+                    editingTags && "border-dashed",
                   )}
                   style={active ? { background: tag.color } : undefined}
-                  onClick={() => onToggleTag(tag.id)}
+                  onClick={(e) => {
+                    if (editingTags && onTagContextMenu) {
+                      const [x, y] = menuPoint(e);
+                      onTagContextMenu(tag, x, y);
+                    } else onToggleTag(tag.id);
+                  }}
+                  onContextMenu={(e) => {
+                    if (!onTagContextMenu) return;
+                    e.preventDefault();
+                    const [x, y] = menuPoint(e);
+                    onTagContextMenu(tag, x, y);
+                  }}
                 >
                   <span
                     className="inline-block h-2 w-2 rounded-full"
                     style={{ background: active ? "rgba(255,255,255,0.85)" : tag.color }}
                   />
                   {tag.name}
+                  {editingTags ? <IconEdit size={10} className="text-tertiary" /> : null}
                 </button>
               );
             })}
@@ -348,6 +393,7 @@ function GroupRow({
   const over = dropOverKey === `group:${group.id}`;
   return (
     <div>
+      <div className="group/row relative">
       <button
         type="button"
         aria-current={active ? "true" : undefined}
@@ -363,13 +409,39 @@ function GroupRow({
         onContextMenu={(e) => {
           if (!onContextMenu) return;
           e.preventDefault();
-          onContextMenu(group, e.clientX, e.clientY);
+          const [x, y] = menuPoint(e);
+          onContextMenu(group, x, y);
         }}
       >
         <IconFolder size={15} className={active ? "text-accent" : "text-tertiary"} />
         <span className="min-w-0 flex-1 truncate text-left">{group.name}</span>
-        <span className="text-xs text-tertiary">{count(group.id) || ""}</span>
+        <span
+          className={classNames(
+            "text-xs text-tertiary",
+            onContextMenu && "group-hover/row:invisible group-focus-within/row:invisible",
+          )}
+        >
+          {count(group.id) || ""}
+        </span>
       </button>
+      {/* The visible way in to rename and delete. Shown on hover and on
+          keyboard focus, so it costs nothing until it is wanted. */}
+      {onContextMenu && !dragging ? (
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-label={t("Actions for {name}", { name: group.name })}
+          title={t("Rename, delete and more")}
+          className="absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-tertiary opacity-0 hover:bg-inset hover:text-primary focus-visible:opacity-100 group-hover/row:opacity-100 group-focus-within/row:opacity-100"
+          onClick={(e) => {
+            const [x, y] = menuPoint(e);
+            onContextMenu(group, x, y);
+          }}
+        >
+          <IconMore size={14} />
+        </button>
+      ) : null}
+      </div>
       {children.map((c) => (
         <GroupRow
           key={c.id}
@@ -386,4 +458,19 @@ function GroupRow({
       ))}
     </div>
   );
+}
+
+/**
+ * Where a menu opened from this element should appear.
+ *
+ * A pointer gives a point. The keyboard (Shift+F10, the Menu key, Enter on a
+ * button) gives zero or nothing useful, so the menu goes under the element
+ * instead of in the corner of the window.
+ */
+function menuPoint(e: MouseEvent<HTMLElement>): [number, number] {
+  if (e.clientX !== 0 || e.clientY !== 0) {
+    if (e.type === "contextmenu" || e.detail > 0) return [e.clientX, e.clientY];
+  }
+  const r = e.currentTarget.getBoundingClientRect();
+  return [r.left, r.bottom + 2];
 }

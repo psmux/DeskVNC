@@ -213,6 +213,12 @@
           "markdownDescription": "Enables the hosts_set_secret command without any pre-configured scope."
         },
         {
+          "description": "Enables the hosts_set_ssh_secret command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-hosts-set-ssh-secret",
+          "markdownDescription": "Enables the hosts_set_ssh_secret command without any pre-configured scope."
+        },
+        {
           "description": "Enables the hosts_thumbnail command without any pre-configured scope.",
           "type": "string",
           "const": "allow-hosts-thumbnail",
@@ -249,6 +255,12 @@
           "markdownDescription": "Enables the scan_stop command without any pre-configured scope."
         },
         {
+          "description": "Enables the session_choose_mac_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-session-choose-mac-session",
+          "markdownDescription": "Enables the session_choose_mac_session command without any pre-configured scope."
+        },
+        {
           "description": "Enables the session_clipboard command without any pre-configured scope.",
           "type": "string",
           "const": "allow-session-clipboard",
@@ -271,6 +283,12 @@
           "type": "string",
           "const": "allow-session-disconnect",
           "markdownDescription": "Enables the session_disconnect command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the session_frames_taken command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-session-frames-taken",
+          "markdownDescription": "Enables the session_frames_taken command without any pre-configured scope."
         },
         {
           "description": "Enables the session_input command without any pre-configured scope.",
@@ -315,6 +333,12 @@
           "markdownDescription": "Enables the session_trust command without any pre-configured scope."
         },
         {
+          "description": "Enables the ssh_key_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ssh-key-check",
+          "markdownDescription": "Enables the ssh_key_check command without any pre-configured scope."
+        },
+        {
           "description": "Enables the system_bars command without any pre-configured scope.",
           "type": "string",
           "const": "allow-system-bars",
@@ -357,6 +381,12 @@
           "markdownDescription": "Denies the hosts_set_secret command without any pre-configured scope."
         },
         {
+          "description": "Denies the hosts_set_ssh_secret command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-hosts-set-ssh-secret",
+          "markdownDescription": "Denies the hosts_set_ssh_secret command without any pre-configured scope."
+        },
+        {
           "description": "Denies the hosts_thumbnail command without any pre-configured scope.",
           "type": "string",
           "const": "deny-hosts-thumbnail",
@@ -393,6 +423,12 @@
           "markdownDescription": "Denies the scan_stop command without any pre-configured scope."
         },
         {
+          "description": "Denies the session_choose_mac_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-session-choose-mac-session",
+          "markdownDescription": "Denies the session_choose_mac_session command without any pre-configured scope."
+        },
+        {
           "description": "Denies the session_clipboard command without any pre-configured scope.",
           "type": "string",
           "const": "deny-session-clipboard",
@@ -415,6 +451,12 @@
           "type": "string",
           "const": "deny-session-disconnect",
           "markdownDescription": "Denies the session_disconnect command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the session_frames_taken command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-session-frames-taken",
+          "markdownDescription": "Denies the session_frames_taken command without any pre-configured scope."
         },
         {
           "description": "Denies the session_input command without any pre-configured scope.",
@@ -457,6 +499,12 @@
           "type": "string",
           "const": "deny-session-trust",
           "markdownDescription": "Denies the session_trust command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ssh_key_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ssh-key-check",
+          "markdownDescription": "Denies the ssh_key_check command without any pre-configured scope."
         },
         {
           "description": "Denies the system_bars command without any pre-configured scope.",
