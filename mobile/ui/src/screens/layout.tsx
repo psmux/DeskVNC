@@ -50,7 +50,7 @@ export function ScreenScroll({ children, onRefresh, className = "" }: { children
   return (
     <div
       ref={ref}
-      className={`pt-safe relative h-full overflow-y-auto overscroll-contain pb-[calc(6rem+var(--dv-safe-bottom))] tab:pb-10 ${className}`}
+      className={`relative h-full overflow-y-auto overscroll-contain pb-[calc(6rem+var(--dv-safe-bottom))] tab:pb-10 ${className}`}
       onTouchStart={(e) => {
         if (onRefresh && ref.current && ref.current.scrollTop <= 0) start.current = e.touches[0].clientY;
       }}
@@ -64,6 +64,10 @@ export function ScreenScroll({ children, onRefresh, className = "" }: { children
       }}
       onTouchEnd={() => void end()}
     >
+      {/* Covers the status bar. The top inset used to be padding on this
+          scroller, which scrolled away with the page, so the clock and
+          signal icons sat on top of whatever had scrolled under them. */}
+      <div aria-hidden="true" className="sticky top-0 z-20 h-[var(--dv-safe-top)] bg-[var(--dv-bg)]" />
       {onRefresh && (
         <motion.div className="pointer-events-none absolute inset-x-0 top-[var(--dv-safe-top)] z-10 flex justify-center" style={{ height: pull, opacity }}>
           <motion.span

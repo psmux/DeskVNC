@@ -50,6 +50,13 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   tab opens the toolbar. With the keyboard up sideways the tab now stays,
   where the pill used to vanish until the keyboard closed.
 
+### Fixed
+
+* Phone app: on Computers, Help someone and Settings, a page scrolled up
+  no longer slides under the clock and signal icons. The space for the
+  status bar used to scroll away with the page; it now stays put in the
+  page's own colour.
+
 ## [0.36.12] (2026-12-02)
 
 ### Fixed
