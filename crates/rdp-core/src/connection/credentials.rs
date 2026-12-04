@@ -92,7 +92,28 @@ pub struct Ask {
     /// same certificate; without this it asked about that certificate a
     /// second time, seconds after the user had said yes to it.
     trusted: Vec<(PinScheme, String)>,
+    /// The keys in `trusted` that the user approved *over* a stored pin, at
+    /// the changed identity prompt. These are the only approvals allowed to
+    /// replace a pin already in a slot; every other approval only fills an
+    /// empty one, so a key that changes between two attempts without anybody
+    /// looking at it is still reported (issue #111).
+    replaced: Vec<(PinScheme, String)>,
+    /// Changed identity prompts raised in this chain, bounded by
+    /// [`MAX_CHANGE_PROMPTS`].
+    changes: u32,
+    /// Keys a machine earlier in this chain of redirections was already
+    /// trusted with. A redirection target that presents one of them holds the
+    /// same private key and is not asked about again. See
+    /// `crate::session::Continuity::vouched`.
+    vouched: Vec<(PinScheme, String)>,
 }
+
+/// How many times one chain of attempts may show the changed identity prompt.
+///
+/// Two, because a farm behind one address that answers with a different
+/// machine each time could otherwise keep the dialog coming back forever.
+/// After that the change is a hard stop again, which is what it always was.
+pub const MAX_CHANGE_PROMPTS: u32 = 2;
 
 impl Ask {
     /// Nothing asked yet.
@@ -143,12 +164,69 @@ impl Ask {
     /// Pin every key approved in this chain into `pins`, for the next
     /// attempt. A slot that already holds a pin is left alone, so a key that
     /// changes between two attempts is still reported as a changed identity.
+    ///
+    /// The exception is a key the user approved at the changed identity
+    /// prompt ([`Ask::replaced`]): that one was approved *against* the stored
+    /// pin, so it goes in over it.
     pub fn pin_trusted(&self, pins: &mut remote_core::CertPins) {
         for (scheme, fingerprint) in &self.trusted {
-            if pins.for_scheme(*scheme).is_none() {
+            if pins.for_scheme(*scheme).is_none() || self.replaces(*scheme, fingerprint) {
                 pins.set(*scheme, Some(fingerprint.clone()));
             }
         }
+    }
+
+    /// Record a key the user approved in place of a stored pin, after the
+    /// changed identity prompt showed them both.
+    pub fn replaced(&mut self, scheme: PinScheme, fingerprint: String) {
+        self.trusted(scheme, fingerprint.clone());
+        self.replaced.retain(|(s, _)| *s != scheme);
+        self.replaced.push((scheme, fingerprint));
+    }
+
+    /// Copy only the replacements into `pins`, overwriting what is there.
+    /// The session keeps these apart from ordinary approvals so a later
+    /// automatic reconnect dials with the key the user chose rather than the
+    /// one the profile started with (`crate::session::Continuity`).
+    pub fn pin_replaced(&self, pins: &mut remote_core::CertPins) {
+        for (scheme, fingerprint) in &self.replaced {
+            pins.set(*scheme, Some(fingerprint.clone()));
+        }
+    }
+
+    fn replaces(&self, scheme: PinScheme, fingerprint: &str) -> bool {
+        self.replaced
+            .iter()
+            .any(|(s, f)| *s == scheme && f == fingerprint)
+    }
+
+    /// Whether another changed identity prompt is inside
+    /// [`MAX_CHANGE_PROMPTS`], counting this one if it is.
+    pub fn may_review_change(&mut self) -> bool {
+        if self.changes >= MAX_CHANGE_PROMPTS {
+            return false;
+        }
+        self.changes += 1;
+        true
+    }
+
+    /// Keys trusted for a machine earlier in a chain of redirections.
+    pub fn vouch(&mut self, scheme: PinScheme, fingerprints: impl IntoIterator<Item = String>) {
+        self.vouched.extend(
+            fingerprints
+                .into_iter()
+                .map(|fingerprint| (scheme, fingerprint)),
+        );
+    }
+
+    /// Whether `fingerprint` is a key [`Ask::vouch`] recorded under `scheme`.
+    /// Compared normalised, the way the pin store compares.
+    #[must_use]
+    pub fn vouches(&self, scheme: PinScheme, fingerprint: &str) -> bool {
+        let wanted = vnc_transport::normalize_fingerprint(fingerprint);
+        self.vouched
+            .iter()
+            .any(|(s, f)| *s == scheme && vnc_transport::normalize_fingerprint(f) == wanted)
     }
 }
 

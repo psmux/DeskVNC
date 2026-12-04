@@ -56,8 +56,8 @@ use tokio_rustls::TlsConnector;
 use rdp_pdu::asn1::der;
 
 use crate::{
-    format_fingerprint, normalize_fingerprint, BoxedStream, Result, Stream, TransportError,
-    TrustDecision,
+    display_fingerprint, format_fingerprint, normalize_fingerprint, BoxedStream, Result, Stream,
+    TransportError, TrustDecision,
 };
 
 /// Install the process-wide rustls crypto provider exactly once.
@@ -139,7 +139,7 @@ pub(crate) fn decide_certificate(
     match pin {
         Some(expected) if expected == normalized => Ok(TrustDecision::PinnedMatch),
         Some(expected) => Ok(TrustDecision::Changed {
-            expected,
+            expected: display_fingerprint(&expected),
             actual: fingerprint,
         }),
         // 5. First contact: accept the connection but tell the caller it is
@@ -546,6 +546,35 @@ f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e16
         );
         let pin = format_fingerprint(&Sha256::digest(der::extract_spki(&der_bytes).unwrap()));
         assert_ne!(digests.sha256, pin);
+    }
+
+    /// Issue #111 printed the stored pin as 64 bare hex digits and the new
+    /// key as colon pairs, which read like two different kinds of value. A
+    /// pin in either form, any case, matches the same key, and a pin for
+    /// another key is reported in the same form as the key itself.
+    #[test]
+    fn a_pin_in_any_form_matches_and_a_mismatch_shows_both_alike() {
+        let der_bytes = hex::decode(TEST_CERT_HEX.replace(['\n', ' '], "")).unwrap();
+        let leaf = CertificateDer::from(der_bytes.clone());
+        let ca = ca_verifier(ensure_provider()).unwrap();
+        let name = ServerName::try_from("192.0.2.10").unwrap();
+        let decide = |pin: &str| {
+            decide_certificate(&ca, &leaf, &[], &name, UnixTime::now(), Some(pin)).unwrap()
+        };
+
+        let key = format_fingerprint(&Sha256::digest(der::extract_spki(&der_bytes).unwrap()));
+        for stored in [key.clone(), normalize_fingerprint(&key), key.to_lowercase()] {
+            assert_eq!(decide(&stored), TrustDecision::PinnedMatch, "{stored}");
+        }
+
+        let other = "1A749E4DD47551F28399E79D8259B2650CBD31A6A223426448D303748D9B7762";
+        let TrustDecision::Changed { expected, actual } = decide(other) else {
+            panic!("a different pin is a change");
+        };
+        assert_eq!(actual, key);
+        assert_eq!(expected, display_fingerprint(other));
+        assert_eq!(expected.len(), actual.len());
+        assert!(expected.contains(':'));
     }
 
     /// RFC 5929 §4.1 picks the channel binding hash from this OID, so reading

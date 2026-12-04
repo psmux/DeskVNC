@@ -680,7 +680,7 @@ fn evaluate_trust(key: &PublicKey, pin: Option<&str>) -> Result<TrustDecision> {
         match pin.map(normalize_fingerprint).filter(|p| !p.is_empty()) {
             Some(expected) if expected == actual => TrustDecision::PinnedMatch,
             Some(expected) => TrustDecision::Changed {
-                expected,
+                expected: vnc_transport::display_fingerprint(&expected),
                 actual: fingerprint,
             },
             None => TrustDecision::Unknown {

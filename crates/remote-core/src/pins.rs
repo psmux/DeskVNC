@@ -140,6 +140,7 @@ impl CertPins {
         self.tls.is_none()
             && self.ra2.is_none()
             && self.rdp_tls.is_none()
+            && self.rdg_tls.is_none()
             && self.apple_rsa.is_none()
     }
 }

@@ -181,6 +181,24 @@ pub struct Continuity {
     /// The shell stores an approval for the next session; this keeps it for
     /// the rest of this one, as `vnc-core` does (`remember_trust`).
     pub trusted: remote_core::CertPins,
+    /// In and out: keys the person approved at the changed identity prompt,
+    /// over the pin the profile started with. Unlike [`Continuity::trusted`]
+    /// these do replace a pin already in the slot, because replacing it is
+    /// exactly what the person agreed to.
+    pub replaced: remote_core::CertPins,
+    /// RDP certificate keys the machines earlier in a chain of redirections
+    /// were trusted with, by pin or by the person.
+    ///
+    /// A redirection sends the next attempt to a different machine, so the
+    /// pin of the address the person dialled no longer describes the key we
+    /// will meet. Carrying it over is what produced issue #111's "server
+    /// identity changed" on the first connection to a broker farm: the
+    /// broker's key, approved seconds earlier, compared against the session
+    /// host's. The pin is taken off and kept here instead, so a target that
+    /// presents the same key (a handover on the same machine) is accepted
+    /// without a question and a target with its own key is asked about as a
+    /// new one.
+    pub vouched: Vec<String>,
 }
 
 impl Continuity {
@@ -192,13 +210,41 @@ impl Continuity {
     pub fn dial_options(&self, options: &ConnectOptions) -> ConnectOptions {
         let mut options = options.clone();
         for scheme in remote_core::PinScheme::ALL {
-            if options.cert_pins.for_scheme(scheme).is_none() {
+            if let Some(pin) = self.replaced.for_scheme(scheme) {
+                options.cert_pins.set(scheme, Some(pin.to_owned()));
+            } else if options.cert_pins.for_scheme(scheme).is_none() {
                 if let Some(pin) = self.trusted.for_scheme(scheme) {
                     options.cert_pins.set(scheme, Some(pin.to_owned()));
                 }
             }
         }
         options
+    }
+
+    /// Take the RDP certificate pin off before following a redirection, and
+    /// remember it as vouched for (see [`Continuity::vouched`]).
+    ///
+    /// Only [`remote_core::PinScheme::RdpTls`]. The RD Gateway, when there is
+    /// one, is the same machine before and after, so its pin stays.
+    pub fn leave_for_redirect(&mut self, options: &mut ConnectOptions) {
+        let scheme = remote_core::PinScheme::RdpTls;
+        for pins in [
+            &mut options.cert_pins,
+            &mut self.trusted,
+            &mut self.replaced,
+        ] {
+            if let Some(pin) = pins.for_scheme(scheme).map(str::to_owned) {
+                let known = vnc_transport::normalize_fingerprint(&pin);
+                if !self
+                    .vouched
+                    .iter()
+                    .any(|v| vnc_transport::normalize_fingerprint(v) == known)
+                {
+                    self.vouched.push(pin);
+                }
+                pins.set(scheme, None);
+            }
+        }
     }
 
     /// Hand this attempt what the last one left for it: the routing token
@@ -324,6 +370,8 @@ pub fn absorb_attempt(
             // leaving, and offering it to the target would be a wasted round
             // trip and a rejection (PRDRDP/06 §5.5.5).
             carry.cookie = None;
+            // The pin describes the machine we are leaving, not the target.
+            carry.leave_for_redirect(options);
             let why = redirect.describe();
             redirect.apply(options, &mut carry.routing_token, &mut carry.rdstls);
             RunOutcome::Reattempt { why }
@@ -384,6 +432,127 @@ mod tests {
             .set(PinScheme::RdpTls, Some("11:22".into()));
         let next = carry.dial_options(&pinned);
         assert_eq!(next.cert_pins.for_scheme(PinScheme::RdpTls), Some("11:22"));
+    }
+
+    /// A broker farm reached through one forwarded port, the way the .rdp in
+    /// issue #111 describes it (made up address and keys). The person trusts
+    /// the broker's certificate, the broker redirects, and the next attempt
+    /// meets the session host's certificate. Before the fix the broker's pin
+    /// went with the session to the target and the target's key was reported
+    /// as a changed identity on the very first connection.
+    fn broker_redirect() -> Redirection {
+        let mut packet = rdp_pdu::rdp::ServerRedirectionPacket::new(4);
+        packet.target_net_address = Some("10.0.0.20".to_owned());
+        packet.target_fqdn = Some("sessionhost.example".to_owned());
+        Redirection::from_packet(&packet).expect("followed")
+    }
+
+    const BROKER_KEY: &str = "1A:74:9E:4D:D4:75:51:F2:83:99:E7:9D:82:59:B2:65:\
+                              0C:BD:31:A6:A2:23:42:64:48:D3:03:74:8D:9B:77:62";
+
+    #[test]
+    fn a_redirection_does_not_carry_the_dialled_addresss_pin_to_the_target() {
+        // Pinned in the store from an earlier session, and approved again in
+        // this one: both routes used to reach the target.
+        for stored in [true, false] {
+            let mut options = ConnectOptions::rdp("192.0.2.10", 3392);
+            let mut carry = Continuity::default();
+            if stored {
+                options
+                    .cert_pins
+                    .set(PinScheme::RdpTls, Some(BROKER_KEY.into()));
+            } else {
+                carry
+                    .trusted
+                    .set(PinScheme::RdpTls, Some(BROKER_KEY.into()));
+            }
+            // An RD Gateway in front is the same machine before and after.
+            options
+                .cert_pins
+                .set(PinScheme::RdgTls, Some("AB:CD".into()));
+
+            carry.redirect = Some(broker_redirect());
+            let outcome = absorb_attempt(
+                &mut options,
+                &mut carry,
+                Attempt::ServerDisconnect {
+                    user_requested: false,
+                },
+            );
+            assert!(matches!(outcome, RunOutcome::Reattempt { .. }));
+            assert_eq!(options.host, "10.0.0.20");
+
+            let next = carry.dial_options(&options);
+            assert_eq!(
+                next.cert_pins.for_scheme(PinScheme::RdpTls),
+                None,
+                "stored={stored}: the target's key must be judged on its own, \
+                 not against the broker's pin"
+            );
+            assert_eq!(
+                next.cert_pins.for_scheme(PinScheme::RdgTls),
+                Some("AB:CD"),
+                "the gateway pin stays"
+            );
+            assert_eq!(carry.vouched, vec![BROKER_KEY.to_owned()]);
+        }
+    }
+
+    /// A handover on the same machine (GNOME Remote Login, or a farm whose
+    /// target happens to share the broker's certificate) presents the key the
+    /// person already trusted, and that is accepted without asking again.
+    #[test]
+    fn a_redirection_target_with_the_brokers_key_is_vouched_for() {
+        let mut options = ConnectOptions::rdp("192.0.2.10", 3392);
+        options
+            .cert_pins
+            .set(PinScheme::RdpTls, Some(BROKER_KEY.into()));
+        let mut carry = Continuity {
+            redirect: Some(broker_redirect()),
+            ..Continuity::default()
+        };
+        let _ = absorb_attempt(
+            &mut options,
+            &mut carry,
+            Attempt::ServerDisconnect {
+                user_requested: false,
+            },
+        );
+
+        let mut ask = crate::connection::Ask::new();
+        ask.vouch(PinScheme::RdpTls, carry.vouched.iter().cloned());
+        // Stored with or without colons, in either case.
+        assert!(ask.vouches(
+            PinScheme::RdpTls,
+            &BROKER_KEY.replace(':', "").to_lowercase()
+        ));
+        assert!(!ask.vouches(PinScheme::RdpTls, "C0:FF:EE:00"));
+        assert!(
+            !ask.vouches(PinScheme::RdgTls, BROKER_KEY),
+            "only under the scheme it was trusted for"
+        );
+    }
+
+    /// A key approved at the changed identity prompt goes in over the pin the
+    /// profile started with, for every later attempt of this session. An
+    /// ordinary approval still never does.
+    #[test]
+    fn a_reviewed_change_replaces_the_profile_pin_for_later_attempts() {
+        let mut profile = ConnectOptions::rdp("192.0.2.10", 3392);
+        profile
+            .cert_pins
+            .set(PinScheme::RdpTls, Some(BROKER_KEY.into()));
+        let mut carry = Continuity::default();
+        let mut ask = crate::connection::Ask::new();
+        ask.replaced(PinScheme::RdpTls, "C0:FF:EE".into());
+        ask.pin_trusted(&mut carry.trusted);
+        ask.pin_replaced(&mut carry.replaced);
+
+        let next = carry.dial_options(&profile);
+        assert_eq!(
+            next.cert_pins.for_scheme(PinScheme::RdpTls),
+            Some("C0:FF:EE")
+        );
     }
 
     /// The handle carries the protocol so the shell can route a command

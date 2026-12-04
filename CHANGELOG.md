@@ -50,6 +50,24 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   tab opens the toolbar. With the keyboard up sideways the tab now stays,
   where the pill used to vanish until the keyboard closed.
 
+### Fixed
+
+* Connecting to a Windows server farm (an RD Connection Broker that hands
+  you on to a session host, often behind one forwarded port) stopped on the
+  first try with "server identity changed". The broker's certificate, trusted
+  a second earlier, was compared against the session host's. After a
+  redirection the target's certificate is now judged on its own: if it is the
+  same key it is accepted, otherwise you are asked about it like any new
+  computer. Trusting it lasts for that session and no longer overwrites the
+  saved certificate of the address you dialled. Refs #111.
+* A Remote Desktop server whose certificate really did change ended in a
+  dialog with only a Close button. It now opens the changed identity prompt,
+  where you can check the new fingerprint and trust it by typing the
+  confirmation phrase, or cancel.
+* The "server identity changed" message printed the saved fingerprint as bare
+  hex and the new one with colons, so the two looked like different kinds of
+  value. Both are now shown with colons. Comparison was never affected.
+
 ## [0.36.12] (2026-12-02)
 
 ### Fixed

@@ -761,6 +761,11 @@ fn forward_events(
                         entry.facts.lock().state = state.clone();
                     }
                 }
+                SessionEvent::Protocol(ProtocolEvent::Rdp(RdpEvent::Redirected { .. })) => {
+                    if let Some(entry) = sessions.lock().get(&session_id) {
+                        entry.facts.lock().redirected = true;
+                    }
+                }
                 // The person at a Boundary computer allowing, or taking back,
                 // commands and files. That is the consent an agent needs to be
                 // on the session at all, so taking it back also takes the
@@ -2168,11 +2173,14 @@ pub async fn trust_certificate(
     scheme: vnc_core::PinScheme,
 ) -> Result<(), String> {
     // Endpoint captured before awaiting so the registry lock isn't held.
-    let endpoint = state
-        .sessions
-        .lock()
-        .get(&session_id)
-        .map(|e| (e.address.clone(), e.port));
+    let (endpoint, redirected) = {
+        let sessions = state.sessions.lock();
+        let entry = sessions.get(&session_id);
+        (
+            entry.map(|e| (e.address.clone(), e.port)),
+            entry.is_some_and(|e| e.facts.lock().redirected),
+        )
+    };
 
     send_command(
         &state,
@@ -2185,6 +2193,12 @@ pub async fn trust_certificate(
     )
     .await?;
 
+    // After a Server Redirection the RDP certificate is the target's, and
+    // the only key this table has for it is the dialled address. Storing it
+    // there would overwrite the broker's pin, and the next connection would
+    // meet the broker's key and call it a changed identity (issue #111). The
+    // session keeps the approval for as long as it lives; it is not written.
+    let permanent = permanent && !keeps_pin_of_dialled_address(redirected, scheme);
     if permanent {
         if let Some((host, port)) = endpoint {
             let store = state.store.clone();
@@ -2208,6 +2222,14 @@ pub async fn trust_certificate(
         }
     }
     Ok(())
+}
+
+/// True when an approval of a `scheme` key belongs to some other machine
+/// than the dialled address, so it must not be stored under that address.
+/// Only the RDP certificate moves with a redirection; an RD Gateway is the
+/// same machine before and after.
+fn keeps_pin_of_dialled_address(redirected: bool, scheme: vnc_core::PinScheme) -> bool {
+    redirected && scheme == vnc_core::PinScheme::RdpTls
 }
 
 /// Answer a `credentials-required` prompt (PRD/10 §3.4).
@@ -3441,5 +3463,28 @@ mod save_session_as_host_tests {
         assert!(host_matches_session(&host, "studio.example", 5900));
         assert!(!host_matches_session(&host, "studio.example", 5901));
         assert!(!host_matches_session(&host, "other.example", 5900));
+    }
+}
+
+#[cfg(test)]
+mod pin_store_tests {
+    use super::keeps_pin_of_dialled_address;
+    use vnc_core::PinScheme;
+
+    /// Issue #111: after a redirection the RDP key belongs to the target, so
+    /// "Trust this computer" holds for the session and is not written over
+    /// the dialled address's pin. Everything else is stored as before.
+    #[test]
+    fn only_a_redirected_rdp_key_is_kept_out_of_the_store() {
+        assert!(keeps_pin_of_dialled_address(true, PinScheme::RdpTls));
+        assert!(!keeps_pin_of_dialled_address(false, PinScheme::RdpTls));
+        for scheme in [
+            PinScheme::RdgTls,
+            PinScheme::Tls,
+            PinScheme::Ra2,
+            PinScheme::AppleRsa,
+        ] {
+            assert!(!keeps_pin_of_dialled_address(true, scheme), "{scheme}");
+        }
     }
 }
