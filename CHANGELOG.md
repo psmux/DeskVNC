@@ -52,6 +52,10 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ### Fixed
 
+* Phone app: on Computers, Help someone and Settings, a page scrolled up
+  no longer slides under the clock and signal icons. The space for the
+  status bar used to scroll away with the page; it now stays put in the
+  page's own colour.
 * Connecting to a Windows server farm (an RD Connection Broker that hands
   you on to a session host, often behind one forwarded port) stopped on the
   first try with "server identity changed". The broker's certificate, trusted
