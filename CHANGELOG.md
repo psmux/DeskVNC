@@ -10,6 +10,29 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Phone app: full screen during a session. Android's status bar and
+  navigation bar hide while the computer's screen shows, so the picture gets
+  the whole display. Settings and the session's Touch and screen sheet offer
+  Always, Sideways (the default) and Never. A swipe in from an edge brings
+  the bars back for a moment, and the navigation bar shows while the phone
+  keyboard is up so Back stays one tap away. A camera cutout is kept clear
+  rather than drawn under.
+* Phone app: the extra keys bar can be turned off. Extra keys in Settings and
+  in the Touch and screen sheet picks With keyboard (as before), Always or
+  Never. With Never, a keyboard that has its own Ctrl, Esc, Tab and arrows
+  gets the whole height, and Keys in the toolbar still brings the bar up
+  when it is wanted.
+
+### Changed
+
+* Phone app: the toolbar pill with the computer's name shrinks to a small
+  tab at the top edge a few seconds after the toolbar was last used, and the
+  connection badge goes with it while the connection is good. A tap on the
+  tab opens the toolbar. With the keyboard up sideways the tab now stays,
+  where the pill used to vanish until the keyboard closed.
+
 ## [0.36.12] (2026-12-02)
 
 ### Fixed

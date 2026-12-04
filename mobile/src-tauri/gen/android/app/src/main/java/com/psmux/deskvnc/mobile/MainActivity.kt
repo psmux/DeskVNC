@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.util.Locale
 
 class MainActivity : TauriActivity() {
@@ -15,6 +16,12 @@ class MainActivity : TauriActivity() {
 
   // The system bars and cutout as "top,right,bottom,left" in CSS pixels.
   @Volatile private var safeArea = "0,0,0,0"
+
+  // Full screen during a session (src/lib/fullScreen.ts). Touched on the UI
+  // thread only.
+  private var wantFullScreen = false
+  private var imeUp = false
+  private var barsApplied: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -62,6 +69,55 @@ class MainActivity : TauriActivity() {
         webView?.setBackgroundColor(backdrop)
       }
     }
+
+    // The page asks for full screen while it shows a computer's screen, and
+    // lets go when it stops (the connecting screen, leaving, a setting).
+    @JavascriptInterface fun fullScreen(on: Boolean) {
+      runOnUiThread {
+        wantFullScreen = on
+        applyBars()
+      }
+    }
+  }
+
+  // Hidden, the bars come back for a moment when the person swipes in from
+  // an edge. With the phone keyboard up the navigation bar shows, so Back
+  // and the keyboard's own hide key are there without a swipe first; the
+  // status bar stays hidden, since height is what the keyboard takes.
+  private fun applyBars() {
+    val next = when {
+      !wantFullScreen -> "shown"
+      imeUp -> "keyboard"
+      else -> "hidden"
+    }
+    if (next == barsApplied) return
+    barsApplied = next
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    when (next) {
+      "shown" -> {
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        controller.show(WindowInsetsCompat.Type.systemBars())
+      }
+      "keyboard" -> {
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.statusBars())
+        controller.show(WindowInsetsCompat.Type.navigationBars())
+      }
+      else -> {
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+      }
+    }
+  }
+
+  // Before Android 11 a dialog or another app clears hidden bars; ask again
+  // when the window comes back.
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus && wantFullScreen) {
+      barsApplied = null
+      applyBars()
+    }
   }
 
   // Edge to edge, Android no longer shrinks the window for the soft
@@ -71,7 +127,8 @@ class MainActivity : TauriActivity() {
   // WebView gets shorter, the page's viewport with it, and the focused field
   // scrolls into the space that is left.
   //
-  // The system bars stay under the page. The WebView reports only the
+  // The system bars stay under the page. Hidden for full screen, they
+  // measure nothing here and only the cutout is left. The WebView reports only the
   // display cutout as env(safe-area-inset-*), not the status bar or the
   // gesture bar, so a phone held sideways had the status bar over the
   // session's connection chip and toolbar pill. Measure the bars and the
@@ -81,6 +138,11 @@ class MainActivity : TauriActivity() {
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
       val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
       if (view.paddingBottom != keyboard) view.setPadding(0, 0, 0, keyboard)
+      val ime = insets.isVisible(WindowInsetsCompat.Type.ime())
+      if (ime != imeUp) {
+        imeUp = ime
+        applyBars()
+      }
       val bars = insets.getInsets(
         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
       )

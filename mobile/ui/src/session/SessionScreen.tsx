@@ -76,6 +76,8 @@ import { keyButtonTap } from "./input/keyButton";
 import { KeyboardIntent } from "./input/keyboardIntent";
 import { pointerLook, sanitizePointerStyle } from "./pointerStyle";
 import { Toolbar, type ToolbarAction } from "./ui/Toolbar";
+import { QUIET_AFTER_MS, isSideways, keyBarShown, keysStartOn, sanitizeFullScreen, sanitizeKeyBar, toolbarQuiet, wantsFullScreen } from "./chrome";
+import { fullScreenBridge } from "../lib/fullScreen";
 import "./session.css";
 
 export interface SessionScreenProps {
@@ -141,7 +143,9 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const [mode, setModeState] = useState<TouchMode>(() => readPrefs().touchMode);
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [toolbarOpen, setToolbarOpen] = useState(false);
-  const [keysOn, setKeysOn] = useState(false);
+  // The toolbar's Keys button. It starts on when the key bar is set to
+  // show always, and goes with the setting when that changes.
+  const [keysOn, setKeysOn] = useState(() => keysStartOn(readPrefs().keyBar));
   const [keyboardOn, setKeyboardOn] = useState(false);
   const [mods, setMods] = useState<Record<ModifierKey, ModState>>(NO_MODS);
   const [quality, setQualityState] = useState<Quality>(() => readPrefs().quality);
@@ -966,6 +970,42 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     if (stage.w > stage.h) setSidewaysHint(false);
   }, [stage]);
 
+  // Full screen: the system bars hide over the computer's screen, always or
+  // only sideways (session/chrome.ts). The stage measure follows the new
+  // safe area on its own; a turn of the phone changes the stage, which
+  // brings this back round.
+  const desktopShown = s.phase === "connected" || s.phase === "ended";
+  const fullScreenChoice = sanitizeFullScreen(prefs.fullScreen);
+  const sideways = isSideways(window.screen?.width ?? 0, window.screen?.height ?? 0, stage.w, stage.h);
+  const fullScreen = wantsFullScreen(fullScreenChoice, desktopShown, sideways);
+  useEffect(() => {
+    fullScreenBridge().set(fullScreen);
+  }, [fullScreen]);
+  useEffect(() => () => fullScreenBridge().set(false), []);
+
+  // The key bar setting changed, here or in Settings: Keys follows it.
+  const keyBarChoice = sanitizeKeyBar(prefs.keyBar);
+  const keyBarApplied = useRef(keyBarChoice);
+  useEffect(() => {
+    if (keyBarApplied.current === keyBarChoice) return;
+    keyBarApplied.current = keyBarChoice;
+    setKeysOn(keysStartOn(keyBarChoice));
+  }, [keyBarChoice]);
+
+  // The toolbar pill shrinks to a tab once nothing of the session's has been
+  // open for a few seconds.
+  const chromeBusy = !desktopShown || toolbarOpen || sheet !== null || coach !== null || askLeave;
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (chromeBusy) {
+      setSettled(false);
+      return;
+    }
+    const id = setTimeout(() => setSettled(true), QUIET_AFTER_MS);
+    return () => clearTimeout(id);
+  }, [chromeBusy]);
+  const quiet = toolbarQuiet({ open: toolbarOpen, settled, keyboardTight: kb.tight });
+
   // ------------------------------------------------------------ toolbar
 
   const leave = useCallback(async () => {
@@ -1058,7 +1098,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const level = badgeLevel(s.state, s.stats);
   const showDesktop = s.phase === "connected" || s.phase === "ended";
   const reconnecting = s.state.state === "reconnecting";
-  const keyBarVisible = showDesktop && (keyboardOn || keysOn);
+  const keyBarVisible = keyBarShown(keyBarChoice, { desktopShown: showDesktop, keyboardOn, keysOn });
   const keyButtonVisible = prefs.keyButton && s.phase === "connected" && !toolbarOpen && !coach && !sheet && !askLeave;
   const ringStyle = ring ? { left: ring.x, top: ring.y } : undefined;
   const look = pointerLook(prefs.pointerStyle, mode, s.hasCursorShape);
@@ -1098,7 +1138,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
         <>
           <button
             type="button"
-            className={`dv-s-quality level-${level}`}
+            className={`dv-s-quality level-${level}${quiet ? " is-quiet" : ""}`}
             onClick={() => setSheet("stats")}
             aria-label={`${LEVEL_WORDS[level]}. Tap for details`}
           >
@@ -1115,6 +1155,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
             keyboardOn={keyboardOn}
             keysOn={keysOn}
             hasClipboard={!!s.remoteClipboard && s.remoteClipboard !== clipSeen}
+            quiet={quiet}
             onToggle={() => setToolbarOpen((v) => !v)}
             onAction={onTool}
           />
@@ -1292,8 +1333,12 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
           mode={mode}
           pointer={sanitizePointerStyle(prefs.pointerStyle)}
           screenFit={sanitizeScreenFit(prefs.screenFit)}
+          fullScreen={fullScreenChoice}
+          keyBar={keyBarChoice}
           // Applies at once, behind the sheet, like the pointer.
           onScreenFit={(screenFit) => setPrefs({ screenFit })}
+          onFullScreen={(fullScreen) => setPrefs({ fullScreen })}
+          onKeyBar={(keyBar) => setPrefs({ keyBar })}
           onPick={(m) => {
             setMode(m);
             setSheet(null);
