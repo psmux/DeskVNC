@@ -375,9 +375,7 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
     [mock, refresh],
   );
 
-  /** Latest lists, for the browser dev branches of the merges below. */
-  const hostsRef = useRef<HostProfile[]>(hosts);
-  hostsRef.current = hosts;
+  /** Latest tag list, for the browser dev branch of `mergeTag` below. */
   const tagsRef = useRef<HostTag[]>(tags);
   tagsRef.current = tags;
 

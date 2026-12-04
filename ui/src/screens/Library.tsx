@@ -72,7 +72,7 @@ import {
   type HostAutoSavedPayload,
   type SessionConnectedPayload,
 } from "../lib/autoSave";
-import { ContextMenu, Dialog, EmptyState, Select, TileSkeleton, type MenuItem } from "../components/primitives";
+import { ContextMenu, EmptyState, Select, TileSkeleton, type MenuItem } from "../components/primitives";
 import {
   IconActivity,
   IconGrid,
