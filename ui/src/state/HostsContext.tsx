@@ -11,6 +11,7 @@ import {
 import { blankHostProfile, type HostGroup, type HostProfile, type HostTag } from "../lib/types";
 import { inTauri, mustInvoke, safeInvoke, safeListen } from "../lib/tauri";
 import { saveCredentials } from "../lib/credentialStore";
+import { mergeGroupLocal, mergeTagLocal } from "../lib/groupTagEdit";
 import { listSavedCredentials, type SavedCredential } from "../lib/savedCredentials";
 import { CREDENTIALS_UNLOCKED } from "../components/CredentialUnlock";
 import {
@@ -59,6 +60,14 @@ interface HostsContextValue {
   deleteGroup: (id: string) => Promise<void>;
   saveTag: (tag: Partial<HostTag> & { name: string }) => Promise<HostTag>;
   deleteTag: (id: string) => Promise<void>;
+  /**
+   * Remove a group and move its hosts to `into`, or to no group with `null`.
+   * Renaming onto a sibling's name and deleting a group that still holds
+   * hosts both end here. Resolves to how many hosts moved.
+   */
+  mergeGroup: (id: string, into: string | null) => Promise<number>;
+  /** Remove a tag and put `into` on every host that had it. */
+  mergeTag: (id: string, into: string) => Promise<number>;
   setHostTags: (hostId: string, tagIds: string[]) => Promise<void>;
   /** Move a set of hosts into a group, or out of every group with `null`. */
   setHostsGroup: (hostIds: string[], groupId: string | null) => Promise<void>;
@@ -359,8 +368,43 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
         setHosts((prev) => prev.map((h) => (h.groupId === id ? { ...h, groupId: null } : h)));
         return;
       }
-      await safeInvoke("delete_group", { groupId: id }, null);
+      // mustInvoke: a delete that did not happen must not look like one that did.
+      await mustInvoke("delete_group", { groupId: id });
       await refresh();
+    },
+    [mock, refresh],
+  );
+
+  /** Latest tag list, for the browser dev branch of `mergeTag` below. */
+  const tagsRef = useRef<HostTag[]>(tags);
+  tagsRef.current = tags;
+
+  const mergeGroup = useCallback(
+    async (id: string, into: string | null): Promise<number> => {
+      if (mock || !inTauri()) {
+        const next = mergeGroupLocal(groupsRef.current, hostsRef.current, id, into);
+        setGroups(next.groups);
+        setHosts(next.hosts);
+        return next.moved;
+      }
+      const moved = await mustInvoke<number>("merge_group", { groupId: id, into });
+      await refresh();
+      return moved;
+    },
+    [mock, refresh],
+  );
+
+  const mergeTag = useCallback(
+    async (id: string, into: string): Promise<number> => {
+      if (mock || !inTauri()) {
+        const next = mergeTagLocal(tagsRef.current, hostsRef.current, id, into);
+        setTags(next.tags);
+        setHosts(next.hosts);
+        return next.moved;
+      }
+      const moved = await mustInvoke<number>("merge_tag", { tagId: id, into });
+      await refresh();
+      return moved;
     },
     [mock, refresh],
   );
@@ -399,7 +443,7 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
         setHosts((prev) => prev.map((h) => ({ ...h, tags: h.tags.filter((t) => t !== id) })));
         return;
       }
-      await safeInvoke("delete_tag", { tagId: id }, null);
+      await mustInvoke("delete_tag", { tagId: id });
       await refresh();
     },
     [mock, refresh],
@@ -608,13 +652,13 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
   const value = useMemo(
     () => ({
       hosts, groups, tags, savedCredentials, loading, refresh, saveHost, deleteHost, saveGroup,
-      deleteGroup, saveTag, deleteTag, setHostTags, setHostsGroup, addTagToHosts,
+      deleteGroup, mergeGroup, saveTag, deleteTag, mergeTag, setHostTags, setHostsGroup, addTagToHosts,
       removeTagFromHosts, savePassword, saveSshPassphrase, saveRdpCredentials, deletePassword,
       wakeHost, thumbnailUrl, requestThumbnail, refreshThumbnail,
     }),
     [
       hosts, groups, tags, savedCredentials, loading, refresh, saveHost, deleteHost, saveGroup,
-      deleteGroup, saveTag, deleteTag, setHostTags, setHostsGroup, addTagToHosts,
+      deleteGroup, mergeGroup, saveTag, deleteTag, mergeTag, setHostTags, setHostsGroup, addTagToHosts,
       removeTagFromHosts, savePassword, saveSshPassphrase, saveRdpCredentials, deletePassword,
       wakeHost, thumbnailUrl, requestThumbnail, refreshThumbnail,
     ],

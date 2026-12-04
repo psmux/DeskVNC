@@ -641,6 +641,126 @@ impl Store {
         Ok(())
     }
 
+    /// Removes the group `from` and moves what it held somewhere else, in one
+    /// transaction. Returns how many hosts moved.
+    ///
+    /// This is both halves of issue #115: renaming a group onto the name of
+    /// another one merges the two (`into` is that other group), and deleting a
+    /// group that still holds hosts moves them first (`into` is the group the
+    /// user picked, or `None` for no group). Hosts are never deleted here.
+    ///
+    /// Subgroups of `from` move under `into`. With no `into`, or when `into`
+    /// sits inside the subgroup being moved (which would make a loop), they
+    /// move up one level instead, to the parent `from` had.
+    pub fn merge_group(&self, from: &str, into: Option<&str>) -> Result<usize> {
+        if into == Some(from) {
+            return Err(Error::InvalidData(
+                "a group cannot be merged into itself".into(),
+            ));
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let parents: std::collections::HashMap<String, Option<String>> = {
+            let mut stmt = tx.prepare("SELECT id, parent_id FROM groups")?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.into_iter().collect()
+        };
+        let Some(from_parent) = parents.get(from).cloned() else {
+            return Err(Error::InvalidData(format!("no such group: {from}")));
+        };
+        if let Some(target) = into {
+            if !parents.contains_key(target) {
+                return Err(Error::InvalidData(format!("no such group: {target}")));
+            }
+        }
+        // True when `id` is `ancestor` or sits somewhere below it. The walk is
+        // capped so a loop already in an old file cannot hang the app.
+        let within = |id: &str, ancestor: &str| -> bool {
+            let mut cur = Some(id.to_string());
+            for _ in 0..=parents.len() {
+                match cur {
+                    Some(ref c) if c == ancestor => return true,
+                    Some(ref c) => cur = parents.get(c).cloned().flatten(),
+                    None => return false,
+                }
+            }
+            false
+        };
+
+        let moved = tx.execute(
+            "UPDATE hosts SET group_id = ?1, updated_at = ?2 WHERE group_id = ?3",
+            params![into, now_ts(), from],
+        )?;
+        let children: Vec<String> = parents
+            .iter()
+            .filter(|(_, p)| p.as_deref() == Some(from))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for child in children {
+            let new_parent = match into {
+                Some(target) if !within(target, &child) => Some(target.to_string()),
+                _ => from_parent.clone(),
+            };
+            tx.execute(
+                "UPDATE groups SET parent_id = ?1 WHERE id = ?2",
+                params![new_parent, child],
+            )?;
+        }
+        tx.execute("DELETE FROM groups WHERE id = ?1", [from])?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// Removes the tag `from` and puts `into` on every host that carried it,
+    /// in one transaction. Returns how many hosts carried `from`.
+    ///
+    /// Renaming a tag onto the name of another tag lands here. A host that
+    /// already had both ends up with `into` once.
+    pub fn merge_tag(&self, from: &str, into: &str) -> Result<usize> {
+        if from == into {
+            return Err(Error::InvalidData(
+                "a tag cannot be merged into itself".into(),
+            ));
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        for id in [from, into] {
+            let known: i64 =
+                tx.query_row("SELECT count(*) FROM tags WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })?;
+            if known == 0 {
+                return Err(Error::InvalidData(format!("no such tag: {id}")));
+            }
+        }
+        let hosts: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT host_id FROM host_tags WHERE tag_id = ?1")?;
+            let rows = stmt
+                .query_map([from], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let now = now_ts();
+        for host_id in &hosts {
+            tx.execute(
+                "INSERT OR IGNORE INTO host_tags (host_id, tag_id) VALUES (?1, ?2)",
+                params![host_id, into],
+            )?;
+            tx.execute(
+                "UPDATE hosts SET updated_at = ?1 WHERE id = ?2",
+                params![now, host_id],
+            )?;
+        }
+        tx.execute("DELETE FROM host_tags WHERE tag_id = ?1", [from])?;
+        tx.execute("DELETE FROM tags WHERE id = ?1", [from])?;
+        tx.commit()?;
+        Ok(hosts.len())
+    }
+
     pub fn list_tags(&self) -> Result<Vec<Tag>> {
         let conn = self.conn.lock();
         let mut stmt =
@@ -1341,6 +1461,198 @@ mod tests {
         assert_eq!(groups[0].parent_id, None, "child group re-rooted");
         let h = store.get_host(&host.id).unwrap().unwrap();
         assert_eq!(h.group_id, None, "host ungrouped when its group is deleted");
+    }
+
+    fn group(id: &str, name: &str, parent: Option<&str>) -> Group {
+        Group {
+            id: id.into(),
+            name: name.into(),
+            parent_id: parent.map(Into::into),
+            sort: 0,
+        }
+    }
+
+    fn tag(id: &str, name: &str) -> Tag {
+        Tag {
+            id: id.into(),
+            name: name.into(),
+            color: "#4f8ef7".into(),
+        }
+    }
+
+    /// Renaming is a plain save: the id stays, so hosts keep their group.
+    #[test]
+    fn renaming_a_group_or_tag_keeps_its_hosts() {
+        let (_dir, store) = temp_store();
+        store.save_group(&group("g1", "Office", None)).unwrap();
+        store.save_tag(&tag("t1", "prod")).unwrap();
+        let mut host = sample_host("A", "10.0.0.1");
+        host.group_id = Some("g1".into());
+        host.tags = vec!["t1".into()];
+        store.save_host(&host).unwrap();
+
+        store.save_group(&group("g1", "Head office", None)).unwrap();
+        store.save_tag(&tag("t1", "production")).unwrap();
+
+        assert_eq!(store.list_groups().unwrap()[0].name, "Head office");
+        assert_eq!(store.list_tags().unwrap()[0].name, "production");
+        let got = store.get_host(&host.id).unwrap().unwrap();
+        assert_eq!(got.group_id.as_deref(), Some("g1"));
+        assert_eq!(got.tags, vec!["t1".to_string()]);
+    }
+
+    #[test]
+    fn merging_a_group_moves_its_hosts_and_never_deletes_them() {
+        let (_dir, store) = temp_store();
+        store.save_group(&group("a", "Lab", None)).unwrap();
+        store.save_group(&group("b", "Office", None)).unwrap();
+        store.save_group(&group("a1", "Rack", Some("a"))).unwrap();
+        let mut x = sample_host("X", "10.0.0.1");
+        x.group_id = Some("a".into());
+        let mut y = sample_host("Y", "10.0.0.2");
+        y.group_id = Some("b".into());
+        let mut z = sample_host("Z", "10.0.0.3");
+        z.group_id = Some("a1".into());
+        for h in [&x, &y, &z] {
+            store.save_host(h).unwrap();
+        }
+
+        assert_eq!(store.merge_group("a", Some("b")).unwrap(), 1);
+
+        assert_eq!(store.list_hosts().unwrap().len(), 3, "no host is deleted");
+        assert_eq!(
+            store.get_host(&x.id).unwrap().unwrap().group_id.as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            store.get_host(&y.id).unwrap().unwrap().group_id.as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            store.get_host(&z.id).unwrap().unwrap().group_id.as_deref(),
+            Some("a1"),
+            "hosts in a subgroup stay in it"
+        );
+        let groups = store.list_groups().unwrap();
+        assert!(groups.iter().all(|g| g.id != "a"));
+        let rack = groups.iter().find(|g| g.id == "a1").unwrap();
+        assert_eq!(
+            rack.parent_id.as_deref(),
+            Some("b"),
+            "the subgroup moves under the target"
+        );
+    }
+
+    #[test]
+    fn deleting_a_group_to_no_group_ungroups_its_hosts_and_lifts_subgroups_one_level() {
+        let (_dir, store) = temp_store();
+        store.save_group(&group("top", "Sites", None)).unwrap();
+        store
+            .save_group(&group("mid", "East", Some("top")))
+            .unwrap();
+        store
+            .save_group(&group("low", "Rack", Some("mid")))
+            .unwrap();
+        let mut x = sample_host("X", "10.0.0.1");
+        x.group_id = Some("mid".into());
+        store.save_host(&x).unwrap();
+
+        assert_eq!(store.merge_group("mid", None).unwrap(), 1);
+
+        assert_eq!(store.get_host(&x.id).unwrap().unwrap().group_id, None);
+        let low = store
+            .list_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.id == "low")
+            .unwrap();
+        assert_eq!(low.parent_id.as_deref(), Some("top"));
+    }
+
+    #[test]
+    fn merging_a_group_into_its_own_subgroup_makes_no_loop() {
+        let (_dir, store) = temp_store();
+        store.save_group(&group("a", "Lab", None)).unwrap();
+        store.save_group(&group("a1", "Rack", Some("a"))).unwrap();
+        store.save_group(&group("a2", "Shelf", Some("a1"))).unwrap();
+
+        store.merge_group("a", Some("a2")).unwrap();
+
+        let groups = store.list_groups().unwrap();
+        let a1 = groups.iter().find(|g| g.id == "a1").unwrap();
+        let a2 = groups.iter().find(|g| g.id == "a2").unwrap();
+        assert_eq!(
+            a1.parent_id, None,
+            "a1 holds the target, so it moves up instead"
+        );
+        assert_eq!(a2.parent_id.as_deref(), Some("a1"));
+    }
+
+    #[test]
+    fn merging_a_group_refuses_itself_and_unknown_groups_and_changes_nothing() {
+        let (_dir, store) = temp_store();
+        store.save_group(&group("a", "Lab", None)).unwrap();
+        let mut x = sample_host("X", "10.0.0.1");
+        x.group_id = Some("a".into());
+        store.save_host(&x).unwrap();
+
+        assert!(store.merge_group("a", Some("a")).is_err());
+        assert!(store.merge_group("a", Some("missing")).is_err());
+        assert!(store.merge_group("missing", None).is_err());
+        assert_eq!(store.list_groups().unwrap().len(), 1);
+        assert_eq!(
+            store.get_host(&x.id).unwrap().unwrap().group_id.as_deref(),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn merging_a_tag_moves_it_onto_every_host_once() {
+        let (_dir, store) = temp_store();
+        store.save_tag(&tag("old", "Prod")).unwrap();
+        store.save_tag(&tag("new", "prod")).unwrap();
+        store.save_tag(&tag("other", "lab")).unwrap();
+        let mut a = sample_host("A", "10.0.0.1");
+        a.tags = vec!["old".into(), "other".into()];
+        let mut b = sample_host("B", "10.0.0.2");
+        b.tags = vec!["old".into(), "new".into()];
+        let mut c = sample_host("C", "10.0.0.3");
+        c.tags = vec!["other".into()];
+        for h in [&a, &b, &c] {
+            store.save_host(h).unwrap();
+        }
+
+        assert_eq!(store.merge_tag("old", "new").unwrap(), 2);
+
+        assert_eq!(
+            store.get_host(&a.id).unwrap().unwrap().tags,
+            vec!["new".to_string(), "other".to_string()]
+        );
+        assert_eq!(
+            store.get_host(&b.id).unwrap().unwrap().tags,
+            vec!["new".to_string()]
+        );
+        assert_eq!(
+            store.get_host(&c.id).unwrap().unwrap().tags,
+            vec!["other".to_string()]
+        );
+        assert!(store.list_tags().unwrap().iter().all(|t| t.id != "old"));
+        assert!(store.merge_tag("new", "new").is_err());
+        assert!(store.merge_tag("new", "gone").is_err());
+        assert_eq!(store.list_tags().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn deleting_a_used_tag_keeps_the_hosts() {
+        let (_dir, store) = temp_store();
+        store.save_tag(&tag("t1", "prod")).unwrap();
+        let mut a = sample_host("A", "10.0.0.1");
+        a.tags = vec!["t1".into()];
+        store.save_host(&a).unwrap();
+        store.delete_tag("t1").unwrap();
+        let got = store.get_host(&a.id).unwrap().unwrap();
+        assert!(got.tags.is_empty());
+        assert_eq!(store.list_hosts().unwrap().len(), 1);
     }
 
     #[test]

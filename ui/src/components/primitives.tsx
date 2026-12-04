@@ -141,6 +141,29 @@ export function ContextMenu({
     });
   }, [x, y]);
 
+  // The first item takes the focus, so a menu opened from the keyboard can be
+  // used from the keyboard: arrows move, Enter picks, Escape closes.
+  useEffect(() => {
+    ref.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  }, []);
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+    if (items.length === 0) return;
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? items.length - 1
+          : e.key === "ArrowDown"
+            ? (at + 1) % items.length
+            : (at - 1 + items.length) % items.length;
+    items[next].focus();
+  };
+
   useEffect(() => {
     const close = (): void => onClose();
     const key = (e: KeyboardEvent): void => {
@@ -163,6 +186,7 @@ export function ContextMenu({
       className="fade-in fixed z-50 min-w-44 rounded-md border border-subtle bg-raised p-1 shadow-(--shadow-pop)"
       style={{ left: pos.x, top: pos.y }}
       onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={onKeyDown}
     >
       {items.map((item, i) => (
         <div key={`${item.label}-${i}`}>

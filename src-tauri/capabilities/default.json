@@ -38,6 +38,8 @@
     "allow-set-hosts-group",
     "allow-add-tag-to-hosts",
     "allow-remove-tag-from-hosts",
+    "allow-merge-group",
+    "allow-merge-tag",
     "allow-list-history",
     "allow-get-thumbnail",
     "allow-get-app-setting",

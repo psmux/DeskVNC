@@ -126,6 +126,8 @@ fn main() {
             "set_hosts_group",
             "add_tag_to_hosts",
             "remove_tag_from_hosts",
+            "merge_group",
+            "merge_tag",
             "list_history",
             "get_thumbnail",
             "get_app_setting",

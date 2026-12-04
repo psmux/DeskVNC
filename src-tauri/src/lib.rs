@@ -254,6 +254,8 @@ pub fn run() {
             commands::hosts::set_hosts_group,
             commands::hosts::add_tag_to_hosts,
             commands::hosts::remove_tag_from_hosts,
+            commands::hosts::merge_group,
+            commands::hosts::merge_tag,
             commands::hosts::list_history,
             commands::hosts::get_thumbnail,
             commands::about::about_info,

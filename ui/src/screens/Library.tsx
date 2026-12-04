@@ -15,7 +15,7 @@ import { useSettings, MAX_QUICK_CONNECT_HISTORY, type SortKey } from "../state/S
 import { useToasts } from "../state/ToastContext";
 import { saveCredentials } from "../lib/credentialStore";
 import { devSessionId } from "../lib/devSession";
-import type { DiscoveredHost, HostGroup, HostProfile, ProtocolKind } from "../lib/types";
+import type { DiscoveredHost, HostGroup, HostProfile, HostTag, ProtocolKind } from "../lib/types";
 import { serializeRdpSettings } from "../lib/rdp";
 import { discoveredEndpoint } from "../lib/address";
 import { serializeSshSettings } from "../lib/ssh";
@@ -59,6 +59,8 @@ import { storeMacSessionPref } from "../lib/macSession";
 import { loadRdpDefaults } from "../lib/rdpDefaults";
 import { draftFromRdpImport } from "../lib/rdpImport";
 import { QuickConnect } from "../components/QuickConnect";
+import { NameDialog } from "../components/GroupTagDialogs";
+import { useGroupTagEditing } from "../hooks/useGroupTagEditing";
 import {
   HOST_AUTOSAVED_EVENT,
   SESSION_CONNECTED_EVENT,
@@ -70,7 +72,7 @@ import {
   type HostAutoSavedPayload,
   type SessionConnectedPayload,
 } from "../lib/autoSave";
-import { ContextMenu, Dialog, EmptyState, Select, TileSkeleton, type MenuItem } from "../components/primitives";
+import { ContextMenu, EmptyState, Select, TileSkeleton, type MenuItem } from "../components/primitives";
 import {
   IconActivity,
   IconGrid,
@@ -104,6 +106,13 @@ interface GroupMenuState {
   x: number;
   y: number;
   group: HostGroup;
+}
+
+/** Secondary click on a tag in the sidebar, or a click on one while editing tags. */
+interface TagMenuState {
+  x: number;
+  y: number;
+  tag: HostTag;
 }
 
 /**
@@ -157,6 +166,12 @@ export function Library({
   const [activeTagIds, setActiveTagIds] = useState<Set<string>>(new Set());
   const [tagMode, setTagMode] = useState<"and" | "or">("or");
   const [namePrompt, setNamePrompt] = useState<"group" | "tag" | null>(null);
+  const [tagMenu, setTagMenu] = useState<TagMenuState | null>(null);
+  const { groupItems, tagItems, dialogs: groupTagDialogs } = useGroupTagEditing({
+    selection,
+    setSelection,
+    setActiveTagIds,
+  });
   const searchRef = useRef<HTMLInputElement>(null);
   const quickConnectRef = useRef<HTMLInputElement>(null);
 
@@ -511,9 +526,9 @@ export function Library({
           },
         });
       }
-      return items;
+      return [...items, ...groupItems(group)];
     },
-    [openGroupAsGrid, saveLayoutToGroup, activeTabId, push, t],
+    [openGroupAsGrid, saveLayoutToGroup, activeTabId, groupItems, push, t],
   );
 
   /** Most recent first, no duplicates, oldest dropped past the cap. */
@@ -781,7 +796,9 @@ export function Library({
    */
   const selectionKeys = useRef({ overlaid: false, hasSelection: false });
   selectionKeys.current = {
-    overlaid: hostDialog !== null || paletteOpen || namePrompt !== null || ctxMenu !== null,
+    overlaid:
+      hostDialog !== null || paletteOpen || namePrompt !== null || ctxMenu !== null ||
+      groupMenu !== null || tagMenu !== null || groupTagDialogs !== null,
     hasSelection: selectedIds.size > 0,
   };
 
@@ -1448,6 +1465,7 @@ export function Library({
           onNewTag={() => setNamePrompt("tag")}
           onOpenPreferences={onOpenPreferences}
           onGroupContextMenu={(group, x, y) => setGroupMenu({ group, x, y })}
+          onTagContextMenu={(tag, x, y) => setTagMenu({ tag, x, y })}
           dragging={drag !== null}
           dropOverKey={drag?.over ?? null}
         />
@@ -1614,6 +1632,15 @@ export function Library({
           onClose={() => setGroupMenu(null)}
         />
       ) : null}
+      {tagMenu ? (
+        <ContextMenu
+          x={tagMenu.x}
+          y={tagMenu.y}
+          items={tagItems(tagMenu.tag)}
+          onClose={() => setTagMenu(null)}
+        />
+      ) : null}
+      {groupTagDialogs}
       {paletteOpen ? (
         <CommandPalette
           hosts={hosts}
@@ -1632,7 +1659,7 @@ export function Library({
         />
       ) : null}
       {namePrompt ? (
-        <NamePromptDialog
+        <NameDialog
           kind={namePrompt}
           onSubmit={(name, color) => {
             const kind = namePrompt;
@@ -1868,70 +1895,5 @@ function RowBandwidth({
     <span className="ml-2 whitespace-nowrap text-2xs text-tertiary [font-variant-numeric:tabular-nums]">
       ↓ {formatBps(bandwidth.rx)} ↑ {formatBps(bandwidth.tx)}
     </span>
-  );
-}
-
-// ------------------------------------------------------------- name prompt
-
-const TAG_COLORS = ["#e5544b", "#e5a53a", "#34c26b", "#4f8ef7", "#8a63e8", "#e560a8"];
-
-function NamePromptDialog({
-  kind,
-  onSubmit,
-  onClose,
-}: {
-  kind: "group" | "tag";
-  onSubmit: (name: string, color: string) => void;
-  onClose: () => void;
-}): ReactNode {
-  const [name, setName] = useState("");
-  const [color, setColor] = useState(TAG_COLORS[3]);
-  const t = useT();
-  return (
-    <Dialog title={kind === "group" ? t("New Group") : t("New Tag")} onClose={onClose} width={400}>
-      <form
-        className="space-y-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (name.trim()) onSubmit(name.trim(), color);
-        }}
-      >
-        <input
-          data-autofocus
-          className="field"
-          placeholder={kind === "group" ? t("Office") : t("prod")}
-          aria-label={kind === "group" ? t("Group name") : t("Tag name")}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        {kind === "tag" ? (
-          <div className="flex gap-2" role="radiogroup" aria-label={t("Tag color")}>
-            {TAG_COLORS.map((c) => (
-              <button
-                key={c}
-                type="button"
-                role="radio"
-                aria-checked={color === c}
-                aria-label={t("Color {color}", { color: c })}
-                className={classNames(
-                  "h-6 w-6 rounded-full border-2",
-                  color === c ? "border-primary" : "border-transparent",
-                )}
-                style={{ background: c }}
-                onClick={() => setColor(c)}
-              />
-            ))}
-          </div>
-        ) : null}
-        <div className="flex justify-end gap-2.5">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            {t("Cancel")}
-          </button>
-          <button type="submit" className="btn-primary" disabled={!name.trim()}>
-            {t("Create")}
-          </button>
-        </div>
-      </form>
-    </Dialog>
   );
 }
