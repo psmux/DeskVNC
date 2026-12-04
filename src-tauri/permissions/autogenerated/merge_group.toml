@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-merge-group"
+description = "Enables the merge_group command without any pre-configured scope."
+commands.allow = ["merge_group"]
+
+[[permission]]
+identifier = "deny-merge-group"
+description = "Denies the merge_group command without any pre-configured scope."
+commands.deny = ["merge_group"]

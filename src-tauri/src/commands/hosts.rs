@@ -141,6 +141,32 @@ pub async fn remove_tag_from_hosts(
     super::blocking(move || store.remove_tag_from_hosts(&host_ids, &tag_id)).await
 }
 
+/// Remove a group and move its hosts into `into`, or out of every group
+/// when `into` is `None`. Used both for "rename onto an existing group"
+/// (a merge) and for deleting a group that still holds hosts. Returns how
+/// many hosts moved. See `Store::merge_group`.
+#[tauri::command]
+pub async fn merge_group(
+    state: State<'_, AppState>,
+    group_id: String,
+    into: Option<String>,
+) -> Result<usize, String> {
+    let store = state.store.clone();
+    super::blocking(move || store.merge_group(&group_id, into.as_deref())).await
+}
+
+/// Remove a tag and put `into` on every host that carried it. Returns how
+/// many hosts carried it. See `Store::merge_tag`.
+#[tauri::command]
+pub async fn merge_tag(
+    state: State<'_, AppState>,
+    tag_id: String,
+    into: String,
+) -> Result<usize, String> {
+    let store = state.store.clone();
+    super::blocking(move || store.merge_tag(&tag_id, &into)).await
+}
+
 /// Connection history, newest first. `host_id = None` means all hosts.
 #[tauri::command]
 pub async fn list_history(
