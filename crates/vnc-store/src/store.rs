@@ -654,14 +654,18 @@ impl Store {
     /// move up one level instead, to the parent `from` had.
     pub fn merge_group(&self, from: &str, into: Option<&str>) -> Result<usize> {
         if into == Some(from) {
-            return Err(Error::InvalidData("a group cannot be merged into itself".into()));
+            return Err(Error::InvalidData(
+                "a group cannot be merged into itself".into(),
+            ));
         }
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let parents: std::collections::HashMap<String, Option<String>> = {
             let mut stmt = tx.prepare("SELECT id, parent_id FROM groups")?;
             let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows.into_iter().collect()
         };
@@ -718,13 +722,17 @@ impl Store {
     /// already had both ends up with `into` once.
     pub fn merge_tag(&self, from: &str, into: &str) -> Result<usize> {
         if from == into {
-            return Err(Error::InvalidData("a tag cannot be merged into itself".into()));
+            return Err(Error::InvalidData(
+                "a tag cannot be merged into itself".into(),
+            ));
         }
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         for id in [from, into] {
             let known: i64 =
-                tx.query_row("SELECT count(*) FROM tags WHERE id = ?1", [id], |r| r.get(0))?;
+                tx.query_row("SELECT count(*) FROM tags WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })?;
             if known == 0 {
                 return Err(Error::InvalidData(format!("no such tag: {id}")));
             }
@@ -1512,8 +1520,14 @@ mod tests {
         assert_eq!(store.merge_group("a", Some("b")).unwrap(), 1);
 
         assert_eq!(store.list_hosts().unwrap().len(), 3, "no host is deleted");
-        assert_eq!(store.get_host(&x.id).unwrap().unwrap().group_id.as_deref(), Some("b"));
-        assert_eq!(store.get_host(&y.id).unwrap().unwrap().group_id.as_deref(), Some("b"));
+        assert_eq!(
+            store.get_host(&x.id).unwrap().unwrap().group_id.as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            store.get_host(&y.id).unwrap().unwrap().group_id.as_deref(),
+            Some("b")
+        );
         assert_eq!(
             store.get_host(&z.id).unwrap().unwrap().group_id.as_deref(),
             Some("a1"),
@@ -1522,15 +1536,23 @@ mod tests {
         let groups = store.list_groups().unwrap();
         assert!(groups.iter().all(|g| g.id != "a"));
         let rack = groups.iter().find(|g| g.id == "a1").unwrap();
-        assert_eq!(rack.parent_id.as_deref(), Some("b"), "the subgroup moves under the target");
+        assert_eq!(
+            rack.parent_id.as_deref(),
+            Some("b"),
+            "the subgroup moves under the target"
+        );
     }
 
     #[test]
     fn deleting_a_group_to_no_group_ungroups_its_hosts_and_lifts_subgroups_one_level() {
         let (_dir, store) = temp_store();
         store.save_group(&group("top", "Sites", None)).unwrap();
-        store.save_group(&group("mid", "East", Some("top"))).unwrap();
-        store.save_group(&group("low", "Rack", Some("mid"))).unwrap();
+        store
+            .save_group(&group("mid", "East", Some("top")))
+            .unwrap();
+        store
+            .save_group(&group("low", "Rack", Some("mid")))
+            .unwrap();
         let mut x = sample_host("X", "10.0.0.1");
         x.group_id = Some("mid".into());
         store.save_host(&x).unwrap();
@@ -1538,7 +1560,12 @@ mod tests {
         assert_eq!(store.merge_group("mid", None).unwrap(), 1);
 
         assert_eq!(store.get_host(&x.id).unwrap().unwrap().group_id, None);
-        let low = store.list_groups().unwrap().into_iter().find(|g| g.id == "low").unwrap();
+        let low = store
+            .list_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.id == "low")
+            .unwrap();
         assert_eq!(low.parent_id.as_deref(), Some("top"));
     }
 
@@ -1554,7 +1581,10 @@ mod tests {
         let groups = store.list_groups().unwrap();
         let a1 = groups.iter().find(|g| g.id == "a1").unwrap();
         let a2 = groups.iter().find(|g| g.id == "a2").unwrap();
-        assert_eq!(a1.parent_id, None, "a1 holds the target, so it moves up instead");
+        assert_eq!(
+            a1.parent_id, None,
+            "a1 holds the target, so it moves up instead"
+        );
         assert_eq!(a2.parent_id.as_deref(), Some("a1"));
     }
 
@@ -1570,7 +1600,10 @@ mod tests {
         assert!(store.merge_group("a", Some("missing")).is_err());
         assert!(store.merge_group("missing", None).is_err());
         assert_eq!(store.list_groups().unwrap().len(), 1);
-        assert_eq!(store.get_host(&x.id).unwrap().unwrap().group_id.as_deref(), Some("a"));
+        assert_eq!(
+            store.get_host(&x.id).unwrap().unwrap().group_id.as_deref(),
+            Some("a")
+        );
     }
 
     #[test]
@@ -1595,8 +1628,14 @@ mod tests {
             store.get_host(&a.id).unwrap().unwrap().tags,
             vec!["new".to_string(), "other".to_string()]
         );
-        assert_eq!(store.get_host(&b.id).unwrap().unwrap().tags, vec!["new".to_string()]);
-        assert_eq!(store.get_host(&c.id).unwrap().unwrap().tags, vec!["other".to_string()]);
+        assert_eq!(
+            store.get_host(&b.id).unwrap().unwrap().tags,
+            vec!["new".to_string()]
+        );
+        assert_eq!(
+            store.get_host(&c.id).unwrap().unwrap().tags,
+            vec!["other".to_string()]
+        );
         assert!(store.list_tags().unwrap().iter().all(|t| t.id != "old"));
         assert!(store.merge_tag("new", "new").is_err());
         assert!(store.merge_tag("new", "gone").is_err());
