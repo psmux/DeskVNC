@@ -3478,7 +3478,12 @@ mod pin_store_tests {
     fn only_a_redirected_rdp_key_is_kept_out_of_the_store() {
         assert!(keeps_pin_of_dialled_address(true, PinScheme::RdpTls));
         assert!(!keeps_pin_of_dialled_address(false, PinScheme::RdpTls));
-        for scheme in [PinScheme::RdgTls, PinScheme::Tls, PinScheme::Ra2, PinScheme::AppleRsa] {
+        for scheme in [
+            PinScheme::RdgTls,
+            PinScheme::Tls,
+            PinScheme::Ra2,
+            PinScheme::AppleRsa,
+        ] {
             assert!(!keeps_pin_of_dialled_address(true, scheme), "{scheme}");
         }
     }

@@ -212,8 +212,11 @@ impl Ask {
 
     /// Keys trusted for a machine earlier in a chain of redirections.
     pub fn vouch(&mut self, scheme: PinScheme, fingerprints: impl IntoIterator<Item = String>) {
-        self.vouched
-            .extend(fingerprints.into_iter().map(|fingerprint| (scheme, fingerprint)));
+        self.vouched.extend(
+            fingerprints
+                .into_iter()
+                .map(|fingerprint| (scheme, fingerprint)),
+        );
     }
 
     /// Whether `fingerprint` is a key [`Ask::vouch`] recorded under `scheme`.

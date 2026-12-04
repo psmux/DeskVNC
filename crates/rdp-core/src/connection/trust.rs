@@ -135,7 +135,7 @@ async fn ask(
     certificate: Option<&vnc_transport::CertificateDigests>,
     asked_scheme: PinScheme,
     events: &mpsc::Sender<SessionEvent>,
-    mut prompt: Prompt<'_>,
+    prompt: Prompt<'_>,
 ) -> Result<()> {
     // A machine a redirection sent us to, presenting the very key the user
     // already trusted for the machine that sent us. Same private key, same
@@ -443,7 +443,9 @@ mod tests {
 
         let (tx, mut commands) = mpsc::channel(8);
         let cancel = CancellationToken::new();
-        tx.send(ClientCommand::CancelCredentials).await.expect("send");
+        tx.send(ClientCommand::CancelCredentials)
+            .await
+            .expect("send");
         let mut chain = Ask::new();
         let err = review_change(
             "AA",
@@ -461,11 +463,18 @@ mod tests {
         assert!(matches!(err, RdpError::CertificateUntrusted(_)), "{err}");
         assert!(matches!(
             rx.recv().await,
-            Some(SessionEvent::CertificatePrompt { is_change: true, .. })
+            Some(SessionEvent::CertificatePrompt {
+                is_change: true,
+                ..
+            })
         ));
         let mut pins = remote_core::CertPins::one(PinScheme::RdpTls, "AA");
         chain.pin_trusted(&mut pins);
-        assert_eq!(pins.for_scheme(PinScheme::RdpTls), Some("AA"), "nothing replaced");
+        assert_eq!(
+            pins.for_scheme(PinScheme::RdpTls),
+            Some("AA"),
+            "nothing replaced"
+        );
 
         // Spend the rest of the budget, then the next change is not asked about.
         while chain.may_review_change() {}

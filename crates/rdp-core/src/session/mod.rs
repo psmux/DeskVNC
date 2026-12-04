@@ -228,7 +228,11 @@ impl Continuity {
     /// one, is the same machine before and after, so its pin stays.
     pub fn leave_for_redirect(&mut self, options: &mut ConnectOptions) {
         let scheme = remote_core::PinScheme::RdpTls;
-        for pins in [&mut options.cert_pins, &mut self.trusted, &mut self.replaced] {
+        for pins in [
+            &mut options.cert_pins,
+            &mut self.trusted,
+            &mut self.replaced,
+        ] {
             if let Some(pin) = pins.for_scheme(scheme).map(str::to_owned) {
                 let known = vnc_transport::normalize_fingerprint(&pin);
                 if !self
@@ -458,7 +462,9 @@ mod tests {
                     .cert_pins
                     .set(PinScheme::RdpTls, Some(BROKER_KEY.into()));
             } else {
-                carry.trusted.set(PinScheme::RdpTls, Some(BROKER_KEY.into()));
+                carry
+                    .trusted
+                    .set(PinScheme::RdpTls, Some(BROKER_KEY.into()));
             }
             // An RD Gateway in front is the same machine before and after.
             options
@@ -514,7 +520,10 @@ mod tests {
         let mut ask = crate::connection::Ask::new();
         ask.vouch(PinScheme::RdpTls, carry.vouched.iter().cloned());
         // Stored with or without colons, in either case.
-        assert!(ask.vouches(PinScheme::RdpTls, &BROKER_KEY.replace(':', "").to_lowercase()));
+        assert!(ask.vouches(
+            PinScheme::RdpTls,
+            &BROKER_KEY.replace(':', "").to_lowercase()
+        ));
         assert!(!ask.vouches(PinScheme::RdpTls, "C0:FF:EE:00"));
         assert!(
             !ask.vouches(PinScheme::RdgTls, BROKER_KEY),
@@ -538,7 +547,10 @@ mod tests {
         ask.pin_replaced(&mut carry.replaced);
 
         let next = carry.dial_options(&profile);
-        assert_eq!(next.cert_pins.for_scheme(PinScheme::RdpTls), Some("C0:FF:EE"));
+        assert_eq!(
+            next.cert_pins.for_scheme(PinScheme::RdpTls),
+            Some("C0:FF:EE")
+        );
     }
 
     /// The handle carries the protocol so the shell can route a command

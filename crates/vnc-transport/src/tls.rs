@@ -56,8 +56,8 @@ use tokio_rustls::TlsConnector;
 use rdp_pdu::asn1::der;
 
 use crate::{
-    display_fingerprint, format_fingerprint, normalize_fingerprint, BoxedStream, Result, Stream, TransportError,
-    TrustDecision,
+    display_fingerprint, format_fingerprint, normalize_fingerprint, BoxedStream, Result, Stream,
+    TransportError, TrustDecision,
 };
 
 /// Install the process-wide rustls crypto provider exactly once.

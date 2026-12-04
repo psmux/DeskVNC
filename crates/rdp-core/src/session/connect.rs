@@ -104,7 +104,10 @@ pub async fn run_once(
 
     let dial = carry.dial_options(options);
     let mut ask = connection::Ask::new();
-    ask.vouch(remote_core::PinScheme::RdpTls, carry.vouched.iter().cloned());
+    ask.vouch(
+        remote_core::PinScheme::RdpTls,
+        carry.vouched.iter().cloned(),
+    );
     let established = establish(&dial, &opts, arc, events, commands, cancel, &mut ask).await;
     // Kept whatever happened next, because the supervisor may well dial
     // again after a failure that came after the approval.
