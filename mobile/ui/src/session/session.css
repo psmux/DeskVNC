@@ -92,8 +92,13 @@
 }
 
 .dv-session.kb-tight .dv-s-keybar-tabs,
-.dv-session.kb-tight .dv-s-toolbar:not(.is-open),
 .dv-session.kb-tight .dv-s-quality {
+  display: none;
+}
+
+/* The connection badge steps aside with the quiet toolbar, unless the
+   connection is not good. */
+.dv-s-quality.is-quiet.level-good {
   display: none;
 }
 
@@ -287,6 +292,49 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/*
+ * Quiet: the pill shrinks to a small tab against the top edge, so it covers
+ * a sliver of the computer's screen. The button stays big enough for a
+ * finger; only the tab drawn inside it is small.
+ */
+.dv-s-toolbar.is-quiet {
+  top: var(--s-safe-t);
+}
+
+.dv-s-toolbar.is-quiet .dv-s-handle {
+  position: relative;
+  isolation: isolate;
+  min-height: 34px;
+  min-width: 72px;
+  padding: 0 24px 10px;
+  justify-content: center;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  opacity: 0.85;
+}
+
+.dv-s-toolbar.is-quiet .dv-s-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 14px 8px;
+  z-index: -1;
+  border: 1px solid var(--s-line);
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+  background: color-mix(in srgb, var(--s-surface) 72%, transparent);
+}
+
+.dv-s-toolbar.is-quiet .dv-s-handle-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 
 .dv-s-tools {
@@ -804,6 +852,34 @@
 
 .dv-s-cards.pointers .dv-s-card strong {
   font-size: var(--text-footnote, 13px);
+}
+
+/* Three words to pick one of: full screen, extra keys. */
+.dv-s-choice {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--s-line);
+  border-radius: 16px;
+  background: var(--s-surface-2);
+}
+
+.dv-s-choice button {
+  flex: 1;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--s-ink-dim);
+  font-size: var(--text-footnote, 13px);
+  font-weight: 600;
+}
+
+.dv-s-choice button.is-on {
+  background: color-mix(in srgb, var(--s-accent) 22%, var(--s-surface));
+  color: var(--s-ink);
+  box-shadow: inset 0 0 0 2px var(--s-accent);
 }
 
 .dv-s-note {

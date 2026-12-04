@@ -5,6 +5,7 @@ import type { TouchMode } from "../input/gestures";
 import { LEVEL_WORDS, formatSpeed, qualityLevel, routeWords } from "../status";
 import { POINTER_STYLES, type PointerStyle } from "../pointerStyle";
 import { SCREEN_FITS, type ScreenFit } from "../screenFit";
+import { FULL_SCREENS, KEY_BAR_SHOWS, type FullScreen, type KeyBarShow } from "../chrome";
 import { ModePicture } from "./art";
 import { PointerArt } from "./PointerArt";
 import { ScreenFitArt } from "./ScreenFitArt";
@@ -16,18 +17,26 @@ export function ModeSheet({
   mode,
   pointer,
   screenFit,
+  fullScreen,
+  keyBar,
   onPick,
   onPointer,
   onScreenFit,
+  onFullScreen,
+  onKeyBar,
   onClose,
   onShowTips,
 }: {
   mode: TouchMode;
   pointer: PointerStyle;
   screenFit: ScreenFit;
+  fullScreen: FullScreen;
+  keyBar: KeyBarShow;
   onPick(m: TouchMode): void;
   onPointer(p: PointerStyle): void;
   onScreenFit(f: ScreenFit): void;
+  onFullScreen(f: FullScreen): void;
+  onKeyBar(k: KeyBarShow): void;
   onClose(): void;
   onShowTips(): void;
 }) {
@@ -89,10 +98,29 @@ export function ModeSheet({
         ))}
       </div>
       <p className="dv-s-note">{SCREEN_FITS.find((f) => f.value === screenFit)?.text}. Pinch to zoom from any of them.</p>
+      <p className="dv-s-subhead">Full screen</p>
+      <Choice label="Full screen" options={FULL_SCREENS} value={fullScreen} onPick={onFullScreen} />
+      <p className="dv-s-note">{FULL_SCREENS.find((f) => f.value === fullScreen)?.text}.</p>
+      <p className="dv-s-subhead">Extra keys</p>
+      <Choice label="Extra keys" options={KEY_BAR_SHOWS} value={keyBar} onPick={onKeyBar} />
+      <p className="dv-s-note">{KEY_BAR_SHOWS.find((k) => k.value === keyBar)?.text}.</p>
       <button type="button" className="dv-s-link" onClick={onShowTips}>
         Show me the gestures
       </button>
     </Sheet>
+  );
+}
+
+/** A row of three or so words to pick one of. */
+function Choice<T extends string>({ label, options, value, onPick }: { label: string; options: { value: T; label: string }[]; value: T; onPick(v: T): void }) {
+  return (
+    <div className="dv-s-choice" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className={value === o.value ? "is-on" : ""} onClick={() => onPick(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
   );
 }
 

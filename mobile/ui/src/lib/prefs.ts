@@ -9,6 +9,7 @@ import { useSyncExternalStore } from "react";
 import type { Quality } from "../api/contract";
 import type { PointerStyle } from "../session/pointerStyle";
 import type { ScreenFit } from "../session/screenFit";
+import type { FullScreen, KeyBarShow } from "../session/chrome";
 
 export type ThemeChoice = "system" | "light" | "dark";
 export type TouchMode = "trackpad" | "direct";
@@ -37,6 +38,10 @@ export interface Prefs {
   pointerStyle: PointerStyle;
   /** How the computer's screen sits on the phone's (session/screenFit.ts). */
   screenFit: ScreenFit;
+  /** When a session hides the status bar and navigation bar (session/chrome.ts). */
+  fullScreen: FullScreen;
+  /** When the row of extra keys shows (session/chrome.ts). */
+  keyBar: KeyBarShow;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -54,6 +59,8 @@ export const DEFAULT_PREFS: Prefs = {
   keyButtonPos: { edge: "right", y: 1 },
   pointerStyle: "ring",
   screenFit: "fit",
+  fullScreen: "sideways",
+  keyBar: "keyboard",
 };
 
 const KEY = "deskvnc.mobile.prefs";

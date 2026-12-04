@@ -1,6 +1,9 @@
 /**
- * The floating toolbar. Closed, it is a small pill at the top of the screen;
- * open, a card of big round buttons with a label under each.
+ * The floating toolbar. Closed, it is a pill with the computer's name at the
+ * top of the screen, which shrinks to a small tab after a few seconds so it
+ * covers next to nothing of the computer's screen (session/chrome.ts). A
+ * tap on either opens it: a card of big round buttons with a label under
+ * each.
  */
 import type { ReactNode } from "react";
 import type { TouchMode } from "../input/gestures";
@@ -24,6 +27,7 @@ export function Toolbar({
   keyboardOn,
   keysOn,
   hasClipboard,
+  quiet,
   onToggle,
   onAction,
 }: {
@@ -33,14 +37,16 @@ export function Toolbar({
   keyboardOn: boolean;
   keysOn: boolean;
   hasClipboard: boolean;
+  /** Closed and shrunk to the small tab. */
+  quiet?: boolean;
   onToggle(): void;
   onAction(a: ToolbarAction): void;
 }) {
   return (
-    <div className={`dv-s-toolbar${open ? " is-open" : ""}`}>
-      <button type="button" className="dv-s-handle" onClick={onToggle} aria-expanded={open} aria-label={open ? "Hide the toolbar" : "Show the toolbar"}>
+    <div className={`dv-s-toolbar${open ? " is-open" : ""}${quiet && !open ? " is-quiet" : ""}`}>
+      <button type="button" className="dv-s-handle" onClick={onToggle} aria-expanded={open} aria-label={open ? "Hide the toolbar" : `Show the toolbar for ${title}`}>
         <span className="dv-s-handle-title">{title}</span>
-        {open ? <IconChevronUp size={20} /> : <IconChevronDown size={20} />}
+        {open ? <IconChevronUp size={20} /> : <IconChevronDown size={quiet ? 16 : 20} />}
       </button>
       {open ? (
         <div className="dv-s-tools" role="toolbar" aria-label="Session tools">

@@ -13,6 +13,7 @@ import { setPrefs, usePrefs, type ThemeChoice, type TouchMode } from "../lib/pre
 import { POINTER_STYLES, sanitizePointerStyle, type PointerStyle } from "../session/pointerStyle";
 import { SCREEN_FITS, sanitizeScreenFit, type ScreenFit } from "../session/screenFit";
 import { ScreenFitArt } from "../session/ui/ScreenFitArt";
+import { FULL_SCREENS, KEY_BAR_SHOWS, sanitizeFullScreen, sanitizeKeyBar, type FullScreen, type KeyBarShow } from "../session/chrome";
 import { PointerArt } from "../session/ui/PointerArt";
 import { NameSheet } from "./Help";
 import { ScreenHeader, ScreenScroll } from "./layout";
@@ -201,6 +202,26 @@ export function Settings({ onShowWelcome }: { onShowWelcome: () => void }) {
             <p className="mt-2 px-1 text-footnote text-ink-dim">
               {SCREEN_FITS.find((f) => f.value === sanitizeScreenFit(prefs.screenFit))?.text}. You can change it during a session too, and pinch to zoom from any of them.
             </p>
+          </div>
+          <div className="border-t border-line p-3">
+            <p className="mb-2 px-1 font-semibold">Full screen</p>
+            <Segmented<FullScreen>
+              label="Full screen"
+              value={sanitizeFullScreen(prefs.fullScreen)}
+              onChange={(fullScreen) => setPrefs({ fullScreen })}
+              options={FULL_SCREENS.map((f) => ({ value: f.value, label: f.label }))}
+            />
+            <p className="mt-2 px-1 text-footnote text-ink-dim">{FULL_SCREENS.find((f) => f.value === sanitizeFullScreen(prefs.fullScreen))?.text}.</p>
+          </div>
+          <div className="border-t border-line p-3">
+            <p className="mb-2 px-1 font-semibold">Extra keys</p>
+            <Segmented<KeyBarShow>
+              label="Extra keys"
+              value={sanitizeKeyBar(prefs.keyBar)}
+              onChange={(keyBar) => setPrefs({ keyBar })}
+              options={KEY_BAR_SHOWS.map((k) => ({ value: k.value, label: k.label }))}
+            />
+            <p className="mt-2 px-1 text-footnote text-ink-dim">{KEY_BAR_SHOWS.find((k) => k.value === sanitizeKeyBar(prefs.keyBar))?.text}.</p>
           </div>
         </Group>
 
