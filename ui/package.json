@@ -1,7 +1,7 @@
 {
   "name": "deskvncviewer-ui",
   "private": true,
-  "version": "0.36.12",
+  "version": "0.36.13",
   "type": "module",
   "scripts": {
     "dev": "vite",

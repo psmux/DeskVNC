@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.36.13] (2026-12-05)
+
 ### Added
 
 * Groups and tags can now be renamed and deleted (#115). Each group in the
