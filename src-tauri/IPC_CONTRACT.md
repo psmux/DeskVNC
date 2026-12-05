@@ -1537,6 +1537,8 @@ survived a drop; creating one reports `false`.
 of problem and supply its own sentence. Matching on `reason` instead makes every
 copy edit a silent behaviour change. Known values: `ssh-timeout`,
 `ssh-auth-failed`, `ssh-key-unreadable`, `ssh-agent-unavailable`,
+`ssh-agent-declined` (an agent held the key and did not sign: its approval
+request was denied, it is locked, or it did not answer in time),
 `ssh-host-key-unknown`, `ssh-host-key-changed`, `ssh-host-key-rejected`,
 `ssh-connect-failed`, `ssh-pty-refused`, `ssh-shell-refused`,
 `ssh-shell-exited`, `ssh-detached`, `ssh-unresponsive`, `ssh-bad-config`.

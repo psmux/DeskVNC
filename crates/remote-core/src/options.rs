@@ -926,8 +926,8 @@ pub enum MultiplexerKind {
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum SshAuthKind {
-    /// ssh-agent, Pageant, or the Windows OpenSSH named pipe. The default,
-    /// because it is the only one that needs nothing stored.
+    /// An SSH agent, found as `SshAuth::Agent` in ssh-transport describes.
+    /// The default, because it is the only one that needs nothing stored.
     #[default]
     Agent,
     /// An account password, held in the keychain.

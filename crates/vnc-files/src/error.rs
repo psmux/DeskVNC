@@ -38,6 +38,10 @@ pub enum Error {
     #[error("no ssh agent is available: {0}")]
     Agent(String),
 
+    /// See `ssh_transport::Error::AgentDeclined`.
+    #[error("the ssh agent did not sign: {0}")]
+    AgentDeclined(String),
+
     /// First contact with this host: the UI must show a TOFU prompt and, if
     /// the user accepts, persist the pin and reconnect.
     #[error("the ssh host key for {} is not yet trusted", host_port(host, *port))]
@@ -102,6 +106,7 @@ impl From<ssh_transport::Error> for Error {
             T::Auth { user } => Error::Auth { user },
             T::Key { path, reason } => Error::Key { path, reason },
             T::Agent(m) => Error::Agent(m),
+            T::AgentDeclined(m) => Error::AgentDeclined(m),
             T::HostKeyUnknown {
                 host,
                 port,

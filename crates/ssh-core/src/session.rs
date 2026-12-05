@@ -364,14 +364,20 @@ async fn run_once(
             // An agent with no identities, or a refused method, is a reason
             // to try the next one rather than to give up. Only when nothing
             // is left is the user asked.
-            Err(ssh_transport::Error::Auth { .. } | ssh_transport::Error::Agent(_))
-                if !fallbacks.is_empty() =>
-            {
+            Err(
+                ssh_transport::Error::Auth { .. }
+                | ssh_transport::Error::Agent(_)
+                | ssh_transport::Error::AgentDeclined(_),
+            ) if !fallbacks.is_empty() => {
                 let next = fallbacks.pop_front().expect("checked non-empty");
                 tracing::debug!("ssh authentication did not succeed; trying the next method");
                 cfg.auth = next;
             }
-            Err(e @ (ssh_transport::Error::Auth { .. } | ssh_transport::Error::Agent(_))) => {
+            Err(
+                e @ (ssh_transport::Error::Auth { .. }
+                | ssh_transport::Error::Agent(_)
+                | ssh_transport::Error::AgentDeclined(_)),
+            ) => {
                 attempt += 1;
                 let hint = (!cfg.username.is_empty()).then(|| cfg.username.clone());
                 let Some((username, password)) = ask_for_credentials(

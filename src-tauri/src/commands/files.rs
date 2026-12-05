@@ -228,7 +228,7 @@ pub enum AuthKind {
     Stored,
     /// Use the given private key file with the stored passphrase.
     KeyFile,
-    /// ssh-agent / Pageant / Windows OpenSSH pipe.
+    /// An SSH agent, found as `ssh_transport::SshAuth::Agent` describes.
     Agent,
 }
 

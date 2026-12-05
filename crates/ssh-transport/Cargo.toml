@@ -30,4 +30,9 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
+tempfile = { workspace = true }
 serde_json = { workspace = true }
+# The in-process agent in `connect.rs`'s tests: russh's agent server takes a
+# stream of connections, and an RSA key for it is made fresh with `rand`.
+futures = { workspace = true }
+rand = { workspace = true }

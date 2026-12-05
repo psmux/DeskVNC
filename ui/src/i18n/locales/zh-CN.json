@@ -735,7 +735,7 @@
   "User": "用户",
   "User name": "用户名",
   "User name and password": "用户名和密码",
-  "Uses your running ssh-agent, Pageant, or the Windows OpenSSH pipe. Stores nothing.": "使用正在运行的 ssh-agent、Pageant 或 Windows OpenSSH 管道。不保存任何内容。",
+  "Uses your running SSH agent: ssh-agent, the Bitwarden desktop app's SSH agent, Pageant, or the Windows OpenSSH pipe. Stores nothing.": "使用正在运行的 SSH 代理：ssh-agent、Bitwarden 桌面应用的 SSH 代理、Pageant 或 Windows OpenSSH 管道。不保存任何内容。",
   "VNC / screen sharing": "VNC / 屏幕共享",
   "VNC password only": "仅 VNC 密码",
   "VeNCrypt (TLS + X.509)": "VeNCrypt（TLS + X.509）",

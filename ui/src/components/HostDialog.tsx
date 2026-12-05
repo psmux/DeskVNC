@@ -288,7 +288,9 @@ function sshAuthHint(kind: SshAuthKind): string {
     case "key-file":
       return t("A private key on this computer. It is read when you connect and never leaves this machine.");
     case "agent":
-      return t("Uses your running ssh-agent, Pageant, or the Windows OpenSSH pipe. Stores nothing.");
+      return t(
+        "Uses your running SSH agent: ssh-agent, the Bitwarden desktop app's SSH agent, Pageant, or the Windows OpenSSH pipe. Stores nothing.",
+      );
   }
 }
 

@@ -99,7 +99,9 @@ pub enum SshAuth {
         #[serde(default)]
         passphrase: Option<String>,
     },
-    /// ssh-agent (unix socket), Pageant or the Windows OpenSSH named pipe.
+    /// An SSH agent: whatever `SSH_AUTH_SOCK` names, the Bitwarden desktop
+    /// app's agent, Pageant or the Windows OpenSSH named pipe. Where each is
+    /// looked for, and in which order, is in `agent.rs`.
     Agent,
 }
 

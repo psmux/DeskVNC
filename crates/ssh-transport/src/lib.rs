@@ -56,6 +56,7 @@
 
 #![forbid(unsafe_code)]
 
+mod agent;
 pub mod config;
 pub mod connect;
 pub mod error;

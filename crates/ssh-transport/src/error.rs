@@ -35,6 +35,16 @@ pub enum Error {
     #[error("no ssh agent is available: {0}")]
     Agent(String),
 
+    /// An agent was there and held a key the server would have taken, and it
+    /// did not sign with it: the person dismissed its approval request, the
+    /// vault holding the key is locked, or it did not answer in time.
+    ///
+    /// Not [`Error::Agent`], whose sentence says there is no agent, and whose
+    /// advice ("start your agent") is wrong for somebody who has just clicked
+    /// "Deny" in Bitwarden.
+    #[error("the ssh agent did not sign: {0}")]
+    AgentDeclined(String),
+
     /// Trust-on-first-use: we have never seen this machine before. The shell
     /// prompts, persists the pin, and retries. Not a failure in itself.
     #[error("unknown ssh host key for {}: {key_type} {fingerprint}", crate::config::host_port(.host, *.port))]
@@ -100,6 +110,7 @@ impl Error {
             Error::Auth { .. }
                 | Error::Key { .. }
                 | Error::Agent(_)
+                | Error::AgentDeclined(_)
                 | Error::HostKeyUnknown { .. }
                 | Error::HostKeyChanged { .. }
                 | Error::HostKeyRejected
@@ -115,6 +126,7 @@ impl Error {
             Error::Auth { .. } => "ssh-auth-failed",
             Error::Key { .. } => "ssh-key-unreadable",
             Error::Agent(_) => "ssh-agent-unavailable",
+            Error::AgentDeclined(_) => "ssh-agent-declined",
             Error::HostKeyUnknown { .. } => "ssh-host-key-unknown",
             Error::HostKeyChanged { .. } => "ssh-host-key-changed",
             Error::HostKeyRejected => "ssh-host-key-rejected",
@@ -145,6 +157,7 @@ mod tests {
             Error::Timeout,
             Error::Auth { user: "u".into() },
             Error::Agent("none".into()),
+            Error::AgentDeclined("denied".into()),
             Error::HostKeyRejected,
             Error::Connect {
                 host: "h".into(),
@@ -159,6 +172,22 @@ mod tests {
                 "{e} is classified both ways"
             );
         }
+    }
+
+    /// An agent that said no is a person's decision, not a dropped
+    /// connection: it is never retried on its own, and the UI can tell it
+    /// apart from "there is no agent" by its symbol and by its sentence.
+    #[test]
+    fn an_agent_that_declined_is_not_an_agent_that_is_missing() {
+        let declined = Error::AgentDeclined("Bitwarden: the request was denied".into());
+        assert!(declined.needs_user_action());
+        assert!(!declined.is_transient());
+        assert_eq!(declined.symbol(), Some("ssh-agent-declined"));
+        assert!(!declined.to_string().contains("no ssh agent is available"));
+        assert_eq!(
+            Error::Agent("none".into()).symbol(),
+            Some("ssh-agent-unavailable")
+        );
     }
 
     #[test]
