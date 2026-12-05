@@ -6,12 +6,12 @@ pub mod credentials;
 pub mod facts;
 pub mod target;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use remote_core::driver::{OptionsMismatch, SessionGone};
 use remote_core::{
-    ClientCommand, ConnectOptions, ProtocolDriver, ProtocolKind, QualityPreset, SessionEvent,
-    SessionHandle,
+    ClientCommand, ConnectOptions, DecodedRect, ProtocolDriver, ProtocolKind, QualityPreset, Rect,
+    SessionEvent, SessionHandle,
 };
 use tokio::sync::mpsc;
 
@@ -41,6 +41,35 @@ pub fn start_session(
     let (events, receiver) = mpsc::channel(256);
     let handle = driver.spawn(id, options, events)?;
     Ok((handle, receiver))
+}
+
+/// Consume the updates that can join the picture the caller is assembling.
+/// A control event ends the batch and is returned for ordered processing.
+/// A fixed deadline bounds waiting for more updates. The count bounds all work.
+pub async fn extend_frame_batch(
+    events: &mut mpsc::Receiver<SessionEvent>,
+    remaining: usize,
+    wait: Duration,
+    mut apply: impl FnMut(&[DecodedRect], Rect),
+) -> Option<SessionEvent> {
+    let deadline = tokio::time::Instant::now() + wait;
+    for _ in 0..remaining {
+        let event = match events.try_recv() {
+            Ok(event) => event,
+            Err(mpsc::error::TryRecvError::Empty) if tokio::time::Instant::now() < deadline => {
+                match tokio::time::timeout_at(deadline, events.recv()).await {
+                    Ok(Some(event)) => event,
+                    _ => break,
+                }
+            }
+            Err(_) => break,
+        };
+        match event {
+            SessionEvent::FramebufferUpdate { rects, damage } => apply(&rects, damage),
+            barrier => return Some(barrier),
+        }
+    }
+    None
 }
 
 /// Stop requesting H.264 and ask the peer to replace any damage that was skipped.

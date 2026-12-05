@@ -3,17 +3,92 @@ use std::{sync::Arc, time::Duration};
 use remote_core::{
     credentials::{CredentialKind, CredentialRequest},
     driver::TrySendFailed,
-    ClientCommand, ConnectOptions, OptionsMismatch, ProtocolDriver, ProtocolKind, SessionEvent,
-    SessionHandle, SessionState,
+    ClientCommand, ConnectOptions, DecodedRect, OptionsMismatch, ProtocolDriver, ProtocolKind,
+    Rect, RectPayload, SessionEvent, SessionHandle, SessionState,
 };
 use remote_session::{
     credentials::{rdp_login_name, reprompt_after_failure, CredentialPrompt},
-    start_session, DriverRegistry,
+    extend_frame_batch, start_session, DriverRegistry,
 };
+use remote_video_render::Framebuffer;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 struct TestDriver;
+
+#[tokio::test]
+async fn frame_batch_combines_separately_delivered_strips_before_resize() {
+    let (sender, mut events) = mpsc::channel(8);
+    let strip = |y, red| {
+        let rect = Rect::new(0, y, 2, 1);
+        SessionEvent::FramebufferUpdate {
+            rects: vec![DecodedRect {
+                rect,
+                payload: RectPayload::Rgba([red, 0, 0, 255].repeat(2)),
+            }],
+            damage: rect,
+        }
+    };
+    sender.send(strip(0, 200)).await.unwrap();
+    let SessionEvent::FramebufferUpdate { rects, mut damage } = events.recv().await.unwrap() else {
+        panic!("initial strip expected");
+    };
+    let mut image = Framebuffer::new(2, 2);
+    image.apply(&rects[0]).unwrap();
+    assert_eq!(image.as_rgba()[8], 0);
+
+    let collect = extend_frame_batch(&mut events, 3, Duration::from_secs(1), |rects, rect| {
+        for update in rects {
+            image.apply(update).unwrap();
+        }
+        damage = damage.union(&rect);
+    });
+    let send_rest = async {
+        tokio::task::yield_now().await;
+        sender.send(strip(1, 200)).await.unwrap();
+        sender
+            .send(SessionEvent::DesktopResize {
+                width: 4,
+                height: 2,
+            })
+            .await
+            .unwrap();
+        sender.send(strip(1, 30)).await.unwrap();
+    };
+    let (barrier, ()) = tokio::join!(collect, send_rest);
+    assert!(matches!(
+        barrier,
+        Some(SessionEvent::DesktopResize {
+            width: 4,
+            height: 2
+        })
+    ));
+    assert_eq!(damage, Rect::new(0, 0, 2, 2));
+    assert_eq!(image.as_rgba(), [200, 0, 0, 255].repeat(4));
+    assert!(matches!(
+        events.try_recv(),
+        Ok(SessionEvent::FramebufferUpdate { .. })
+    ));
+}
+
+#[tokio::test]
+async fn frame_batch_respects_the_count_limit_and_zero_wait() {
+    let (sender, mut events) = mpsc::channel(2);
+    for _ in 0..2 {
+        sender
+            .send(SessionEvent::FramebufferUpdate {
+                rects: Vec::new(),
+                damage: Rect::new(0, 0, 1, 1),
+            })
+            .await
+            .unwrap();
+    }
+    let mut count = 0;
+    extend_frame_batch(&mut events, 1, Duration::ZERO, |_, _| count += 1).await;
+    assert_eq!(count, 1);
+    extend_frame_batch(&mut events, 2, Duration::ZERO, |_, _| count += 1).await;
+    assert_eq!(count, 2);
+}
 
 #[test]
 fn rejected_desktop_password_requests_a_fresh_prompt() {

@@ -185,6 +185,7 @@ pub fn command_name(command: &limb_core::ClientCommand) -> String {
         C::ClipboardText(_) => "clipboard text".to_string(),
         C::ClipboardRequest { .. } => "clipboard request".to_string(),
         C::SetQuality(_) => "set quality".to_string(),
+        C::Apple(_) => "apple session command".to_string(),
         C::RequestResize { width, height } => format!("request resize({width}x{height})"),
         C::Refresh => "refresh".to_string(),
         C::SetAlwaysRefresh(_) => "set always refresh".to_string(),

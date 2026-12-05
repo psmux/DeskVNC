@@ -193,6 +193,7 @@ impl Library {
                 ("Zoom In", Command::Zoom(1)),
                 ("Zoom Out", Command::Zoom(-1)),
                 ("Zoom to 100%", Command::Zoom(0)),
+                ("Pan with Pointer", Command::PanEdges),
             ],
             cx,
         );
@@ -201,16 +202,29 @@ impl Library {
             "session-quality",
             "activity",
             "Quality",
-            &[
-                ("Auto", Command::Quality(QualityPreset::Auto)),
-                ("Sharp", Command::Quality(QualityPreset::High)),
-                ("Balanced", Command::Quality(QualityPreset::Medium)),
-                ("Responsive", Command::Quality(QualityPreset::Low)),
-                (
-                    "Black & White",
-                    Command::Quality(QualityPreset::BlackAndWhite),
-                ),
-            ],
+            if viewer.presentation.apple_encoding.is_some() {
+                &[
+                    (
+                        "Adaptive",
+                        Command::AppleQuality(remote_core::AppleEncodingPreference::Auto),
+                    ),
+                    (
+                        "Full",
+                        Command::AppleQuality(remote_core::AppleEncodingPreference::ZlibFirst),
+                    ),
+                ]
+            } else {
+                &[
+                    ("Auto", Command::Quality(QualityPreset::Auto)),
+                    ("Sharp", Command::Quality(QualityPreset::High)),
+                    ("Balanced", Command::Quality(QualityPreset::Medium)),
+                    ("Responsive", Command::Quality(QualityPreset::Low)),
+                    (
+                        "Black & White",
+                        Command::Quality(QualityPreset::BlackAndWhite),
+                    ),
+                ]
+            },
             cx,
         );
         let keyboard = self.toolbar_menu(

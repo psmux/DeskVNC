@@ -9,14 +9,14 @@ use remote_video_decode::{CpuH264Decoder, H264AccessUnit, H264Error};
 
 use crate::Framebuffer;
 
-const MAX_DESKTOP_SIDE: u16 = 4096;
+const MAX_DESKTOP_PIXELS: usize = 32 * 1024 * 1024;
 const MAX_CONTEXTS: u32 = 64;
 // Two maximum-size coded pictures distributed across the live contexts.
 // Each decoder additionally owns a bounded reference-picture pool.
 const MAX_CODED_AREA: usize = 2 * 4096 * 2176;
 
 #[derive(Debug, thiserror::Error)]
-#[error("Software viewer limit is {MAX_DESKTOP_SIDE} pixels per axis. Received {width} x {height}")]
+#[error("Software viewer needs a nonempty desktop within its {MAX_DESKTOP_PIXELS}-pixel budget. Received {width} x {height}")]
 pub struct DesktopSizeError {
     width: u16,
     height: u16,
@@ -60,7 +60,10 @@ impl SoftwareDesktop {
     }
 
     pub fn resize(&mut self, width: u16, height: u16) -> Result<(), DesktopSizeError> {
-        if width == 0 || height == 0 || width > MAX_DESKTOP_SIDE || height > MAX_DESKTOP_SIDE {
+        if width == 0
+            || height == 0
+            || usize::from(width) * usize::from(height) > MAX_DESKTOP_PIXELS
+        {
             return Err(DesktopSizeError { width, height });
         }
         self.framebuffer.resize(width, height);
@@ -96,8 +99,7 @@ impl SoftwareDesktop {
                     }
                 }
             } else if !matches!(rect.payload, RectPayload::Jpeg(_))
-                || ((1..=MAX_DESKTOP_SIDE).contains(&rect.rect.width)
-                    && (1..=MAX_DESKTOP_SIDE).contains(&rect.rect.height))
+                || (rect.rect.area() > 0 && rect.rect.area() <= MAX_DESKTOP_PIXELS)
             {
                 // A failed JPEG tile is independent of every other rectangle.
                 update.changed |= self

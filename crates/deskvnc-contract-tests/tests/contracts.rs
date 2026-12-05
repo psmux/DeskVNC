@@ -17,6 +17,7 @@ mod remote_session_facts_contract;
 mod remote_terminal_contract;
 mod video_decode_contract;
 mod video_render_contract;
+mod vnc_apple_codecs_contract;
 mod vnc_presentation_contract;
 #[cfg(windows)]
 mod windows_video_contract;

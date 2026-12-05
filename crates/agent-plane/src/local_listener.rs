@@ -80,16 +80,23 @@ impl LocalListener {
 
     #[cfg(unix)]
     pub async fn accept(&mut self) -> io::Result<LocalStream> {
-        let (stream, _) = self.listener.accept().await?;
-        let peer = stream.peer_cred()?;
-        if peer.uid() != self.owner_uid {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the agent connection belongs to another user",
-            ));
+        loop {
+            let (stream, _) = self.listener.accept().await?;
+            let peer = match stream.peer_cred() {
+                // A short-lived client such as bind's liveness probe can close
+                // before macOS can read its credentials.
+                Err(error) if error.kind() == io::ErrorKind::NotConnected => continue,
+                result => result?,
+            };
+            if peer.uid() != self.owner_uid {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the agent connection belongs to another user",
+                ));
+            }
+            tracing::info!(uid = peer.uid(), "agent attached over dvvp.v1");
+            return Ok(stream);
         }
-        tracing::info!(uid = peer.uid(), "agent attached over dvvp.v1");
-        Ok(stream)
     }
 
     #[cfg(windows)]

@@ -203,17 +203,60 @@ pub fn set_mode(control: bool) -> [u8; 4] {
     [client_msg::SET_MODE, 0, 0, control as u8]
 }
 
-/// AutoFrameBufferUpdate (0x09) for the whole of every display.
+/// AutoFrameBufferUpdate (0x09) with server pushes disabled.
 pub fn auto_framebuffer_update(rect: Rect) -> [u8; 16] {
+    auto_framebuffer_update_with_interval(rect, u32::MAX)
+}
+
+/// Interval in microseconds after the last update finished. Zero lets the
+/// server send the next dirty region as soon as it has one.
+pub(crate) fn auto_framebuffer_update_with_interval(rect: Rect, interval: u32) -> [u8; 16] {
     let mut out = [0u8; 16];
     out[0] = client_msg::AUTO_FRAMEBUFFER_UPDATE;
     out[2..4].copy_from_slice(&1u16.to_be_bytes());
-    out[4..8].copy_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+    out[4..8].copy_from_slice(&interval.to_be_bytes());
     out[8..10].copy_from_slice(&rect.x.to_be_bytes());
     out[10..12].copy_from_slice(&rect.y.to_be_bytes());
     out[12..14].copy_from_slice(&rect.width.to_be_bytes());
     out[14..16].copy_from_slice(&rect.height.to_be_bytes());
     out
+}
+
+pub fn set_display(id: Option<u32>) -> [u8; 8] {
+    let mut message = [0x0d, u8::from(id.is_none()), 0, 0, 0, 0, 0, 0];
+    message[4..].copy_from_slice(&id.unwrap_or(0).to_be_bytes());
+    message
+}
+
+pub fn set_server_scaling(scale: f32) -> Option<[u8; 10]> {
+    if !scale.is_finite() || scale <= 0. || scale > 1. {
+        return None;
+    }
+    let mut message = [0; 10];
+    message[0] = 0x08;
+    message[2..].copy_from_slice(&f64::from(scale).to_be_bytes());
+    Some(message)
+}
+
+/// Send a precise wheel event using Apple's signed point deltas.
+pub fn scroll_event(x: u16, y: u16, dx: f32, dy: f32) -> Option<[u8; 58]> {
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0. && dy == 0.) {
+        return None;
+    }
+    let points = [-dx, dy].map(|delta| delta.clamp(-32767., 32767.));
+    let mut message = [0; 58];
+    message[..8].copy_from_slice(&[0x17, 0, 0, 54, 0, 1, 0, 11]);
+    for (axis, points) in points.into_iter().enumerate() {
+        let line = points / 10.;
+        let (short, fixed, point) = (8 + 2 * axis, 14 + 4 * axis, 26 + 4 * axis);
+        message[short..short + 2].copy_from_slice(&(line as i16).to_be_bytes());
+        message[fixed..fixed + 4].copy_from_slice(&((line * 65536.).round() as i32).to_be_bytes());
+        message[point..point + 4].copy_from_slice(&(points.round() as i32).to_be_bytes());
+    }
+    message[53] = 2;
+    message[54..56].copy_from_slice(&x.to_be_bytes());
+    message[56..58].copy_from_slice(&y.to_be_bytes());
+    Some(message)
 }
 
 /// AutoPasteboard (0x15): start (true) or stop clipboard syncing.
@@ -290,11 +333,13 @@ pub fn set_display_configuration(width: u16, height: u16, rotation: u32) -> Vec<
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutDisplay {
     pub id: u32,
-    /// Bounds in the global desktop, as sent.
+    /// Bounds in backing pixels.
     pub global: Rect,
-    /// The scaled (logical) bounds, as sent.
+    /// Bounds in logical points.
     pub scaled: Rect,
     pub flags: u32,
+    pub density: f32,
+    pub scale: f32,
 }
 
 impl LayoutDisplay {
@@ -303,19 +348,54 @@ impl LayoutDisplay {
     }
 }
 
+type DisplaySizes = ((u16, u16), (u16, u16));
+
 /// AppleDisplayLayout (0x451), parsed defensively.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayLayout {
     pub version: u16,
     pub displays: Vec<LayoutDisplay>,
-    /// The four u16 values before the display records, if present: by one
-    /// reading scaled width and height, then backing width and height.
+    /// Logical width and height followed by backing width and height, using
+    /// the geometry offset for the layout form received.
     pub leading: Option<[u16; 4]>,
+    reported_sizes: Option<DisplaySizes>,
+    /// `None` for a legacy layout, the all-displays sentinel for a combined viewport.
+    pub selection: Option<u32>,
 }
 
+pub const ALL_DISPLAYS: u32 = u32::MAX;
+
 impl DisplayLayout {
-    /// The display whose geometry the framebuffer follows: the main one, or
-    /// the first.
+    pub fn selected_display(&self) -> Option<u32> {
+        self.selection.filter(|id| *id != ALL_DISPLAYS)
+    }
+
+    fn visible_displays(&self) -> impl Iterator<Item = &LayoutDisplay> {
+        self.displays
+            .iter()
+            .filter(|display| self.selected_display().is_none_or(|id| display.id == id))
+    }
+
+    pub fn viewer_scale(&self, local_density: f32) -> Option<f32> {
+        self.selection?;
+        if !local_density.is_finite() || local_density <= 0. {
+            return None;
+        }
+        let visible = self.visible_displays();
+        if self.visible_displays().any(|d| d.density == 1.)
+            && self.visible_displays().any(|d| d.density > 1.)
+        {
+            return Some(1.);
+        }
+        let density = visible.map(|d| d.density).reduce(f32::max)?;
+        Some((local_density / density).min(1.))
+    }
+
+    pub fn confirmed_scale(&self) -> Option<f32> {
+        self.selection?;
+        self.visible_displays().next().map(|display| display.scale)
+    }
+    /// The main display, or the first when no main display is marked.
     pub fn main(&self) -> Option<&LayoutDisplay> {
         self.displays
             .iter()
@@ -323,10 +403,12 @@ impl DisplayLayout {
             .or(self.displays.first())
     }
 
-    /// `(backing, logical)` sizes. Rectangles arrive in backing pixels and
-    /// pointer positions are given in logical ones, and of the two sizes the
-    /// message carries the larger is the backing one (a HiDPI Mac doubles it).
-    pub fn sizes(&self) -> Option<((u16, u16), (u16, u16))> {
+    /// `(backing, logical)` sizes for the framebuffer currently on the wire.
+    /// Older layouts fall back to the main display's two reported sizes.
+    pub fn sizes(&self) -> Option<DisplaySizes> {
+        if let Some(sizes) = self.reported_sizes {
+            return Some(sizes);
+        }
         let d = self.main()?;
         let a = (d.global.width, d.global.height);
         let b = (d.scaled.width, d.scaled.height);
@@ -342,49 +424,95 @@ impl DisplayLayout {
 
 /// Parse the body of a 0x451 rectangle (after its u16 length).
 ///
-/// The layout as known is a 20 byte header and 56 bytes per display. The
-/// header's exact contents are disputed, so it is not relied on: the number
-/// of displays comes from the length, and the records are read from the end
-/// of the header.
+/// A v5 header with a matching display count carries the framebuffer size
+/// and the selected display. Keep the older header and bounds interpretation
+/// for layouts without that count.
 pub fn parse_display_layout(body: &[u8]) -> Result<DisplayLayout> {
-    const HEADER: usize = 18;
+    const MIN_HEADER: usize = 18;
+    const COUNTED_HEADER: usize = 20;
     const RECORD: usize = 56;
-    // With the u16 length counted the header is 20 bytes; without it, 18.
-    if body.len() < HEADER {
+    if body.len() < MIN_HEADER {
         return Err(VncError::Protocol(format!(
             "display layout of {} bytes is too short",
             body.len()
         )));
     }
-    let count = (body.len() - HEADER) / RECORD;
+    let count = (body.len() - MIN_HEADER) / RECORD;
     let start = body.len() - count * RECORD;
-    let version = u16::from_be_bytes([body[0], body[1]]);
-    let leading = (start >= 18).then(|| {
-        let g = &body[start - 8..start];
-        [
-            u16::from_be_bytes([g[0], g[1]]),
-            u16::from_be_bytes([g[2], g[3]]),
-            u16::from_be_bytes([g[4], g[5]]),
-            u16::from_be_bytes([g[6], g[7]]),
-        ]
-    });
     let u16_at = |r: &[u8], o: usize| u16::from_be_bytes([r[o], r[o + 1]]);
     let u32_at = |r: &[u8], o: usize| u32::from_be_bytes(r[o..o + 4].try_into().expect("four"));
-    let displays = body[start..]
+    let version = u16_at(body, 0);
+    let counted_v5 = version == 5
+        && start == COUNTED_HEADER
+        && count != 0
+        && usize::from(u16_at(body, 18)) == count;
+    let geometry_at = if counted_v5 { 2 } else { start - 8 };
+    let leading = Some([0, 2, 4, 6].map(|offset| u16_at(body, geometry_at + offset)));
+    let bounds = |r: &[u8], o: usize| {
+        let [a, b, c, d] = [
+            u16_at(r, o),
+            u16_at(r, o + 2),
+            u16_at(r, o + 4),
+            u16_at(r, o + 6),
+        ];
+        if counted_v5 {
+            // top, left, bottom, right
+            Rect::new(b, a, d.saturating_sub(b), c.saturating_sub(a))
+        } else {
+            Rect::new(a, b, c, d)
+        }
+    };
+    let (backing_at, logical_at) = if counted_v5 { (28, 20) } else { (20, 28) };
+    let density_at = |r: &[u8], offset: usize| {
+        let value = f64::from_be_bytes(r[offset..offset + 8].try_into().expect("eight")) as f32;
+        (value.is_finite() && value > 0.).then_some(value)
+    };
+    let displays: Vec<_> = body[start..]
         .as_chunks::<RECORD>()
         .0
         .iter()
-        .map(|r| LayoutDisplay {
-            id: u32_at(r, 16),
-            global: Rect::new(u16_at(r, 20), u16_at(r, 22), u16_at(r, 24), u16_at(r, 26)),
-            scaled: Rect::new(u16_at(r, 28), u16_at(r, 30), u16_at(r, 32), u16_at(r, 34)),
-            flags: u32_at(r, 36),
+        .map(|r| {
+            let global = bounds(r, backing_at);
+            let scaled = bounds(r, logical_at);
+            let scale = density_at(r, 8).filter(|scale| *scale <= 1.).unwrap_or(1.);
+            let density = density_at(r, 0)
+                .filter(|density| (1. ..=4.).contains(density))
+                .unwrap_or_else(|| {
+                    (f32::from(global.width) / f32::from(scaled.width.max(1)) / scale).clamp(1., 4.)
+                });
+            LayoutDisplay {
+                id: u32_at(r, 16),
+                global,
+                scaled,
+                flags: u32_at(r, 36),
+                density,
+                scale,
+            }
         })
         .collect();
+    let selection = counted_v5.then(|| u32_at(body, 10));
+    let reported_sizes = if let Some(selected) = selection {
+        let backing = (u16_at(body, 6), u16_at(body, 8));
+        let logical = displays
+            .iter()
+            .find(|display| display.id == selected)
+            .map(|display| (display.scaled.width, display.scaled.height))
+            .unwrap_or_else(|| (u16_at(body, 2), u16_at(body, 4)));
+        let logical = if logical.0 == 0 || logical.1 == 0 {
+            backing
+        } else {
+            logical
+        };
+        (backing.0 != 0 && backing.1 != 0).then_some((backing, logical))
+    } else {
+        None
+    };
     Ok(DisplayLayout {
         version,
         displays,
         leading,
+        reported_sizes,
+        selection,
     })
 }
 

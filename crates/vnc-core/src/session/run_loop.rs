@@ -570,6 +570,7 @@ pub(crate) struct RunLoop {
     decode_ms_tick: f32,
     rect_active_tick: Duration,
     rects_timed: u32,
+    mvs_decode_tick: Option<remote_core::RfbMvsDecodeTiming>,
     max_update_gap_tick: Option<Duration>,
     longest_update_tick: Option<remote_core::RfbUpdateSample>,
     max_delivery_tick: Option<Duration>,
@@ -779,6 +780,7 @@ impl RunLoop {
             decode_ms_tick: 0.0,
             rect_active_tick: Duration::ZERO,
             rects_timed: 0,
+            mvs_decode_tick: None,
             max_update_gap_tick: None,
             longest_update_tick: None,
             max_delivery_tick: None,
@@ -830,6 +832,20 @@ impl RunLoop {
         self.apple = Some(session);
     }
 
+    fn apple_push_active(&self) -> bool {
+        self.apple
+            .as_ref()
+            .is_some_and(|session| session.update_mode == remote_core::AppleUpdateMode::Push)
+    }
+
+    async fn arm_apple_updates(&mut self) -> Result<()> {
+        if let Some(session) = &self.apple {
+            let msg = crate::apple::update_delivery_message(self.full_rect(), session.update_mode);
+            self.send(&msg).await?;
+        }
+        Ok(())
+    }
+
     /// The pointer position to put on the wire for a framebuffer position.
     fn wire_pointer(&self, x: u16, y: u16) -> (u16, u16) {
         match &self.apple {
@@ -873,8 +889,98 @@ impl RunLoop {
         let full = self.full_rect();
         let msg = messages::framebuffer_update_request(false, full);
         self.send(&msg).await?;
-        let msg = crate::apple::wire::auto_framebuffer_update(full);
-        self.send(&msg).await?;
+        self.arm_apple_updates().await?;
+        if let Some(session) = self.apple.as_mut() {
+            session.receive_layout(layout);
+            let layout = session.layout.as_ref().expect("layout just received");
+            let state = remote_core::AppleDisplayState {
+                selected: layout.selected_display(),
+                displays: layout
+                    .displays
+                    .iter()
+                    .map(|display| remote_core::AppleDisplayInfo {
+                        id: display.id,
+                        backing: display.global,
+                        points: display.scaled,
+                        density: display.density,
+                        primary: display.is_main(),
+                    })
+                    .collect(),
+                can_select: session.can_select(),
+                precise_scroll: session.precise_scroll(),
+            };
+            emit(
+                events,
+                SessionEvent::Protocol(remote_core::ProtocolEvent::AppleDisplays(state)),
+            )
+            .await?;
+            self.send_pending_apple_layout().await?;
+        }
+        Ok(())
+    }
+
+    async fn send_pending_apple_layout(&mut self) -> Result<()> {
+        if let Some(msg) = self
+            .apple
+            .as_mut()
+            .and_then(crate::apple::AppleSession::next_layout_message)
+        {
+            self.send(&msg).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_apple_command(
+        &mut self,
+        command: remote_core::AppleCommand,
+        settings: &mut SessionSettings,
+        events: &mpsc::Sender<SessionEvent>,
+    ) -> Result<()> {
+        use remote_core::AppleCommand;
+        if self.apple.is_none() {
+            return Ok(());
+        }
+        match command {
+            AppleCommand::SelectDisplay(id) => {
+                self.release_all_input(settings).await?;
+                settings.apple_display = Some(id);
+                if let Some(session) = &mut self.apple {
+                    session.desired_display = Some(id);
+                }
+                self.send_pending_apple_layout().await?;
+            }
+            AppleCommand::SetViewerDensity(density) => {
+                settings.apple_viewer_density = density;
+                if let Some(session) = &mut self.apple {
+                    session.viewer_density = density;
+                }
+                self.send_pending_apple_layout().await?;
+            }
+            AppleCommand::SetEncoding(preference) => {
+                if settings.apple_encoding != preference && self.apple_push_active() {
+                    self.send(&crate::apple::encoding_message(preference))
+                        .await?;
+                    // The Mac keeps its codec streams and sends a fresh display
+                    // announcement, even when the size is unchanged.
+                    if let Some(session) = &mut self.apple {
+                        session.rearmed_after_announce = false;
+                    }
+                    self.arm_apple_updates().await?;
+                    settings.apple_encoding = preference;
+                    emit(
+                        events,
+                        SessionEvent::Protocol(remote_core::ProtocolEvent::AppleEncoding(
+                            preference,
+                        )),
+                    )
+                    .await?;
+                }
+            }
+            AppleCommand::Scroll { .. } => {
+                self.handle_input_command(ClientCommand::Apple(command), settings)
+                    .await?
+            }
+        }
         Ok(())
     }
 
@@ -1083,8 +1189,7 @@ impl RunLoop {
                         let full = self.full_rect();
                         self.send(&messages::framebuffer_update_request(false, full))
                             .await?;
-                        self.send(&crate::apple::wire::auto_framebuffer_update(full))
-                            .await?;
+                        self.arm_apple_updates().await?;
                     }
                     other => tracing::debug!(cmd = other, "Mac status message"),
                 }
@@ -1184,6 +1289,7 @@ impl RunLoop {
     ) -> Result<Rect> {
         let count = messages::read_framebuffer_update_header(&mut self.read_state().reader).await?;
         let header_at = Instant::now();
+        let decoded_before = self.rects_decoded;
         if self.trace.enabled {
             tracing::info!(rects = count, "RX FramebufferUpdate header");
         }
@@ -1277,7 +1383,30 @@ impl RunLoop {
                 let parsed =
                     pseudo::read_pseudo_rect(&mut read.reader, rect, enc, &pf, &mut read.decoder)
                         .await?;
+                let previous_size = (self.fb_width, self.fb_height);
+                let requests_full_picture = matches!(
+                    &parsed,
+                    PseudoRect::DesktopSize { .. } | PseudoRect::AppleLayout(_)
+                );
+                let selection_changed = match &parsed {
+                    PseudoRect::AppleLayout(layout) => self
+                        .apple
+                        .as_ref()
+                        .and_then(|apple| apple.layout.as_ref())
+                        .is_some_and(|previous| {
+                            previous.selected_display() != layout.selected_display()
+                        }),
+                    _ => false,
+                };
                 let last_rect = self.handle_pseudo(parsed, settings, events).await?;
+                if selection_changed
+                    || requests_full_picture && previous_size != (self.fb_width, self.fb_height)
+                {
+                    // The viewer already received the new geometry. Earlier
+                    // rectangles in this message belong to the previous view.
+                    rects.clear();
+                    damage = Rect::new(0, 0, 0, 0);
+                }
                 // Service input here too, not only after a data rect below.
                 // An update made entirely of pseudo rects (a cursor shape
                 // followed by LastRect is the common one, and a server that
@@ -1314,6 +1443,13 @@ impl RunLoop {
             }
             self.rect_active_tick += active;
             self.rects_timed += 1;
+            if let Some(duration) = decoded.mvs_decode_time {
+                let timing = self.mvs_decode_tick.get_or_insert_with(Default::default);
+                let ms = duration.as_secs_f32() * 1000.0;
+                timing.rectangles += 1;
+                timing.total_ms += ms;
+                timing.max_ms = timing.max_ms.max(ms);
+            }
             let decode_ms = read_time.as_secs_f32() * 1000.0;
             self.decode_ms_tick += decode_ms;
             // Same measurement, different accounting period: this one is
@@ -1321,8 +1457,10 @@ impl RunLoop {
             // taken back out of the passive round-trip sample.
             self.decode_ms_since_request += decode_ms;
             self.current_encoding = enc;
-            if let Some(d) = decoded {
-                accumulated = accumulated.saturating_add(decoded_payload_len(&d) as u64);
+            let before = rects.len();
+            for d in decoded.into_rects() {
+                let bytes = decoded_payload_len(&d).max(std::mem::size_of::<DecodedRect>());
+                accumulated = accumulated.saturating_add(bytes as u64);
                 if accumulated > budget {
                     return Err(VncError::Protocol(format!(
                         "framebuffer update exceeded {budget} decoded bytes after {} rects; \
@@ -1332,6 +1470,8 @@ impl RunLoop {
                 }
                 damage = damage.union(&d.rect);
                 rects.push(d);
+            }
+            if rects.len() != before {
                 self.rects_decoded += 1;
             }
 
@@ -1373,14 +1513,18 @@ impl RunLoop {
             .is_some_and(|at| at.elapsed() >= crate::apple::FULL_REQUEST_PATIENCE);
         if !rects.is_empty() && (full_answer || overdue) {
             if let Some(a) = self.apple.as_mut().filter(|a| a.full_request_pending) {
-                if !full_answer {
-                    tracing::debug!("a full update request went unanswered; pulling changes again");
-                }
                 a.full_request_pending = false;
                 a.full_request_at = None;
-                let msg = messages::framebuffer_update_request(true, self.full_rect());
-                self.send(&msg).await?;
-                self.arm_pipelined_request(Instant::now());
+                if self.pacing_requests() {
+                    if !full_answer {
+                        tracing::debug!(
+                            "a full update request went unanswered; pulling changes again"
+                        );
+                    }
+                    let msg = messages::framebuffer_update_request(true, self.full_rect());
+                    self.send(&msg).await?;
+                    self.arm_pipelined_request(Instant::now());
+                }
             }
         }
 
@@ -1469,7 +1613,7 @@ impl RunLoop {
                         header_at.saturating_duration_since(previous).as_secs_f32() * 1000.0
                     }),
                     after_header_ms: completed_at.duration_since(header_at).as_secs_f32() * 1000.0,
-                    rectangles: rects.len(),
+                    rectangles: (self.rects_decoded - decoded_before) as usize,
                     damage,
                 });
             }
@@ -1548,7 +1692,7 @@ impl RunLoop {
                     .map(|a| !std::mem::replace(&mut a.rearmed_after_announce, true))
                     .unwrap_or(false);
                 if apple_first || (self.apple.is_some() && changed) {
-                    // A Mac answers the SetEncodings that opens the session
+                    // A Mac answers the SetEncodings for the active view
                     // with this size announcement and marks a full update as
                     // due, but its screen capture for the display is not set
                     // up yet. The full request sent with the opening is then
@@ -1561,8 +1705,7 @@ impl RunLoop {
                     let full = self.full_rect();
                     self.send(&messages::framebuffer_update_request(false, full))
                         .await?;
-                    self.send(&crate::apple::wire::auto_framebuffer_update(full))
-                        .await?;
+                    self.arm_apple_updates().await?;
                 } else if changed {
                     // Legacy -223 invalidates the framebuffer and the server
                     // will NOT push a refresh, request one. Never do this for
@@ -1604,7 +1747,9 @@ impl RunLoop {
                     // (the PRD/02 §9 hazard is only about non-incremental
                     // requests after our own SetDesktopSize); apply_resize
                     // already re-armed continuous updates when active.
-                    if changed && !self.cu_active {
+                    if changed && self.apple_push_active() {
+                        self.arm_apple_updates().await?;
+                    } else if changed && !self.cu_active {
                         let msg = messages::framebuffer_update_request(true, self.full_rect());
                         self.send(&msg).await?;
                     }
@@ -2000,15 +2145,19 @@ impl RunLoop {
         encoding: i32,
         settings: &mut SessionSettings,
         commands: &mut mpsc::Receiver<ClientCommand>,
-    ) -> Result<(Option<crate::types::DecodedRect>, Duration, Duration)> {
+    ) -> Result<(crate::encodings::DecodedUpdateRect, Duration, Duration)> {
         let mut read = self.read.take().expect("RFB read state");
         let started = Instant::now();
         let mut active = Duration::ZERO;
         let mut command_time = Duration::ZERO;
         let result = {
             let ReadState { reader, decoder } = &mut *read;
-            let mut decode = std::pin::pin!(crate::encodings::decode_rect(
-                decoder, reader, rect, encoding
+            let mut decode = std::pin::pin!(crate::encodings::decode_update_rect(
+                decoder,
+                reader,
+                (self.fb_width, self.fb_height),
+                rect,
+                encoding
             ));
             let mut commands_open = true;
             loop {
@@ -2023,7 +2172,7 @@ impl RunLoop {
                     cmd = commands.recv(), if commands_open && self.deferred_cmds.len() < commands.max_capacity() => {
                         let started = Instant::now();
                         match cmd {
-                            Some(cmd @ (ClientCommand::Pointer { .. } | ClientCommand::Key { .. }
+                            Some(cmd @ (ClientCommand::Pointer { .. } | ClientCommand::Key { .. } | ClientCommand::Apple(remote_core::AppleCommand::Scroll { .. })
                                 | ClientCommand::ReleaseAllKeys | ClientCommand::SetViewOnly(_)
                                 | ClientCommand::SetPreferScancodes(_))) => {
                                 if let Err(error) = self.handle_input_command(cmd, settings).await {
@@ -2033,7 +2182,7 @@ impl RunLoop {
                             Some(ClientCommand::Disconnect) => {
                                 let _ = self.release_all_input(settings).await;
                                 self.pending_outcome = Some(RunOutcome::UserDisconnect);
-                                break Ok(None);
+                                break Ok(crate::encodings::DecodedUpdateRect::default());
                             }
                             Some(other) => self.deferred_cmds.push(other),
                             None => commands_open = false,
@@ -2094,6 +2243,19 @@ impl RunLoop {
                 }
             }
             ClientCommand::ReleaseAllKeys => self.release_all_input(settings).await?,
+            ClientCommand::Apple(remote_core::AppleCommand::Scroll { x, y, dx, dy }) => {
+                if !settings.view_only
+                    && self
+                        .apple
+                        .as_ref()
+                        .is_some_and(crate::apple::AppleSession::precise_scroll)
+                {
+                    let (x, y) = self.wire_pointer(x, y);
+                    if let Some(msg) = crate::apple::wire::scroll_event(x, y, dx, dy) {
+                        self.send(&msg).await?;
+                    }
+                }
+            }
             ClientCommand::SetViewOnly(view_only) => {
                 settings.view_only = view_only;
                 if view_only {
@@ -2136,6 +2298,7 @@ impl RunLoop {
             match cmd {
                 ClientCommand::Pointer { .. }
                 | ClientCommand::Key { .. }
+                | ClientCommand::Apple(remote_core::AppleCommand::Scroll { .. })
                 | ClientCommand::ReleaseAllKeys
                 | ClientCommand::SetViewOnly(_)
                 | ClientCommand::SetPreferScancodes(_) => {
@@ -2279,6 +2442,7 @@ impl RunLoop {
                     match cmd {
                         ClientCommand::Pointer { .. }
                         | ClientCommand::Key { .. }
+                        | ClientCommand::Apple(remote_core::AppleCommand::Scroll { .. })
                         | ClientCommand::ReleaseAllKeys
                         | ClientCommand::SetViewOnly(_)
                         | ClientCommand::SetPreferScancodes(_) => {
@@ -2406,6 +2570,9 @@ impl RunLoop {
                 // measurements happen to walk the ladder back to reality.
                 self.tuner.resync(&qs);
                 self.apply_quality(qs).await?;
+            }
+            ClientCommand::Apple(command) => {
+                self.handle_apple_command(command, settings, events).await?
             }
             ClientCommand::RequestResize { width, height } => {
                 settings.requested_size = Some((width, height));
@@ -2772,6 +2939,7 @@ impl RunLoop {
     fn pacing_requests(&self) -> bool {
         !self.cu_active
             && self.cu_disable_pending.is_none()
+            && !self.apple_push_active()
             && !self.apple.as_ref().is_some_and(|a| a.full_request_pending)
     }
 
@@ -2783,6 +2951,9 @@ impl RunLoop {
     /// screen twice, and no request at all is a picture that never updates
     /// again.
     async fn resume_request_pipeline(&mut self) -> Result<()> {
+        if self.apple_push_active() {
+            return Ok(());
+        }
         if self.priming_update_pending {
             // The priming full-screen request is still unanswered, and the
             // end of `read_framebuffer_update` sends the next request once
@@ -2930,6 +3101,7 @@ impl RunLoop {
                     wait_ms: (self.decode_ms_tick - active_ms).max(0.0) / count,
                 }
             }),
+            rfb_mvs_decode: self.mvs_decode_tick.take(),
             rfb_max_update_gap_ms: self
                 .max_update_gap_tick
                 .take()
@@ -2951,6 +3123,8 @@ impl RunLoop {
                     .is_some_and(|apple| apple.full_request_pending)
                 {
                     RfbUpdateMode::AwaitingFullRefresh
+                } else if self.apple_push_active() {
+                    RfbUpdateMode::ApplePush
                 } else {
                     RfbUpdateMode::IncrementalRequests
                 };
@@ -3076,6 +3250,7 @@ impl RunLoop {
         // apply its own conclusions (see `pending_quality`), so this is also
         // where those land when the tick that made them ran between rects.
         self.apply_pending_tuning().await?;
+        self.send_pending_apple_layout().await?;
 
         // A disable of continuous updates that the server never acknowledged
         // leaves the session with nothing driving it: no free-running stream
@@ -3780,6 +3955,9 @@ mod pacing_tests {
             // the wire and say nothing about pacing, which is a rate decision
             // and applies whatever preset the user picked.
             quality: QualityPreset::High,
+            apple_encoding: Default::default(),
+            apple_display: None,
+            apple_viewer_density: 0.,
             view_only: false,
             lossless_refresh: false,
             requested_size: None,

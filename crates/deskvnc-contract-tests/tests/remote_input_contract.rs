@@ -122,6 +122,45 @@ fn key_up_uses_the_keysym_sent_on_press() {
 }
 
 #[test]
+fn another_view_inherits_the_keyboard_mode_without_held_input() {
+    let (mut original, mut commands, _) = channel(8);
+    original.set_physical_keys(true);
+    original.enable().unwrap();
+    original.key("a", Some('a'), true).unwrap();
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        ClientCommand::SetViewOnly(false)
+    ));
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        ClientCommand::Key {
+            keycode: Some(0x1e),
+            down: true,
+            ..
+        }
+    ));
+
+    let mut other = original.new_view();
+    assert!(!other.active());
+    other.enable().unwrap();
+    other.key("a", Some('a'), false).unwrap();
+    other.key("a", Some('a'), true).unwrap();
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        ClientCommand::SetViewOnly(false)
+    ));
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        ClientCommand::Key {
+            keycode: Some(0x1e),
+            down: true,
+            ..
+        }
+    ));
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
 fn input_can_resume_after_focus_loss_without_replaying_held_keys() {
     let (mut input, mut commands, cancel) = channel(8);
     input.enable().unwrap();
@@ -382,4 +421,57 @@ fn rdp_routes_named_keys_and_chords_as_scancodes_but_plain_text_as_unicode() {
             matches!(commands.try_recv().unwrap(), ClientCommand::Key { keycode, down, .. } if keycode == expected && down == pressed)
         );
     }
+}
+#[test]
+fn native_size_pan_keeps_every_edge_addressable() {
+    use remote_input::{FrameFit, Viewport};
+    let viewport =
+        Viewport::place((0., 0.), (100., 100.), (200, 150), FrameFit::ActualSize, 1.).unwrap();
+    assert_eq!(
+        viewport
+            .pan_to((0., 0.), (100., 100.), (0., 0.))
+            .project((0., 0.)),
+        Some((0, 0))
+    );
+    assert_eq!(
+        viewport
+            .pan_to((0., 0.), (100., 100.), (100., 100.))
+            .project((99., 99.)),
+        Some((199, 149))
+    );
+}
+
+#[test]
+fn mixed_density_layout_projects_each_visible_region_to_backing_pixels() {
+    use remote_core::{AppleDisplayInfo, Rect};
+    use remote_input::{FrameFit, Viewport};
+    let displays = [
+        AppleDisplayInfo {
+            id: 1,
+            backing: Rect::new(0, 0, 100, 100),
+            points: Rect::new(0, 0, 100, 100),
+            density: 1.,
+            primary: true,
+        },
+        AppleDisplayInfo {
+            id: 2,
+            backing: Rect::new(100, 0, 200, 200),
+            points: Rect::new(100, 0, 100, 100),
+            density: 2.,
+            primary: false,
+        },
+    ];
+    let views = Viewport::mixed_density(
+        (0., 0.),
+        (200., 100.),
+        (300, 200),
+        &displays,
+        FrameFit::AspectFit,
+        1.,
+        None,
+    )
+    .unwrap();
+    assert_eq!(views[0].project((50., 50.)), Some((50, 50)));
+    assert_eq!(views[1].project((150., 50.)), Some((200, 100)));
+    assert_eq!(views[0].project((150., 50.)), None);
 }

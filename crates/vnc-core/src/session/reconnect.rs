@@ -137,6 +137,15 @@ impl remote_core::reconnect::ConnectOnce for VncConnect {
         // input and clipboard while disconnected, is dropped.
         match cmd {
             ClientCommand::SetQuality(q) => self.settings.quality = *q,
+            ClientCommand::Apple(remote_core::AppleCommand::SetEncoding(mode)) => {
+                self.settings.apple_encoding = *mode
+            }
+            ClientCommand::Apple(remote_core::AppleCommand::SelectDisplay(id)) => {
+                self.settings.apple_display = Some(*id)
+            }
+            ClientCommand::Apple(remote_core::AppleCommand::SetViewerDensity(density)) => {
+                self.settings.apple_viewer_density = *density
+            }
             ClientCommand::SetViewOnly(v) => self.settings.view_only = *v,
             ClientCommand::RequestResize { width, height } => {
                 self.settings.requested_size = Some((*width, *height));

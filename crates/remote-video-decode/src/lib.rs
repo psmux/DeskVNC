@@ -1,6 +1,7 @@
 //! Decoding for compressed desktop images and video.
 #![forbid(unsafe_code)]
 
+pub mod apple_mvs;
 mod h264;
 #[cfg(feature = "h264")]
 pub use h264::CpuH264Decoder;

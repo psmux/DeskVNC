@@ -1,5 +1,6 @@
 mod about;
 mod app_menu;
+mod apple_display_window;
 mod boundary;
 mod catalog;
 mod catalog_view;
@@ -635,6 +636,11 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
+        if options.kind() == ProtocolKind::Vnc {
+            let vnc = options.vnc_mut();
+            vnc.apple_encoding = self.apple_encoding_preference()?;
+            vnc.apple_update_mode = remote_core::AppleUpdateMode::Push;
+        }
         let allow_multiple = self.preference("allow_multiple_sessions_per_host", false);
         let machine = MachineKey::new(
             options.kind(),
@@ -871,6 +877,25 @@ impl Library {
                 .map(|_| viewer.paint_meter.borrow_mut().sample());
         }
         let previous = mem::replace(&mut viewer.presentation, latest);
+        if viewer.presentation.apple_displays.is_none() {
+            viewer.apple_viewer_density = None;
+        } else if previous.apple_displays.is_none() {
+            let layout = viewer
+                .presentation
+                .apple_displays
+                .as_ref()
+                .expect("Apple display state");
+            if layout.can_select && viewer.display.is_some() && viewer.display != layout.selected {
+                if let Err(error) = viewer.command(remote_core::ClientCommand::Apple(
+                    remote_core::AppleCommand::SelectDisplay(viewer.display),
+                )) {
+                    slot.error = Some(error.to_string());
+                }
+            }
+            if let Err(error) = viewer.update_apple_density(window.scale_factor()) {
+                slot.error = Some(error.to_string());
+            }
+        }
         let reconnect_changed = previous.retrying != viewer.presentation.retrying
             || viewer.presentation.retrying
                 && previous.state_since != viewer.presentation.state_since;
@@ -896,8 +921,8 @@ impl Library {
             let replaced = (previous.frame != viewer.presentation.frame)
                 .then(|| previous.frame.clone())
                 .flatten();
-            if let Some(image) = replaced.clone() {
-                let _ = window.drop_image(image);
+            if let Some(image) = &replaced {
+                image.drop_replaced(viewer.presentation.frame.as_deref(), window);
             }
             self.update_library_preview(replaced, cx);
         }

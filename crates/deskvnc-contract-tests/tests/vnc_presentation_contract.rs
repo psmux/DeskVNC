@@ -99,6 +99,97 @@ async fn a_vnc_peer_can_send_raw_and_copy_rect_when_h264_is_advertised() {
     session.shutdown();
 }
 
+#[tokio::test]
+async fn resize_inside_an_update_discards_rectangles_for_the_previous_desktop() {
+    let (session, mut events, mut server) = fixture_session(QualityPreset::High);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let serve = async {
+            handshake(&mut server, (2, 1)).await;
+            server.write_all(&[0, 0, 0, 3]).await.unwrap();
+            write_rect(&mut server, Rect::new(0, 0, 1, 1), encoding::RAW).await;
+            server.write_all(&[7, 5, 3, 0]).await.unwrap();
+            write_rect(
+                &mut server,
+                Rect::new(0, 0, 4, 1),
+                encoding::PSEUDO_DESKTOP_SIZE,
+            )
+            .await;
+            write_rect(&mut server, Rect::new(3, 0, 1, 1), encoding::RAW).await;
+            server.write_all(&[2, 4, 6, 0]).await.unwrap();
+        };
+        let consume = async {
+            let mut size = (0, 0);
+            loop {
+                match events.recv().await.expect("resized framebuffer") {
+                    SessionEvent::DesktopResize { width, height } => size = (width, height),
+                    SessionEvent::FramebufferUpdate { rects, damage } => {
+                        assert_eq!(size, (4, 1));
+                        assert_eq!(damage, Rect::new(3, 0, 1, 1));
+                        assert_eq!(rects.len(), 1);
+                        assert_eq!(rects[0].rect, damage);
+                        break;
+                    }
+                    SessionEvent::Error(message) => panic!("VNC error: {message}"),
+                    _ => {}
+                }
+            }
+        };
+        tokio::join!(serve, consume);
+    })
+    .await
+    .expect("mock VNC resize timed out");
+    session.shutdown();
+}
+
+#[tokio::test]
+async fn adaptive_copy_tiles_reach_the_framebuffer_in_wire_order() {
+    use super::vnc_apple_codecs_contract::{mvs_full, mvs_tables, wire_body};
+
+    let (session, mut events, mut server) = fixture_session(QualityPreset::High);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let serve = async {
+            let encodings = handshake(&mut server, (13, 8)).await;
+            assert!(!encodings.contains(&encoding::APPLE_MVS));
+            assert!(!encodings.contains(&encoding::APPLE_THOUSANDS));
+            server.write_all(&[0, 0, 0, 3]).await.unwrap();
+            write_rect(&mut server, Rect::new(0, 0, 0, 0), encoding::APPLE_MVS).await;
+            server.write_all(&wire_body(&mvs_tables())).await.unwrap();
+            write_rect(&mut server, Rect::new(0, 0, 13, 8), encoding::APPLE_MVS).await;
+            // White tile followed by a copy to its right, clipped to 5 pixels.
+            server
+                .write_all(&wire_body(&mvs_full("0000 0010", "")))
+                .await
+                .unwrap();
+            write_rect(&mut server, Rect::new(12, 0, 1, 1), encoding::RAW).await;
+            server.write_all(&[7, 5, 3, 0]).await.unwrap();
+        };
+        let consume = async {
+            let mut desktop = SoftwareDesktop::new(true);
+            loop {
+                match events.recv().await.expect("framebuffer update") {
+                    SessionEvent::DesktopResize { width, height } => {
+                        desktop.resize(width, height).unwrap()
+                    }
+                    SessionEvent::FramebufferUpdate { rects, .. } => {
+                        assert_eq!(rects.len(), 3, "tables do not paint pixels");
+                        assert!(desktop.apply(&rects).changed);
+                        let mut expected = vec![255; 13 * 8 * 4];
+                        expected[48..52].copy_from_slice(&[3, 5, 7, 255]);
+                        assert_eq!(desktop.framebuffer().as_rgba(), expected);
+                        break;
+                    }
+                    SessionEvent::Error(message) => panic!("VNC error: {message}"),
+                    _ => {}
+                }
+            }
+        };
+        tokio::join!(serve, consume);
+    })
+    .await
+    .expect("mock VNC session timed out");
+    session.shutdown();
+}
+
 fn fixture_session(
     quality: QualityPreset,
 ) -> (SessionHandle, mpsc::Receiver<SessionEvent>, DuplexStream) {
@@ -343,7 +434,11 @@ async fn password_protected_vnc_paints_h264_then_recovers_on_the_same_connection
                             1 => {
                                 assert!(update.h264_painted);
                                 assert!(!update.h264_disabled);
-                                assert!(pixels.chunks_exact(4).all(|p| p[0] > 200 && p[2] < 30));
+                                assert!(pixels
+                                    .as_chunks::<4>()
+                                    .0
+                                    .iter()
+                                    .all(|p| p[0] > 200 && p[2] < 30));
                             }
                             2 => {
                                 assert!(!update.h264_painted);
@@ -355,7 +450,11 @@ async fn password_protected_vnc_paints_h264_then_recovers_on_the_same_connection
                             }
                             3 => {
                                 assert!(!update.h264_disabled);
-                                assert!(pixels.chunks_exact(4).all(|p| p == [0, 255, 0, 255]));
+                                assert!(pixels
+                                    .as_chunks::<4>()
+                                    .0
+                                    .iter()
+                                    .all(|p| *p == [0, 255, 0, 255]));
                                 break;
                             }
                             _ => unreachable!(),
@@ -406,6 +505,7 @@ async fn vnc_metrics_separate_payload_wait_from_active_rectangle_processing() {
                         continue;
                     };
                     assert!(stats.fps > 0.0);
+                    assert!(stats.rfb_mvs_decode.is_none());
                     let negotiation = stats.rfb_negotiation.expect("negotiated RFB session");
                     assert_eq!(negotiation.security_type, 1);
                     assert!(!negotiation.apple_record_layer);
@@ -428,6 +528,52 @@ async fn vnc_metrics_separate_payload_wait_from_active_rectangle_processing() {
     })
     .await
     .expect("mock VNC metrics timed out");
+    session.shutdown();
+}
+
+#[tokio::test]
+async fn vnc_metrics_report_mvs_decode_without_payload_wait() {
+    use super::vnc_apple_codecs_contract::{mvs_full, mvs_tables, wire_body};
+
+    let (session, mut events, mut server) = fixture_session(QualityPreset::High);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let serve = async {
+            handshake(&mut server, (8, 8)).await;
+            server.write_all(&[0, 0, 0, 2]).await.unwrap();
+            write_rect(&mut server, Rect::new(0, 0, 0, 0), encoding::APPLE_MVS).await;
+            server.write_all(&wire_body(&mvs_tables())).await.unwrap();
+            write_rect(&mut server, Rect::new(0, 0, 8, 8), encoding::APPLE_MVS).await;
+            let body = wire_body(&mvs_full("1010", "000 00 00 11100000 0010"));
+            server.write_all(&body[..4]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            server.write_all(&body[4..]).await.unwrap();
+        };
+        let consume = async {
+            let mut saw_mvs = false;
+            loop {
+                match events.recv().await.expect("stats tick") {
+                    SessionEvent::Stats(stats) => match stats.rfb_mvs_decode {
+                        Some(decode) => {
+                            assert_eq!(decode.rectangles, 2);
+                            assert!(decode.total_ms >= decode.max_ms);
+                            assert!(decode.max_ms >= 0.0);
+                            let rect_timing = stats.rfb_rect_timing.expect("rectangle timing");
+                            assert!(rect_timing.wait_ms >= 30.0, "{rect_timing:?}");
+                            assert!(stats.decode_ms >= decode.total_ms + 60.0);
+                            saw_mvs = true;
+                        }
+                        None if saw_mvs => break,
+                        None => {}
+                    },
+                    SessionEvent::Error(message) => panic!("VNC error: {message}"),
+                    _ => {}
+                }
+            }
+        };
+        tokio::join!(serve, consume);
+    })
+    .await
+    .expect("mock MVS metrics timed out");
     session.shutdown();
 }
 

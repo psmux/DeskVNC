@@ -45,6 +45,7 @@ impl Viewer {
                 let updates = match rfb.updates {
                     RfbUpdateMode::IncrementalRequests => "Incremental requests",
                     RfbUpdateMode::ContinuousUpdates => "Continuous updates",
+                    RfbUpdateMode::ApplePush => "Apple push updates",
                     RfbUpdateMode::SwitchingToRequests => "Switching to requests",
                     RfbUpdateMode::AwaitingFullRefresh => "Waiting for full refresh",
                 };
@@ -70,6 +71,19 @@ impl Viewer {
                 RttSource::UpdatePipeline => ("Request → update · estimate", Some(wire.rtt_ms)),
                 RttSource::None => ("Network RTT", None),
             };
+            let (decode_label, decode_value) =
+                if wire.rfb_mvs_decode.is_some() || wire.current_encoding == encoding::APPLE_MVS {
+                    let value = wire.rfb_mvs_decode.map_or_else(
+                        || ms(None),
+                        |timing| {
+                            let mean_ms = timing.total_ms / timing.rectangles as f32;
+                            format!("{mean_ms:.2} / {:.2} ms", timing.max_ms)
+                        },
+                    );
+                    ("MVS decode · rect avg / max", value)
+                } else {
+                    ("Per update · JPEG / H.264 decode", ms(work.media_ms))
+                };
 
             panel = panel
                 .child(row(
@@ -119,11 +133,7 @@ impl Viewer {
                         .rfb_rect_timing
                         .map(|timing| f64::from(timing.active_ms))),
                 ))
-                .child(row(
-                    palette,
-                    "Per update · JPEG / H.264 decode",
-                    ms(work.media_ms),
-                ))
+                .child(row(palette, decode_label, decode_value))
                 .child(row(
                     palette,
                     "Per update · framebuffer apply",
@@ -269,6 +279,8 @@ pub(super) fn encoding_name(value: i32) -> String {
         encoding::ZRLE => "ZRLE",
         encoding::TIGHT => "Tight",
         encoding::OPEN_H264 => "Open H.264",
+        encoding::APPLE_THOUSANDS => "Apple Thousands",
+        encoding::APPLE_MVS => "Apple Adaptive (MVS)",
         _ => return value.to_string(),
     }
     .into()

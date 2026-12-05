@@ -38,6 +38,8 @@ pub mod encoding {
     pub const ZYWRLE: i32 = 17;
     pub const JPEG: i32 = 21;
     pub const OPEN_H264: i32 = 50;
+    pub const APPLE_THOUSANDS: i32 = 1002;
+    pub const APPLE_MVS: i32 = 1011;
     pub const TIGHT_PNG: i32 = -260;
 
     // pseudo-encodings

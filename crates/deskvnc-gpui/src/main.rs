@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod demo;
+mod frame_image;
 #[cfg(windows)]
 mod h264_player;
 mod icons;

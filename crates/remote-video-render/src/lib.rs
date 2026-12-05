@@ -9,7 +9,7 @@ pub enum FrameError {
     UnsupportedEncoding,
 }
 
-use remote_core::{DecodedRect, RectPayload};
+use remote_core::{DecodedRect, Rect, RectPayload};
 
 #[cfg(feature = "h264")]
 mod desktop;
@@ -21,6 +21,13 @@ pub struct Framebuffer {
     height: u16,
     /// RGBA8888, row-major, `width * height * 4` bytes.
     data: Vec<u8>,
+}
+
+/// A texture's interior and its source pixels, including any seam padding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceTile {
+    pub visible: Rect,
+    pub source: Rect,
 }
 
 fn opaque_black(len_px: usize) -> Vec<u8> {
@@ -67,6 +74,64 @@ impl Framebuffer {
     /// RGBA8888, row-major, len = `width * height * 4`.
     pub fn as_rgba(&self) -> &[u8] {
         &self.data
+    }
+
+    /// Partition the framebuffer into textures at most `max_side` wide or
+    /// tall. Interior boundaries include a one-pixel sampling margin so
+    /// filtering across the seam can use the neighboring desktop pixels.
+    pub fn surface_tiles(&self, max_side: u16) -> Vec<SurfaceTile> {
+        if self.width == 0 || self.height == 0 || max_side < 3 {
+            return Vec::new();
+        }
+        if self.width <= max_side && self.height <= max_side {
+            let full = Rect::new(0, 0, self.width, self.height);
+            return vec![SurfaceTile {
+                visible: full,
+                source: full,
+            }];
+        }
+        let step = max_side - 2;
+        let mut tiles = Vec::new();
+        for y in (0..self.height).step_by(usize::from(step)) {
+            for x in (0..self.width).step_by(usize::from(step)) {
+                let w = step.min(self.width - x);
+                let h = step.min(self.height - y);
+                let left = x.saturating_sub(1);
+                let top = y.saturating_sub(1);
+                let right = (x + w).saturating_add(1).min(self.width);
+                let bottom = (y + h).saturating_add(1).min(self.height);
+                tiles.push(SurfaceTile {
+                    visible: Rect::new(x, y, w, h),
+                    source: Rect::new(left, top, right - left, bottom - top),
+                });
+            }
+        }
+        tiles
+    }
+
+    pub fn copy_bgra(&self, rect: Rect) -> Option<Vec<u8>> {
+        if u32::from(rect.x) + u32::from(rect.width) > u32::from(self.width)
+            || u32::from(rect.y) + u32::from(rect.height) > u32::from(self.height)
+        {
+            return None;
+        }
+        let pitch = usize::from(self.width) * 4;
+        let row_bytes = usize::from(rect.width) * 4;
+        let start = usize::from(rect.y) * pitch + usize::from(rect.x) * 4;
+        let mut pixels = if row_bytes == pitch {
+            self.data[start..start + rect.area() * 4].to_vec()
+        } else {
+            let mut pixels = Vec::with_capacity(rect.area() * 4);
+            for row in 0..usize::from(rect.height) {
+                let offset = start + row * pitch;
+                pixels.extend_from_slice(&self.data[offset..offset + row_bytes]);
+            }
+            pixels
+        };
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        Some(pixels)
     }
 
     /// Apply a decoded rectangle. Out-of-bounds regions are clipped.

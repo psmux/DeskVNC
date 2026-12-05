@@ -43,11 +43,20 @@ pub struct RfbRectTiming {
     pub wait_ms: f32,
 }
 
+/// Elapsed time in the MVS decoder during one VNC statistics tick.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct RfbMvsDecodeTiming {
+    pub rectangles: u32,
+    pub total_ms: f32,
+    pub max_ms: f32,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RfbUpdateMode {
     IncrementalRequests,
     ContinuousUpdates,
+    ApplePush,
     SwitchingToRequests,
     AwaitingFullRefresh,
 }
@@ -103,10 +112,14 @@ pub struct SessionStats {
     /// `throughput_bps`.
     pub throughput_up_bps: f64,
     pub fps: f32,
+    /// Mean time per update reading and processing RFB rectangles for VNC.
     pub decode_ms: f32,
     /// Timing of data rectangles decoded during the last VNC statistics tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rfb_rect_timing: Option<RfbRectTiming>,
+    /// MVS decoding after the payload is in memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfb_mvs_decode: Option<RfbMvsDecodeTiming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rfb_negotiation: Option<RfbNegotiation>,
     /// Longest interval between completed, nonempty RFB updates in this sample.

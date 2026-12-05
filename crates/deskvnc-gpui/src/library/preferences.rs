@@ -1,4 +1,5 @@
 use gpui::{div, point, prelude::*, px, relative, rgb, AnyElement, Context, FontWeight, Window};
+use remote_core::AppleEncodingPreference;
 
 use super::{
     controls::switch, onboarding::Theme, overlays::dialog_backdrop, scrollbar::vertical_scrollbar,
@@ -8,6 +9,7 @@ use crate::icons::icon;
 
 const PREFERENCES_WIDTH: f32 = 760.;
 const PREFERENCES_HEIGHT: f32 = 560.;
+const APPLE_SCREEN_ENCODING: &str = "apple_screen_encoding";
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Preferences {
@@ -219,6 +221,7 @@ impl Library {
                     true,
                     cx,
                 ))
+                .child(self.apple_screen_encoding(cx))
                 .child(self.rdp_defaults_view(cx)),
             Preferences::Session => div()
                 .flex()
@@ -434,6 +437,44 @@ impl Library {
         self.preferences = None;
         self.reset_tab_focus(window, cx);
         cx.notify();
+    }
+
+    pub(super) fn apple_encoding_preference(&self) -> anyhow::Result<AppleEncodingPreference> {
+        Ok(self
+            .store
+            .get_setting(APPLE_SCREEN_ENCODING)?
+            .as_deref()
+            .and_then(AppleEncodingPreference::parse)
+            .unwrap_or(AppleEncodingPreference::Auto))
+    }
+
+    fn apple_screen_encoding(&self, cx: &Context<Self>) -> gpui::Div {
+        let current = self
+            .apple_encoding_preference()
+            .unwrap_or(AppleEncodingPreference::Auto);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_2()
+            .child("Apple Screen Sharing · Standard")
+            .child(
+                div().flex().flex_wrap().gap_1().children(
+                    [
+                        ("auto", "Auto", AppleEncodingPreference::Auto),
+                        ("zlib", "Full (Zlib)", AppleEncodingPreference::ZlibFirst),
+                        ("thousands", "Thousands", AppleEncodingPreference::Thousands),
+                    ]
+                    .map(|(value, label, preference)| {
+                        button(self.palette, value, label, current == preference).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let result = this.store.set_setting(APPLE_SCREEN_ENCODING, value);
+                                this.set_result(result.map_err(Into::into), cx);
+                            }),
+                        )
+                    }),
+                ),
+            )
     }
 
     fn rdp_defaults_view(&self, cx: &Context<Self>) -> gpui::Div {

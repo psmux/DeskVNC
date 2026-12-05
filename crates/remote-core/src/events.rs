@@ -93,6 +93,23 @@ pub struct ScreenInfo {
     pub primary: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppleDisplayInfo {
+    pub id: u32,
+    pub backing: Rect,
+    pub points: Rect,
+    pub density: f32,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppleDisplayState {
+    pub selected: Option<u32>,
+    pub displays: Vec<AppleDisplayInfo>,
+    pub can_select: bool,
+    pub precise_scroll: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
     StateChanged(SessionState),
@@ -253,6 +270,8 @@ pub enum ProtocolEvent {
     Ssh(SshEvent),
     /// A Mac with someone at its screen, before the session starts.
     MacSession(MacSessionEvent),
+    AppleDisplays(AppleDisplayState),
+    AppleEncoding(crate::AppleEncodingPreference),
 }
 
 /// News from a Mac that has someone else at its screen.

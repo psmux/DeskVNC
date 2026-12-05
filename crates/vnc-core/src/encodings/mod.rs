@@ -1,10 +1,10 @@
 //! Rectangle decoders for every supported RFB encoding.
 //!
-//! Entry point: [`decode_rect`], driven by [`DecoderState`] which owns all
-//! per-connection decoder state, most importantly the **persistent zlib
-//! streams** (four for Tight, one for ZRLE, one for the zlib encoding) that
-//! must live for the whole connection (PRD/02 §9).
+//! The framebuffer reader uses [`decode_update_rect`]. [`DecoderState`]
+//! owns the persistent compression streams and codec state for a connection.
 
+mod apple_mvs;
+mod apple_thousands;
 pub mod copy_rect;
 pub mod h264;
 pub mod hextile;
@@ -178,6 +178,8 @@ pub struct DecoderState {
     zrle_stream: ZlibStream,
     /// The single persistent stream for the plain zlib (6) encoding.
     zlib_stream: ZlibStream,
+    apple_thousands: Decompress,
+    apple_mvs: Option<remote_video_decode::apple_mvs::Decoder>,
     /// Colour map for non-true-colour pixel formats (SetColourMapEntries).
     colour_map: Option<ColourMap>,
     /// H.264 decoder contexts, keyed by rect geometry (PRD/02 §2.3).
@@ -199,6 +201,8 @@ impl DecoderState {
             ],
             zrle_stream: ZlibStream::new(),
             zlib_stream: ZlibStream::new(),
+            apple_thousands: Decompress::new(true),
+            apple_mvs: None,
             colour_map: None,
             h264: h264::H264Contexts::new(),
             apple_cursor: Default::default(),
@@ -255,6 +259,8 @@ impl DecoderState {
         }
         self.zrle_stream.reset();
         self.zlib_stream.reset();
+        self.apple_thousands.reset(true);
+        self.apple_mvs = None;
         self.colour_map = None;
         self.h264.clear();
     }
@@ -280,6 +286,44 @@ impl DecoderState {
 // ---------------------------------------------------------------------------
 // Dispatcher
 // ---------------------------------------------------------------------------
+
+/// Ordered drawing operations from a single RFB framebuffer rectangle.
+#[derive(Default)]
+pub struct DecodedUpdateRect {
+    single: Option<DecodedRect>,
+    patches: Vec<DecodedRect>,
+    pub(crate) mvs_decode_time: Option<std::time::Duration>,
+}
+
+impl DecodedUpdateRect {
+    pub fn into_rects(self) -> impl Iterator<Item = DecodedRect> {
+        self.single.into_iter().chain(self.patches)
+    }
+}
+
+pub async fn decode_update_rect<R: AsyncRead + Unpin + Send>(
+    state: &mut DecoderState,
+    reader: &mut R,
+    framebuffer: (u16, u16),
+    rect: Rect,
+    encoding: i32,
+) -> Result<DecodedUpdateRect> {
+    match encoding {
+        encoding::APPLE_MVS => {
+            let (patches, decode_time) =
+                apple_mvs::decode(reader, framebuffer, rect, &mut state.apple_mvs).await?;
+            Ok(DecodedUpdateRect {
+                patches,
+                mvs_decode_time: Some(decode_time),
+                ..Default::default()
+            })
+        }
+        _ => Ok(DecodedUpdateRect {
+            single: decode_rect(state, reader, rect, encoding).await?,
+            ..Default::default()
+        }),
+    }
+}
 
 /// Decode one rectangle from `reader`, which is positioned at the rect
 /// payload (x/y/w/h/encoding already consumed by the caller).
@@ -352,6 +396,9 @@ pub(crate) async fn decode_rect_as<R: AsyncRead + Unpin + Send>(
                 &mut state.zlib_stream,
             )
             .await?
+        }
+        encoding::APPLE_THOUSANDS => {
+            apple_thousands::decode(reader, rect, &mut state.apple_thousands).await?
         }
         encoding::TIGHT => {
             check_pf(pf_ok, "tight")?;

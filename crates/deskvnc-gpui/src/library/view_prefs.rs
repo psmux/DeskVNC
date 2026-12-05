@@ -1,4 +1,4 @@
-use remote_core::{ConnectOptions, ProtocolKind, QualityPreset};
+use remote_core::{AppleEncodingPreference, ConnectOptions, ProtocolKind, QualityPreset};
 use remote_input::FrameFit;
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,8 @@ pub(super) struct ViewPreferences {
     quality: Option<QualityPreset>,
     display: Option<u32>,
     zoom: Option<f32>,
+    apple_encoding: Option<AppleEncodingPreference>,
+    pan_edges: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -88,9 +90,22 @@ impl ViewPreferences {
         self.zoom = Some(zoom);
     }
 
+    pub fn set_apple_encoding(&mut self, mode: AppleEncodingPreference) {
+        self.apple_encoding = Some(mode);
+    }
+
+    pub fn set_pan_edges(&mut self, enabled: bool) {
+        self.pan_edges = Some(enabled);
+    }
+
     pub fn apply_options(self, options: &mut ConnectOptions) {
         if let Some(quality) = self.quality {
             options.quality = quality;
+        }
+        if options.kind() == ProtocolKind::Vnc {
+            if let Some(mode) = self.apple_encoding {
+                options.vnc_mut().apple_encoding = mode;
+            }
         }
     }
 
@@ -99,6 +114,7 @@ impl ViewPreferences {
             viewer.fit = scale.into();
         }
         viewer.display = self.display;
+        viewer.pan_edges = self.pan_edges.unwrap_or(false);
         viewer.zoom = self
             .zoom
             .filter(|zoom| (0.25..=8.).contains(zoom))
