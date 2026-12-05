@@ -7,21 +7,16 @@ For security problems, do not open an issue. See [SECURITY.md](SECURITY.md).
 
 ## Getting set up
 
-Prerequisites:
-
-- **Rust 1.82 or newer** (the workspace sets `rust-version = "1.82"`)
-- **Node 22 or newer**
-- The [Tauri 2 system dependencies](https://v2.tauri.app/start/prerequisites/)
-  for your platform
+Use **Rust 1.95 or newer** and the platform C/C++ toolchain. The
+[desktop CI workflow](.github/workflows/ci.yml) lists the development packages
+for Linux. Windows uses the MSVC toolchain and macOS uses the Xcode command
+line tools. Building the vendored TLS backend requires Perl and make or nmake.
 
 ```sh
-npm install --prefix ui
-cargo install tauri-cli --version "^2"   # if you do not have it
-cargo tauri dev
+cargo run --locked -p deskvnc-gpui
 ```
 
-The protocol crates build and test without any Tauri or system webview
-dependency, which makes them the fastest place to work:
+Protocol crates can be built and tested independently of desktop UI libraries.
 
 ```sh
 cargo test -p vnc-core
@@ -29,25 +24,31 @@ cargo test -p vnc-core
 
 ## Before you open a pull request
 
-Run what CI runs. All four must pass:
+For native desktop changes, run the formatting, lint and contract checks.
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy -p vnc-core -p vnc-transport -p vnc-discovery -p vnc-store -- -D warnings
-cargo test -p vnc-core -p vnc-transport -p vnc-discovery -p vnc-store
-(cd ui && npx tsc --noEmit)
+cargo clippy --locked -p deskvnc-gpui -p deskvnc-contract-tests --all-targets -- -D warnings
+cargo test --locked -p deskvnc-contract-tests
 ```
 
-Some tests are marked `#[ignore]` because they touch the real OS keychain or a
-live VNC server. Run those deliberately with `cargo test -- --ignored` when you
-are changing that code, and say in the PR whether you did.
+The [CI workflow](.github/workflows/ci.yml) also runs the shared crate suites
+and the published viewer's UI tests. Some ignored tests require hardware, the
+OS credential store or a real server. Report any such coverage you exercised.
 
 ## How the code is organised
 
 ```
 crates/
+  deskvnc-gpui/        Native desktop entry point, windows, views and session composition
+  deskvnc-contract-tests/  Public contract tests for the native desktop and shared crates
   remote-core/         Protocol neutral session contract: options, events, commands,
                        stats, the ProtocolDriver trait. Depends on no protocol crate.
+  remote-session/      Driver selection, connection lifecycle and credential routing
+  remote-input/        Viewport projection and remote input state
+  remote-terminal/     Terminal screen state and input encoding
+  remote-video-decode/ Shared video decoders
+  remote-video-render/ Ordered framebuffer updates and presentation contracts
   remote-pixel/        Pixel format conversion and resampling. No dependencies at all,
                        so a codec crate can take it without acquiring tokio.
   rdp-pdu/             RDP wire formats: Reader/Writer, BER, PER, DER, X.224, MCS, GCC,
@@ -61,17 +62,13 @@ crates/
   vnc-store/           SQLite host profiles, keychain credentials, thumbnails
   vnc-files/           SFTP file transfer
   vnc-input-capture/   Platform global input capture
-src-tauri/             Tauri shell: commands, framebuffer channel, windows, menus, tray
-ui/                    React, TypeScript, Tailwind, WebGL2 renderer
 ```
 
-Two boundaries are worth preserving:
+Preserve the following boundaries.
 
-- **No protocol crate has a Tauri dependency.** The protocol layer is UI agnostic
-  so the frontend can be replaced without touching protocol code. Please do not
-  introduce one. `rdp-pdu`, `rdp-codecs` and `rdp-auth` go further and carry no
-  tokio either, so they build and test in about a second and can be fuzzed without
-  a runtime. `crates/rdp-pdu/tests/workspace_rules.rs` enforces both.
+- **Protocol crates are UI agnostic.** `rdp-pdu`, `rdp-codecs` and `rdp-auth`
+  also stay free of runtime and I/O dependencies. The workspace rules in
+  `crates/rdp-pdu/tests/workspace_rules.rs` cover these boundaries.
 
 - **The RDP stack is written here, the cryptography never is.** No third party
   RDP, CredSSP, SPNEGO, NTLM or Kerberos crate may be depended on, vendored or
@@ -79,10 +76,9 @@ Two boundaries are worth preserving:
   crate; what this workspace owns is the order those calls happen in. A
   construction with no vetted crate behind it is a question for the maintainers,
   not something to write.
-- **Decoded pixels never cross the IPC boundary as whole frames.** They travel
-  as binary dirty-rect messages over a Tauri channel and are uploaded into a
-  single WebGL2 texture. Changes that serialise full framebuffers through IPC
-  will regress performance badly.
+- **Keep the desktop media path in process.** Apply dirty rectangles in
+  protocol order and keep platform surface imports behind the presentation
+  adapter. Avoid full-frame serialization across process boundaries.
 
 Source comments cite an internal specification as `PRD/NN §S`. Those documents
 are not in this repository. The citations record why a decision was made; treat
@@ -103,6 +99,10 @@ them as provenance, and do not feel obliged to add new ones.
   [SECURITY.md](SECURITY.md#notes-for-reviewers) before touching decoders.
 
 ## Changes that need tests
+
+For the GPUI migration and shared code changed as part of it, follow the
+[contract test rules](AGENTS.md#contract-tests). The examples below describe
+the legacy suites.
 
 - **Any decoder or parser change.** Add a case with real or hand built bytes.
   `crates/vnc-discovery/src/dnsmsg.rs` shows the pattern for wire format
@@ -133,12 +133,9 @@ Submitting a pull request means you agree to that. There is no CLA.
 ## Reporting bugs
 
 Include your platform and OS version, the app version, the VNC server and its
-version, and what you expected against what happened. For connection or
-rendering problems, logs help:
-
-```sh
-RUST_LOG=debug cargo tauri dev
-```
+version, and what you expected against what happened. For a graphical session
+report, include the Connection metrics overlay (`F9`) and the protocol or
+server details. See [Diagnostics](docs/DIAGNOSTICS.md) for probe coverage.
 
 Scrub hostnames, addresses, and credentials before pasting logs into a public
 issue.

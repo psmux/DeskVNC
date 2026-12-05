@@ -22,6 +22,8 @@ remote-core = { path = "../remote-core" }
 limb-core = { path = "../limb-core" }
 agent-lease = { path = "../agent-lease" }
 agent-perception = { path = "../agent-perception" }
+base64.workspace = true
+parking_lot.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -29,6 +31,9 @@ tracing = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 bytes = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+local-pipe = { path = "../local-pipe" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }

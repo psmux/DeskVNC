@@ -1,5 +1,5 @@
 /**
- * Builds channel messages in the src-tauri/FRAME_FORMAT.md layout, for the
+ * Builds channel messages in the docs/FRAME_FORMAT.md layout, for the
  * dev page's pretend computer and for the tests.
  */
 

@@ -24,6 +24,7 @@ tauri-plugin-clipboard-manager = "2"
 # The protocol stack the desktop shell drives, unchanged.
 remote-core = { path = "../../crates/remote-core" }
 vnc-core = { path = "../../crates/vnc-core" }
+remote-frame-ipc = { path = "../../crates/remote-frame-ipc" }
 rdp-core = { path = "../../crates/rdp-core" }
 boundary-driver = { path = "../../crates/boundary-driver" }
 boundary-session = { path = "../../crates/boundary-session" }

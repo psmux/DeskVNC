@@ -4,7 +4,7 @@
 //! - Framebuffer updates and cursor shapes go to the webview **binary** over
 //!   the `tauri::ipc::Channel` captured at connect time
 //!   (`InvokeResponseBody::Raw`, framing in `crate::framing` /
-//!   `src-tauri/FRAME_FORMAT.md`). They go straight through: a credit scheme
+//!   `docs/FRAME_FORMAT.md`). They go straight through: a credit scheme
 //!   tried here in 0.26.0 held frames until the webview acknowledged one and
 //!   asked the server for a repaint on overflow, which fed the starvation it
 //!   reacted to. Staleness is bounded in the renderer instead, where the work
@@ -750,80 +750,34 @@ fn forward_events(
             if let SessionEvent::StateChanged(SessionState::Authenticating { method }) = &event {
                 auth_method = Some(method.clone());
             }
-            // Two facts the shell used to forward and forget. The agent plane
-            // has no window to hold them for it, and it needs both: it refuses
-            // an intent against a limb that is not connected, and it bounds
-            // every coordinate against the framebuffer size. See
-            // `crate::state::SessionFacts`.
             match &event {
-                SessionEvent::StateChanged(state) => {
-                    if let Some(entry) = sessions.lock().get(&session_id) {
-                        entry.facts.lock().state = state.clone();
-                    }
-                }
-                // The person at a Boundary computer allowing, or taking back,
-                // commands and files. That is the consent an agent needs to be
-                // on the session at all, so taking it back also takes the
-                // wheel from any agent already attached.
-                SessionEvent::Protocol(ProtocolEvent::Boundary { control, tools }) => {
-                    let was = sessions.lock().get(&session_id).map(|entry| {
-                        let mut facts = entry.facts.lock();
-                        facts.control = Some(*control);
-                        std::mem::replace(&mut facts.tools, *tools)
+                SessionEvent::StateChanged(_)
+                | SessionEvent::Protocol(
+                    ProtocolEvent::Boundary { .. } | ProtocolEvent::BoundaryClipboard { .. },
+                )
+                | SessionEvent::ClipboardText(_)
+                | SessionEvent::DesktopResize { .. } => {
+                    use remote_session::facts::ToolConsent;
+
+                    let consent = sessions.lock().get(&session_id).map(|entry| {
+                        entry.facts.lock().observe(
+                            entry.protocol(),
+                            &event,
+                            std::time::Instant::now(),
+                        )
                     });
-                    let revoked = (was == Some(true) && !*tools)
-                        .then(|| app.try_state::<AppState>())
-                        .flatten()
-                        .and_then(|state| state.agent.revoke_consent(&session_id));
-                    if let Some(event) = revoked {
-                        let _ = app.emit(crate::agent::AGENT_EVENT, event);
-                        tracing::info!(session = %session_id, "the person at a Boundary computer took back commands and files, so its agent was stopped");
-                    }
-                    // And allowing them again lets the agents already
-                    // attached carry on, rather than leaving them refused
-                    // for a consent that has been given back.
-                    let restored = (was == Some(false) && *tools)
-                        .then(|| app.try_state::<AppState>())
-                        .flatten()
-                        .and_then(|state| state.agent.restore_consent(&session_id));
-                    if let Some(event) = restored {
-                        let _ = app.emit(crate::agent::AGENT_EVENT, event);
-                    }
-                }
-                // What a Boundary computer lets this helper do with its
-                // clipboard. Kept for the agent plane, which offers
-                // clipboard.read and clipboard.write on the limb only while
-                // these say so, and refuses them otherwise.
-                SessionEvent::Protocol(ProtocolEvent::BoundaryClipboard { write, read }) => {
-                    if let Some(entry) = sessions.lock().get(&session_id) {
-                        entry.facts.lock().clipboard = Some(crate::state::ClipboardRights {
-                            write: *write,
-                            read: *read,
-                        });
-                    }
-                }
-                SessionEvent::ClipboardText(text) => {
-                    if let Some(entry) = sessions.lock().get(&session_id) {
-                        let mut facts = entry.facts.lock();
-                        let seq = facts.remote_clipboard.as_ref().map_or(1, |c| c.seq + 1);
-                        facts.remote_clipboard = Some(crate::state::RemoteClipboard {
-                            text: text.clone(),
-                            seq,
-                            at: std::time::Instant::now(),
-                        });
-                    }
-                }
-                SessionEvent::DesktopResize { width, height } => {
-                    if let Some(entry) = sessions.lock().get(&session_id) {
-                        entry.facts.lock().size = Some((*width, *height));
-                    }
-                    // A resize bumps the geometry generation, which is what
-                    // fences an agent's in flight coordinate against a screen
-                    // that changed under it (PRDAgentPlug/00 R10). A human
-                    // corrects a misplaced click in 50 ms without noticing; an
-                    // agent does not, because it is waiting for a result.
                     if let Some(state) = app.try_state::<AppState>() {
-                        state.agent.note_resize(&session_id, *width, *height);
+                        let change = match consent {
+                            Some(ToolConsent::Granted) => state.agent.restore_consent(&session_id),
+                            Some(ToolConsent::Revoked) => state.agent.revoke_consent(&session_id),
+                            _ => None,
+                        };
+                        if let Some(change) = change {
+                            let _ = app.emit(crate::agent::AGENT_EVENT, change);
+                        }
+                        if let SessionEvent::DesktopResize { width, height } = &event {
+                            state.agent.note_resize(&session_id, *width, *height);
+                        }
                     }
                 }
                 // A driver's answer to an agent intent. This pump is the only
@@ -1589,10 +1543,8 @@ pub async fn connect_session(
         }
     }
 
-    let (event_tx, event_rx) = mpsc::channel::<SessionEvent>(256);
     let address = options.host.clone();
-    let handle = driver
-        .spawn(id.clone(), options, event_tx)
+    let (handle, event_rx) = remote_session::start_session(driver.as_ref(), id.clone(), options)
         .map_err(|e| e.to_string())?;
 
     let window_label = window.label().to_string();

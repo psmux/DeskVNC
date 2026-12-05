@@ -70,11 +70,17 @@
 pub mod backpressure;
 pub mod config;
 pub mod dispatch;
+pub mod endpoint;
 pub mod error;
 pub mod grant;
+#[cfg(any(unix, windows))]
+pub mod local_listener;
 pub mod lowering;
+pub mod mirror;
 pub mod perception;
 pub mod registry;
+pub mod rpc;
+pub mod wire;
 
 pub use backpressure::{Gaps, SendPolicy};
 pub use config::{PlaneConfig, MAX_DRIVEN_LIMBS};

@@ -3,7 +3,7 @@
 //! A thin shell over the same protocol crates the desktop app drives. The
 //! command surface is `mobile/CONTRACT.md`, the field names are
 //! `mobile/ui/src/api/contract.ts`, and the frame and input bytes are the
-//! desktop's (`src-tauri/FRAME_FORMAT.md`).
+//! shared IPC format (`docs/FRAME_FORMAT.md`).
 
 #[cfg(target_os = "android")]
 mod android;
@@ -22,14 +22,7 @@ mod thumbs;
 mod tunnel;
 mod vault;
 
-/// The desktop shell's frame and input codec, compiled into this crate from
-/// the desktop's own file. It is pure code over `vnc-core` and `bytes`, so
-/// both shells encode frames and decode input with one implementation and
-/// cannot drift, and the desktop file is not touched. The phone does not use
-/// the terminal half (`msg_type` 3), hence the allow.
-#[path = "../../../src-tauri/src/framing.rs"]
-#[allow(dead_code)]
-mod framing;
+use remote_frame_ipc as framing;
 
 use std::sync::Arc;
 

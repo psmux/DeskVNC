@@ -52,8 +52,8 @@ a password often enough to matter. So:
 
 ## Platforms on the host
 
-* Windows and macOS: `arboard`, which Support already links at 3.7.0 through
-  `egui-winit` and the viewer through `tauri-plugin-clipboard-manager`, polled on change count (macOS `NSPasteboard.changeCount`, Windows
+* Windows and macOS: `arboard`, which Support already links through
+  `egui-winit`, polled on change count (macOS `NSPasteboard.changeCount`, Windows
   `GetClipboardSequenceNumber`) once a second while allowed.
 * Linux X11: `arboard`'s X11 backend, which runs its own selection owner
   thread, so the text stays pasteable after a write.

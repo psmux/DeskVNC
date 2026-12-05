@@ -1,7 +1,7 @@
 //! Session events as the phone UI reads them.
 //!
 //! The JSON is the desktop `session://event` table, flat, with `sessionId`
-//! and `type` (`src-tauri/FRAME_FORMAT.md`). The desktop builds it in
+//! and `type` (`docs/FRAME_FORMAT.md`). The desktop builds it in
 //! `event_json` inside `src-tauri/src/commands/session.rs`, a private
 //! function in a module tied to windows, the agent plane and the desktop's
 //! credential store, so it cannot be shared without reshaping the desktop

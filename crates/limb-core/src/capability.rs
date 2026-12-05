@@ -111,7 +111,7 @@ pub enum Capability {
     ///
     /// Note what is not claimed. Raw scancodes are already reachable from the
     /// webview today: `framing::decode_input`
-    /// (`src-tauri/src/framing.rs:232`) reads a full `u32` keycode and passes
+    /// in `remote-frame-ipc` reads a full `u32` keycode and passes
     /// it through. The webview is trusted and a grant is not, and that is the
     /// entire difference.
     Scancode,

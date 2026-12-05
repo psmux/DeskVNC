@@ -1,6 +1,6 @@
 /**
  * Binary framing for the framebuffer Channel (little-endian throughout).
- * Byte-exact contract: src-tauri/FRAME_FORMAT.md, encoder src-tauri/src/framing.rs.
+ * Byte-exact contract in docs/FRAME_FORMAT.md, encoded by remote-frame-ipc.
  *
  * Every message starts with a 1-byte msg_type; unknown types are ignored.
  *

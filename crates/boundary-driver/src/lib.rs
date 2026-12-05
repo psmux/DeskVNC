@@ -56,10 +56,19 @@ pub struct BoundaryDriver {
     tools: Registry,
     never_relay: std::sync::Arc<std::sync::atomic::AtomicBool>,
     book: Book,
+    manual_viewer: bool,
 }
 /// Where each computer last answered directly, shared by the sessions.
 type Book = std::sync::Arc<Mutex<Option<direct::Book>>>;
 impl BoundaryDriver {
+    /// Advertise only what the manual tile viewer can actually handle.
+    pub fn manual_viewer() -> Self {
+        Self {
+            manual_viewer: true,
+            ..Self::default()
+        }
+    }
+
     /// Never use relays: no session started after this contacts a relay or
     /// the address directory. A computer known only by its ID is then
     /// reached at the address it last answered on directly, or not at all.
@@ -157,13 +166,22 @@ impl ProtocolDriver for BoundaryDriver {
         let registry = self.tools.clone();
         let network = network_options(self.never_relay());
         let book = self.book.clone();
+        let abilities = if self.manual_viewer {
+            Abilities {
+                video: false,
+                tools: false,
+                ..ABILITIES
+            }
+        } else {
+            ABILITIES
+        };
         let session_id = id.clone();
         let (commands, mut receiver) = mpsc::channel(128);
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         tokio::spawn(async move {
             let mut pending = pending;
-            let policy = ReconnectPolicy::default();
+            let policy: ReconnectPolicy = options.reconnect;
             let mut attempts: u32 = 0;
             // Only a computer this session has already reached is connected
             // to again by itself. One that never answered gets the error and
@@ -187,7 +205,7 @@ impl ProtocolDriver for BoundaryDriver {
                                 pending.helper,
                                 network.clone(),
                                 identity.clone(),
-                                ABILITIES,
+                                abilities,
                             )
                         }
                         None if unattended => {
@@ -211,7 +229,7 @@ impl ProtocolDriver for BoundaryDriver {
                                     .filter(|p| !p.is_empty()),
                                 key,
                                 network.clone(),
-                                ABILITIES,
+                                abilities,
                             )
                         }
                         None => bail!(
@@ -251,7 +269,11 @@ impl ProtocolDriver for BoundaryDriver {
                     }
                 }
                 let error = match result {
-                    Err(error) if unattended && reached && LinkLost::is(&error) => error,
+                    Err(error)
+                        if policy.enabled && unattended && reached && LinkLost::is(&error) =>
+                    {
+                        error
+                    }
                     other => break other,
                 };
                 tracing::info!(session = %session_id, attempt = attempts + 1, error = %format!("{error:#}"), "boundary link lost, connecting again");

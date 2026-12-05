@@ -1,7 +1,7 @@
 # IPC contract (shell ⇄ webview)
 
 Every Tauri command, its exact JS call signature, and every event payload.
-This file plus [`FRAME_FORMAT.md`](./FRAME_FORMAT.md) (the byte-exact binary
+This file plus [`FRAME_FORMAT.md`](../docs/FRAME_FORMAT.md) (the byte-exact binary
 framing) are the contract of record. **If you change a Rust signature or a
 serde attribute, change this file and `ui/src/lib/types.ts` in the same
 commit.**
@@ -1035,7 +1035,7 @@ vocabularies this document already defines:
   JSON-RPC 2.0 message; 1 to 4 are `FRAME_FORMAT.md`'s lanes and **are not
   carried in this build**. An unknown `msg_type` is ignored, as everywhere else.
 * `limb.command` carries one `ClientCommand` as `{ "kind": … }`, hand-decoded in
-  `src-tauri/src/agent/wire.rs` for the reason `ClientCommand` does not derive
+  [`agent-plane`](../crates/agent-plane/src/wire.rs) for the reason `ClientCommand` does not derive
   `Serialize`: a new variant has to be a decision rather than a silent drop.
   `provide-credentials`, `cancel-credentials` and `trust-certificate` are
   refused by name and always will be. Answering a credential or a certificate

@@ -1,0 +1,36 @@
+[package]
+name = "deskvnc-contract-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[[test]]
+name = "contracts"
+path = "tests/contracts.rs"
+
+[dev-dependencies]
+agent-perception = { path = "../agent-perception" }
+agent-plane = { path = "../agent-plane" }
+bench-stage = { path = "../bench-stage", default-features = false }
+desktop-instance = { path = "../desktop-instance" }
+remote-core = { path = "../remote-core" }
+remote-frame-ipc = { path = "../remote-frame-ipc" }
+remote-input = { path = "../remote-input" }
+remote-session = { path = "../remote-session" }
+remote-terminal = { path = "../remote-terminal" }
+remote-video-decode = { path = "../remote-video-decode" }
+remote-video-render = { path = "../remote-video-render", features = ["h264"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+vnc-core = { path = "../vnc-core" }
+vnc-transport = { path = "../vnc-transport" }
+vnc-store = { path = "../vnc-store" }
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+remote-video-windows = { path = "../remote-video-windows" }

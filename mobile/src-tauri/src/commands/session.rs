@@ -3,7 +3,7 @@
 //! The protocol work is the desktop's: `vnc-core`, `rdp-core` and
 //! `boundary-driver` behind `remote_core::ProtocolDriver`, the same drivers
 //! the desktop registry spawns. Frames leave on `onFrame` in the exact byte
-//! layout of `src-tauri/FRAME_FORMAT.md`, encoded by the desktop's own
+//! layout of `docs/FRAME_FORMAT.md`, encoded by the desktop's own
 //! `framing.rs`, and input arrives in the desktop `send_input` layout.
 
 use std::collections::HashMap;

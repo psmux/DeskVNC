@@ -28,7 +28,7 @@
 //! never bumps it, the same trick [`crate::StoredCredentials`] already uses for
 //! its snake_case history.
 
-use remote_core::RdpOptions;
+use remote_core::{AudioMode, MonitorPolicy, RdpOptions, RdpResolution};
 
 use crate::{Error, Result};
 
@@ -115,6 +115,52 @@ impl Default for RdpSettings {
             restricted_admin: false,
             fullscreen: false,
             options: RdpOptions::default(),
+        }
+    }
+}
+
+impl crate::Store {
+    /// Settings for a new RDP host, using the desktop's persisted choices.
+    pub fn rdp_defaults(&self) -> Result<RdpSettings> {
+        let mut settings = RdpSettings::default();
+        if let Some(monitors) = self.get_setting("rdp_default_multi_monitor")? {
+            settings.options.monitors = if monitors == "false" {
+                MonitorPolicy::Primary
+            } else {
+                MonitorPolicy::All
+            };
+        }
+        if let Some(resolution) = self
+            .get_setting("rdp_default_resolution")?
+            .as_deref()
+            .and_then(parse_resolution)
+        {
+            settings.options.resolution = resolution;
+        }
+        if let Some(audio) = self.get_setting("rdp_default_audio")? {
+            settings.options.audio = if audio == "false" {
+                AudioMode::LeaveAtServer
+            } else {
+                AudioMode::PlayLocally
+            };
+        }
+        if let Some(clipboard) = self.get_setting("rdp_default_redirect_clipboard")? {
+            settings.clipboard = clipboard != "false";
+        }
+        Ok(settings)
+    }
+}
+
+fn parse_resolution(value: &str) -> Option<RdpResolution> {
+    match value {
+        "window-at-connect" => Some(RdpResolution::WindowAtConnect),
+        "follow-window" => Some(RdpResolution::FollowWindow),
+        value => {
+            let (width, height) = value.split_once('x')?;
+            let width = width.parse().ok()?;
+            let height = height.parse().ok()?;
+            ((200..=8192).contains(&width) && (200..=8192).contains(&height))
+                .then_some(RdpResolution::Fixed { width, height })
         }
     }
 }

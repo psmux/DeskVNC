@@ -48,7 +48,7 @@ that does not resolve, gives `[]`, not an error. It never authenticates.
 |---|---|---|
 | `session_connect` | `{ target: ConnectTarget, onFrame: Channel<ArrayBuffer>, onEvent: Channel<SessionEvent>, neverRelay?: boolean, acceptSshHostKey?: string }` | `{ sessionId }`. `neverRelay` is the Never use relays setting: Boundary then uses no relay and no address directory. `acceptSshHostKey`: see SSH tunnel below |
 | `boundary_resolve` | `{ code }` | `{ invitation }`. Accepts `1234 5678 9012`, `123456789012` or a full `boundary1:` invitation |
-| `session_input` | binary body (raw, or on Android the JSON array of numbers Tauri makes of it), headers `x-session-id`, `x-input-seq` | nothing. Body format is the desktop `send_input` format |
+| `session_input` | binary body (raw, or on Android the JSON array of numbers Tauri makes of it), headers `x-session-id`, `x-input-seq` | nothing. Body format is defined in [the IPC reference](../docs/FRAME_FORMAT.md). |
 | `session_text` | `{ sessionId, text }` | nothing. Types a string, used by the phone keyboard |
 | `session_key_combo` | `{ sessionId, combo: KeyCombo }` | nothing |
 | `session_frames_taken` | `{ sessionId, count }` | nothing. The screen took `count` frame messages. Rust keeps at most two on the way and holds newer pixels until one is taken, so a slow screen gets the newest picture instead of a backlog |
@@ -89,7 +89,7 @@ It is handled purely in the UI: `src/api/index.ts` routes it, and every later
 `src/api/mock.ts`. Rust never sees it and needs no code for it.
 
 `onFrame` carries `msg_type` 1 (framebuffer) and 2 (cursor) messages in the
-exact byte layout of `src-tauri/FRAME_FORMAT.md`.
+exact byte layout in [the IPC reference](../docs/FRAME_FORMAT.md).
 
 `onEvent` carries the JSON events of the desktop `session://event` table,
 flat, with `sessionId` and `type`. The phone UI handles at least:

@@ -1,5 +1,8 @@
 # macOS code signing, keychain prompts, and permission grants
 
+The packaging commands below apply to the released app bundle. The native
+viewer packaging checklist is in [the parity review](GPUI_PARITY.md#desktop-cutover).
+
 ## The problem
 
 An unsigned DeskVNCViewer build re-asks for keychain access on every launch,
@@ -47,7 +50,7 @@ scripts/package-macos.sh            # build + sign + DMG
 (`DeskVNCViewer Local Dev`) in your login keychain and writes
 `.cargo/config.toml`, which routes macOS links through
 `scripts/codesign-linker.sh`. That shim re-signs the app binary after every
-relink, so `cargo tauri dev` builds carry the same identity as the bundled app
+relink, so the development build carries the same identity as the bundled app
 and share its keychain ACL entries.
 
 Two things worth knowing:
@@ -110,7 +113,7 @@ certificates. Moving to a new Mac means exporting the existing identity
 (Keychain Access → right-click → Export), not minting another certificate.
 
 `sign-macos.sh` automatically switches on hardened runtime, a secure
-timestamp, and `src-tauri/entitlements.plist` when the identity is Apple-issued,
+timestamp, and the viewer entitlements when the identity is Apple-issued,
 because notarization requires all three. Override the choice with
 `APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"`.
 

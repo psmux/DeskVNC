@@ -66,7 +66,6 @@ keyboard rather than a black screen.
 * Do not change the desktop app's behaviour. If a shared crate needs a change
   to build for iOS or Android, gate it behind `cfg(target_os = ...)` or a
   feature, and keep desktop builds byte for byte the same in behaviour.
-* The frame and input byte formats are the desktop ones, verbatim:
-  `src-tauri/FRAME_FORMAT.md` and the `send_input` section of
-  `src-tauri/IPC_CONTRACT.md`.
+* The frame and input byte formats are defined in the
+  [shared IPC format](../docs/FRAME_FORMAT.md) and implemented by `remote-frame-ipc`.
 * No dash punctuation in user visible copy, docs or commits.

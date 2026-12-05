@@ -204,6 +204,9 @@ pub fn request_permission() {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub use windows::wheel_line_scale;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -17,12 +17,14 @@ h264 = ["dep:openh264"]
 
 [dependencies]
 anyhow.workspace = true
+directories.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true
 remote-core = { path = "../remote-core" }
 vnc-core = { path = "../vnc-core" }
+vnc-store = { path = "../vnc-store" }
 rdp-core = { path = "../rdp-core" }
 boundary-driver = { path = "../boundary-driver" }
 boundary-session.workspace = true
@@ -36,3 +38,9 @@ xcap.workspace = true
 # To see which graphics codec an RDP server chose, from rdp-core's traces.
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tempfile.workspace = true
+uuid.workspace = true
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

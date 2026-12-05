@@ -1,5 +1,8 @@
 # Driving DeskVNC from an AI agent
 
+This guide covers the agent integration in the published viewer. Track the
+native client integration in [the parity review](GPUI_PARITY.md#desktop-cutover).
+
 DeskVNC exposes an optional control plane so an existing AI agent can observe and
 act on the machines you connect to, over VNC, RDP or SSH, with nothing installed
 on the remote target. This document is the practical entry point. The design
@@ -102,9 +105,7 @@ configs are managed by another tool.
 
 The same wiring from a terminal is `dvv setup`, or `dvv setup opencode` (or
 `pi`, `codex`, `claude`) for one agent. `dvv` sits beside the app: in
-`/Applications/DeskVNCViewer.app/Contents/MacOS/` on macOS (a plain
-`cargo tauri build` puts it there too; if it is missing, the app was built
-some other way and every agent configured for it fails to start the tools), in
+`/Applications/DeskVNCViewer.app/Contents/MacOS/` on macOS, in
 `%LOCALAPPDATA%\DeskVNCViewer` or `C:\Program Files\DeskVNCViewer` on
 Windows, and at `/usr/bin/dvv` on Linux. It adds an MCP entry to OpenCode's and
 Codex's config, keeping a backup and any comments, and repoints one that names

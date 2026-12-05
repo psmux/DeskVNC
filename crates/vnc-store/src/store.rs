@@ -186,6 +186,31 @@ pub fn normalize_address(address: &str) -> String {
     address.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// A saved profile keeps its identity when its endpoint changes. Connections
+/// without a profile are identified by their protocol, address and port.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MachineKey {
+    Profile(String),
+    Endpoint {
+        protocol: ProtocolKind,
+        address: String,
+        port: u16,
+    },
+}
+
+impl MachineKey {
+    pub fn new(protocol: ProtocolKind, profile_id: Option<&str>, address: &str, port: u16) -> Self {
+        if let Some(id) = profile_id.map(str::trim).filter(|id| !id.is_empty()) {
+            return Self::Profile(id.to_owned());
+        }
+        Self::Endpoint {
+            protocol,
+            address: normalize_address(address),
+            port,
+        }
+    }
+}
+
 /// SQLite-backed persistence. `Send + Sync`: the connection is wrapped in a
 /// `parking_lot::Mutex`, so the Tauri shell can hold one `Store` in managed
 /// state and call it from multiple tasks.
@@ -195,6 +220,19 @@ pub struct Store {
 }
 
 impl Store {
+    /// Open an existing native or installed desktop data directory in place.
+    /// An existing native database wins when both directories have a database.
+    pub fn open_desktop(native_dir: PathBuf, installed_dir: PathBuf) -> Result<Self> {
+        let data_dir = if !native_dir.join("deskvnc.db").try_exists()?
+            && installed_dir.join("deskvnc.db").try_exists()?
+        {
+            installed_dir
+        } else {
+            native_dir
+        };
+        Self::open(Some(data_dir))
+    }
+
     /// Opens (and migrates) the database.
     ///
     /// `data_dir` overrides the location (used by tests); `None` resolves the
@@ -361,6 +399,14 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Marks a profile after its password has been saved in the credential store.
+    pub fn set_host_has_password(&self, id: &str) -> Result<()> {
+        self.conn
+            .lock()
+            .execute("UPDATE hosts SET has_password = 1 WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -894,11 +940,18 @@ impl Store {
             .optional()?)
     }
 
-    /// Every pin stored for an endpoint, whatever the scheme.
-    ///
-    /// Connecting reads all of them: which security type will be negotiated is
-    /// not known until the handshake, so every pin that could apply has to be
-    /// in hand before it starts.
+    /// Persisted fingerprints keyed by the exact transport scheme.
+    pub fn connection_pins(&self, host: &str, port: u16) -> Result<remote_core::CertPins> {
+        let mut pins = remote_core::CertPins::default();
+        for row in self.list_cert_pins(host, port)? {
+            if let Some(scheme) = remote_core::PinScheme::parse(&row.scheme) {
+                pins.set(scheme, Some(row.sha256_spki));
+            }
+        }
+        Ok(pins)
+    }
+
+    /// Every pin stored for an endpoint, including schemes this build may not know.
     pub fn list_cert_pins(&self, host: &str, port: u16) -> Result<Vec<CertPin>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(

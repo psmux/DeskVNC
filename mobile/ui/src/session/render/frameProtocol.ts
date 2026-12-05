@@ -2,7 +2,7 @@
  * Copied from the desktop app, ui/src/render/frameProtocol.ts, unchanged.
  *
  * Binary framing for the framebuffer Channel (little-endian throughout).
- * Byte-exact contract: src-tauri/FRAME_FORMAT.md, encoder src-tauri/src/framing.rs.
+ * Byte-exact contract: docs/FRAME_FORMAT.md, encoder crates/remote-frame-ipc/src/lib.rs.
  *
  * Every message starts with a 1-byte msg_type; unknown types are ignored.
  *

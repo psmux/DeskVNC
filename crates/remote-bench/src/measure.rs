@@ -4,10 +4,10 @@ use crate::fb::Framebuffer;
 use crate::stage::Stage;
 use crate::{arg, flag};
 use anyhow::{Context, Result, bail};
-use bench_stage::{Code, Mapping, PATCH, Scene, clock_ms, detail, pointer_target};
+use bench_stage::{Code, Mapping, PATCH, Scene, clock_ms, detail, drag_target, pointer_target};
 use remote_core::{
-    ClientCommand, ConnectOptions, ProtocolDriver, ProtocolKind, QualityPreset, RdpResolution,
-    SessionEvent, SessionHandle, SessionState, SessionStats,
+    AppleEncodingPreference, ClientCommand, ConnectOptions, ProtocolDriver, ProtocolKind,
+    QualityPreset, RdpResolution, SessionEvent, SessionHandle, SessionState, SessionStats,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +25,8 @@ pub struct Config {
     target: String,
     user: Option<String>,
     password: Option<String>,
+    profile: Option<ConnectOptions>,
+    apple_encoding_preference: Option<String>,
     label: String,
     build: String,
     note: String,
@@ -54,12 +56,49 @@ impl Config {
             None => arg(args, "--client").context("a local run needs --client with its name")?,
         };
         let quality = match arg(args, "--quality").as_deref() {
+            None if flag(args, "--profile") => QualityPreset::Medium,
             None | Some("auto") => QualityPreset::Auto,
             Some("high") => QualityPreset::High,
             Some("medium") => QualityPreset::Medium,
             Some("low") => QualityPreset::Low,
             Some(other) => bail!("unknown quality {other}"),
         };
+        let mut profile = if flag(args, "--profile") {
+            anyhow::ensure!(
+                kind == Some(ProtocolKind::Vnc)
+                    && !["--target", "--user", "--password"]
+                        .iter()
+                        .any(|name| flag(args, name)),
+                "--profile requires VNC and its saved endpoint and credentials"
+            );
+            Some(crate::profile::connection(
+                &arg(args, "--profile").context("--profile requires a host name or ID")?,
+            )?)
+        } else {
+            None
+        };
+        let apple_encoding_preference = if flag(args, "--apple-encoding") {
+            let options = profile
+                .as_mut()
+                .context("--apple-encoding requires a saved Apple RSA/SRP profile")?;
+            let vnc = options.vnc_mut();
+            anyhow::ensure!(
+                vnc.security_pref.as_deref() == Some("apple-srp-rsa"),
+                "--apple-encoding requires Apple RSA/SRP"
+            );
+            let requested =
+                arg(args, "--apple-encoding").context("--apple-encoding requires zlib or zrle")?;
+            let preference = match requested.as_str() {
+                "zlib" => AppleEncodingPreference::ZlibFirst,
+                "zrle" => AppleEncodingPreference::ZrleWithoutZlib,
+                _ => bail!("--apple-encoding requires zlib or zrle"),
+            };
+            vnc.apple_encoding = preference;
+            Some(requested)
+        } else {
+            None
+        };
+        let saved = profile.is_some();
         let rdp_size = arg(args, "--rdp-size")
             .and_then(|s| {
                 let (w, h) = s.split_once('x')?;
@@ -73,13 +112,22 @@ impl Config {
             target,
             user: arg(args, "--user"),
             password: arg(args, "--password"),
+            profile,
+            apple_encoding_preference,
             label: arg(args, "--label").unwrap_or_else(|| format!("{proto}-{}", clock_ms())),
             build: arg(args, "--build")
                 .or_else(|| std::env::var("BENCH_BUILD").ok())
                 .unwrap_or_else(|| "unknown".into()),
             note: arg(args, "--note").unwrap_or_default(),
             out: arg(args, "--out")
-                .unwrap_or_else(|| "docs/benchmarks/raw".into())
+                .unwrap_or_else(|| {
+                    if saved {
+                        "target/benchmarks"
+                    } else {
+                        "docs/benchmarks/raw"
+                    }
+                    .into()
+                })
                 .into(),
             count: arg(args, "--count")
                 .and_then(|s| s.parse().ok())
@@ -88,7 +136,14 @@ impl Config {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(10),
             scenes: arg(args, "--scenes")
-                .unwrap_or_else(|| "pointer,typing,scroll,motion,still".into())
+                .unwrap_or_else(|| {
+                    if saved {
+                        "pointer,drag,motion"
+                    } else {
+                        "pointer,typing,scroll,motion,still"
+                    }
+                    .into()
+                })
                 .split(',')
                 .map(str::to_owned)
                 .collect(),
@@ -99,6 +154,22 @@ impl Config {
             rdp_size,
             quit_stage: flag(args, "--quit-stage"),
         })
+    }
+
+    pub async fn stage_peers(&self) -> Result<Vec<std::net::IpAddr>> {
+        let Some(profile) = &self.profile else {
+            return Ok(Vec::new());
+        };
+        let peers: Vec<_> = tokio::net::lookup_host((profile.host.as_str(), profile.port))
+            .await
+            .context("Resolve the VNC profile address for the stage link")?
+            .map(|addr| addr.ip().to_canonical())
+            .collect();
+        anyhow::ensure!(
+            !peers.is_empty(),
+            "VNC profile address resolved to no stage peers"
+        );
+        Ok(peers)
     }
 }
 
@@ -113,6 +184,11 @@ struct Obs {
 #[derive(Clone, Copy)]
 enum Probe {
     Marker(f32, f32),
+    Drag {
+        x: f32,
+        y: f32,
+        previous: Option<(f32, f32)>,
+    },
     Typed(u16),
 }
 
@@ -123,10 +199,12 @@ struct Shared {
     updates: Vec<Instant>,
     probe: Option<Probe>,
     hit: Option<Instant>,
+    partial_drag_updates: usize,
     patches: Option<Vec<(Obs, Vec<u8>)>>,
     stats: Option<SessionStats>,
+    stats_samples: Vec<(Instant, SessionStats)>,
     encodings: BTreeMap<i32, u64>,
-    connected: bool,
+    connected_at: Option<Instant>,
     errors: Vec<String>,
 }
 
@@ -143,14 +221,21 @@ fn split_target(target: &str, port: u16) -> (String, u16) {
     }
 }
 
+enum Prompts {
+    Fixture {
+        user: Option<String>,
+        password: Option<String>,
+    },
+    SavedProfile,
+}
+
 /// Paint every update and read the stage out of it.
 async fn pump(
     mut events: mpsc::Receiver<SessionEvent>,
     handle: SessionHandle,
     shared: Arc<Mutex<Shared>>,
     notify: watch::Sender<u64>,
-    user: Option<String>,
-    password: Option<String>,
+    prompts: Prompts,
 ) {
     let mut n = 0u64;
     while let Some(event) = events.recv().await {
@@ -158,7 +243,11 @@ async fn pump(
             SessionEvent::StateChanged(state) => {
                 eprintln!("state {state:?}");
                 if matches!(state, SessionState::Connected) {
-                    shared.lock().unwrap().connected = true;
+                    shared
+                        .lock()
+                        .unwrap()
+                        .connected_at
+                        .get_or_insert_with(Instant::now);
                     notify.send_replace(n);
                 }
             }
@@ -167,6 +256,15 @@ async fn pump(
                 scheme,
                 ..
             } => {
+                if matches!(prompts, Prompts::SavedProfile) {
+                    shared
+                        .lock()
+                        .unwrap()
+                        .errors
+                        .push("The VNC server key needs verification in DeskVNC GPUI".into());
+                    handle.shutdown();
+                    break;
+                }
                 let _ = handle
                     .send(ClientCommand::TrustCertificate {
                         fingerprint,
@@ -176,6 +274,15 @@ async fn pump(
                     .await;
             }
             SessionEvent::CredentialsRequired(_) => {
+                let Prompts::Fixture { user, password } = &prompts else {
+                    shared
+                        .lock()
+                        .unwrap()
+                        .errors
+                        .push("Saved VNC credentials were unavailable or rejected".into());
+                    handle.shutdown();
+                    break;
+                };
                 let _ = handle
                     .send(ClientCommand::ProvideCredentials {
                         username: user.clone(),
@@ -186,7 +293,11 @@ async fn pump(
             }
             SessionEvent::DesktopResize { width, height } => {
                 let mut s = shared.lock().unwrap();
-                s.fb.resize(width as u32, height as u32);
+                if let Err(error) = s.fb.resize(u32::from(width), u32::from(height)) {
+                    s.errors.push(error.to_string());
+                    handle.shutdown();
+                    break;
+                }
                 s.map = None;
             }
             SessionEvent::FramebufferUpdate { rects, .. } => {
@@ -219,8 +330,19 @@ async fn pump(
                 }
                 if let Some(map) = s.map {
                     let view = s.fb.view();
+                    let mut partial_drag = false;
                     let hit = match s.probe {
                         Some(Probe::Marker(x, y)) => view.marked(&map, x, y),
+                        Some(Probe::Drag { x, y, previous }) => {
+                            let corners = view.drag_corners(&map, x, y);
+                            let center = view.marked(&map, x, y);
+                            let stale = previous.is_some_and(|(x, y)| {
+                                view.marked(&map, x, y) || view.drag_corners(&map, x, y) > 0
+                            });
+                            let complete = corners == 4 && center && !stale;
+                            partial_drag = (center || corners > 0) && !complete && s.hit.is_none();
+                            complete
+                        }
                         Some(Probe::Typed(k)) => {
                             code.is_some_and(|c| c.keys > k) && view.typed(&map, k)
                         }
@@ -232,6 +354,7 @@ async fn pump(
                     if hit && s.hit.is_none() {
                         s.hit = Some(at);
                     }
+                    s.partial_drag_updates += usize::from(partial_drag);
                     if let Some(code) = code {
                         let obs = Obs {
                             at,
@@ -252,6 +375,7 @@ async fn pump(
                 let mut s = shared.lock().unwrap();
                 *s.encodings.entry(stats.current_encoding).or_default() += 1;
                 s.stats = Some(stats);
+                s.stats_samples.push((Instant::now(), stats));
             }
             SessionEvent::Error(e) => {
                 eprintln!("session error: {e}");
@@ -383,6 +507,8 @@ struct InputResult {
     missed: usize,
     samples: Vec<f64>,
     skipped: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partial_drag_updates: Option<usize>,
     window: Window,
 }
 
@@ -433,6 +559,8 @@ struct Report {
     grab_ms: Option<f64>,
     target_kind: String,
     quality: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apple_encoding_preference: Option<String>,
     started_unix_ms: u64,
     host: String,
     client_os: String,
@@ -452,7 +580,10 @@ struct Report {
     rect_kinds: BTreeMap<String, u64>,
     driver_encodings: BTreeMap<i32, u64>,
     errors: Vec<String>,
+    /// Time relative to connection start, followed by driver metrics for that tick.
+    driver_samples: Vec<(f64, SessionStats)>,
     pointer: Option<InputResult>,
+    drag: Option<InputResult>,
     typing: Option<InputResult>,
     scroll: Option<StreamResult>,
     motion: Option<StreamResult>,
@@ -466,6 +597,7 @@ struct Bench {
     stage: Stage,
     offset: i64,
     cpu: Arc<Mutex<Vec<(Instant, CpuSample)>>>,
+    saved_profile: bool,
 }
 
 impl Bench {
@@ -490,6 +622,9 @@ impl Bench {
                 return Ok(());
             }
             if !self.changed(until).await {
+                if self.saved_profile {
+                    bail!("The stage never showed {}", scene.name());
+                }
                 let shot = std::env::temp_dir().join(format!("bench-never-{}.png", scene.name()));
                 {
                     let s = self.shared.lock().unwrap();
@@ -514,21 +649,26 @@ impl Bench {
         probe: Probe,
         commands: Vec<ClientCommand>,
     ) -> Result<Option<f64>> {
-        {
+        let sent = {
             let mut s = self.shared.lock().unwrap();
             s.probe = Some(probe);
             s.hit = None;
-        }
-        let sent = Instant::now();
-        for c in commands {
-            self.handle.send(c).await.ok().context("session gone")?;
-        }
+            Instant::now()
+        };
         let until = sent + Duration::from_secs(3);
+        for command in commands {
+            tokio::time::timeout_at(until.into(), self.handle.send(command))
+                .await
+                .context("Timed out sending the test input")??;
+        }
         loop {
-            if let Some(hit) = self.shared.lock().unwrap().hit {
+            let hit = self.shared.lock().unwrap().hit;
+            if let Some(hit) = hit {
+                self.shared.lock().unwrap().probe = None;
                 return Ok(Some(hit.duration_since(sent).as_secs_f64() * 1000.0));
             }
             if !self.changed(until).await {
+                self.shared.lock().unwrap().probe = None;
                 return Ok(None);
             }
         }
@@ -623,6 +763,104 @@ impl Bench {
             samples,
             skipped: None,
             window,
+            partial_drag_updates: None,
+        })
+    }
+
+    async fn drag(&mut self, count: usize) -> Result<InputResult> {
+        self.stage.scene(Scene::Drag).await?;
+        self.showing(Scene::Drag, Duration::from_secs(5)).await?;
+        let map = self.shared.lock().unwrap().map.context("stage lost")?;
+        anyhow::ensure!(
+            map.height_units() >= 16.0,
+            "Stage is too short for the drag scene"
+        );
+        let pointer = |(x, y), button_mask| {
+            let (x, y) = map.pixel(x, y);
+            ClientCommand::Pointer {
+                x: x as u16,
+                y: y as u16,
+                button_mask,
+            }
+        };
+        let mut previous = drag_target(0, map.height_units());
+        anyhow::ensure!(
+            self.input_lag(
+                Probe::Marker(previous.0, previous.1),
+                vec![pointer(previous, 0)]
+            )
+            .await?
+            .is_some(),
+            "The stage did not receive the initial pointer move"
+        );
+        anyhow::ensure!(
+            self.stage.takes_keys(),
+            "The stage must be focused for the drag scene"
+        );
+        let from = Instant::now();
+        let bytes = self.bytes();
+        let mut samples = Vec::new();
+        let mut missed = 0;
+        self.shared.lock().unwrap().partial_drag_updates = 0;
+        let result = async {
+            anyhow::ensure!(
+                self.input_lag(
+                    Probe::Drag {
+                        x: previous.0,
+                        y: previous.1,
+                        previous: None
+                    },
+                    vec![pointer(previous, 1)]
+                )
+                .await?
+                .is_some(),
+                "The stage did not display the initial drag panel"
+            );
+            self.shared.lock().unwrap().partial_drag_updates = 0;
+            for n in 1..=count {
+                anyhow::ensure!(
+                    self.stage.takes_keys(),
+                    "The stage lost focus during the drag"
+                );
+                let target = drag_target(n, map.height_units());
+                match self
+                    .input_lag(
+                        Probe::Drag {
+                            x: target.0,
+                            y: target.1,
+                            previous: Some(previous),
+                        },
+                        vec![pointer(target, 1)],
+                    )
+                    .await?
+                {
+                    Some(ms) => samples.push(ms),
+                    None => {
+                        missed += 1;
+                        break;
+                    }
+                }
+                previous = target;
+                tokio::time::sleep(Duration::from_millis(17)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let released = tokio::time::timeout(
+            Duration::from_secs(1),
+            self.handle.send(pointer(previous, 0)),
+        )
+        .await;
+        result?;
+        released.context("Timed out releasing the drag button")??;
+        let partial_drag_updates = self.shared.lock().unwrap().partial_drag_updates;
+        Ok(InputResult {
+            lag_ms: spread(&samples),
+            missed,
+            samples,
+            skipped: None,
+            partial_drag_updates: Some(partial_drag_updates),
+            window: self.window(from, Instant::now(), bytes),
         })
     }
 
@@ -672,6 +910,7 @@ impl Bench {
             samples,
             skipped: None,
             window,
+            partial_drag_updates: None,
         })
     }
 
@@ -789,36 +1028,52 @@ fn connect(
     let Some(kind) = config.kind else {
         return Ok((crate::local::spawn(events), None));
     };
-    let mut options = match kind {
-        ProtocolKind::Vnc => {
-            let (host, port) = split_target(&config.target, 5900);
-            let mut o = ConnectOptions::vnc(host, port);
-            o.vnc_mut().allow_insecure = true;
-            o
+    let mut options = if let Some(options) = &config.profile {
+        options.clone()
+    } else {
+        match kind {
+            ProtocolKind::Vnc => {
+                let (host, port) = split_target(&config.target, 5900);
+                let mut o = ConnectOptions::vnc(host, port);
+                o.vnc_mut().allow_insecure = true;
+                o
+            }
+            ProtocolKind::Rdp => {
+                let (host, port) = split_target(&config.target, 3389);
+                let mut o = ConnectOptions::rdp(host, port);
+                let rdp = o.rdp_mut();
+                rdp.nla = remote_core::NlaPolicy::AllowFallback;
+                rdp.audio = remote_core::AudioMode::Off;
+                rdp.redirect_clipboard = false;
+                // The graphics pipeline, which the viewer does not ask for yet.
+                // Every codec set this client can decode is on by default.
+                rdp.graphics_pipeline = true;
+                rdp.resolution = RdpResolution::Fixed {
+                    width: config.rdp_size.0,
+                    height: config.rdp_size.1,
+                };
+                o
+            }
+            ProtocolKind::Boundary => ConnectOptions::boundary(String::new()),
+            other => bail!("{other} is not a desktop protocol"),
         }
-        ProtocolKind::Rdp => {
-            let (host, port) = split_target(&config.target, 3389);
-            let mut o = ConnectOptions::rdp(host, port);
-            let rdp = o.rdp_mut();
-            rdp.nla = remote_core::NlaPolicy::AllowFallback;
-            rdp.audio = remote_core::AudioMode::Off;
-            rdp.redirect_clipboard = false;
-            // The graphics pipeline, which the viewer does not ask for yet.
-            // Every codec set this client can decode is on by default.
-            rdp.graphics_pipeline = true;
-            rdp.resolution = RdpResolution::Fixed {
-                width: config.rdp_size.0,
-                height: config.rdp_size.1,
-            };
-            o
-        }
-        ProtocolKind::Boundary => ConnectOptions::boundary(String::new()),
-        other => bail!("{other} is not a desktop protocol"),
     };
-    options.credentials.username = config.user.clone();
-    options.credentials.password = config.password.clone();
+    if config.profile.is_none() {
+        options.credentials.username = config.user.clone();
+        options.credentials.password = config.password.clone();
+    }
     options.quality = config.quality;
     options.connect_timeout = Duration::from_secs(20);
+    if config.profile.is_some() {
+        options.reconnect.enabled = false;
+        if config
+            .scenes
+            .iter()
+            .all(|scene| matches!(scene.as_str(), "motion" | "scroll" | "still"))
+        {
+            options.view_only = true;
+        }
+    }
     Ok(match kind {
         ProtocolKind::Vnc => (vnc_core::Session::spawn(id, options, events), None),
         ProtocolKind::Rdp => (rdp_core::RdpSession::spawn(id, options, events), None),
@@ -843,6 +1098,7 @@ pub async fn run(
     let started = Instant::now();
     let (events_tx, events) = mpsc::channel(256);
     let (handle, _driver) = connect(&config, events_tx)?;
+    let _shutdown = handle.cancel.clone().drop_guard();
     let shared = Arc::new(Mutex::new(Shared {
         fb: Framebuffer::new(),
         map: None,
@@ -850,23 +1106,37 @@ pub async fn run(
         updates: Vec::new(),
         probe: None,
         hit: None,
+        partial_drag_updates: 0,
         patches: None,
         stats: None,
+        stats_samples: Vec::new(),
         encodings: BTreeMap::new(),
-        connected: false,
+        connected_at: None,
         errors: Vec::new(),
     }));
     let (notify_tx, notify) = watch::channel(0);
-    tokio::spawn(pump(
+    let mut pump = tokio::spawn(pump(
         events,
         handle.clone(),
         shared.clone(),
         notify_tx,
-        config.user.clone(),
-        config.password.clone(),
+        if config.profile.is_some() {
+            Prompts::SavedProfile
+        } else {
+            Prompts::Fixture {
+                user: config.user.clone(),
+                password: config.password.clone(),
+            }
+        },
     ));
     let cpu = cpu_sampler(config.watch.clone());
-    let stage = stage.await?;
+    let stage = tokio::select! {
+        stage = stage => stage?,
+        result = &mut pump => {
+            result?;
+            bail!("The session ended before the stage connected: {:?}", shared.lock().unwrap().errors);
+        }
+    };
     let mut bench = Bench {
         shared: shared.clone(),
         notify,
@@ -874,27 +1144,33 @@ pub async fn run(
         stage,
         offset: 0,
         cpu,
+        saved_profile: config.profile.is_some(),
     };
     // Connected, then the stage found and its code read.
     let until = Instant::now() + Duration::from_secs(60);
-    while !shared.lock().unwrap().connected {
+    let connected_at = loop {
+        if let Some(at) = shared.lock().unwrap().connected_at {
+            break at;
+        }
         if !bench.changed(until).await {
             bail!("never connected: {:?}", shared.lock().unwrap().errors);
         }
-    }
-    let connect_secs = started.elapsed().as_secs_f64();
+    };
+    let connect_secs = connected_at.duration_since(started).as_secs_f64();
     eprintln!("connected in {connect_secs:.2}s");
     while shared.lock().unwrap().last_code().is_none() {
         if !bench.changed(until).await {
             let s = shared.lock().unwrap();
             // Keep what the client saw, to tell a stage that never drew from
             // one the reader could not make out.
-            let shot = config.out.join(format!("{}-screen.png", config.label));
-            let _ = std::fs::create_dir_all(&config.out);
-            if let Some(image) =
-                image::RgbaImage::from_raw(s.fb.width, s.fb.height, s.fb.rgba.clone())
-            {
-                let _ = image.save(&shot);
+            if config.profile.is_none() {
+                let shot = config.out.join(format!("{}-screen.png", config.label));
+                let _ = std::fs::create_dir_all(&config.out);
+                if let Some(image) =
+                    image::RgbaImage::from_raw(s.fb.width, s.fb.height, s.fb.rgba.clone())
+                {
+                    let _ = image.save(&shot);
+                }
             }
             bail!(
                 "never read the stage (screen {}x{}, stage at {:?}, {} updates)",
@@ -905,7 +1181,10 @@ pub async fn run(
             );
         }
     }
-    let first_stage_secs = started.elapsed().as_secs_f64();
+    let first_stage_secs = shared.lock().unwrap().log[0]
+        .at
+        .duration_since(started)
+        .as_secs_f64();
     let (offset, rtt) = bench.stage.sync().await?;
     bench.offset = offset;
     eprintln!("stage clock offset {offset} ms over a {rtt:.2} ms round trip");
@@ -928,6 +1207,7 @@ pub async fn run(
             Stage::Linked(_) => "stage window on the host".into(),
         },
         quality: format!("{:?}", config.quality),
+        apple_encoding_preference: config.apple_encoding_preference.clone(),
         started_unix_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -948,6 +1228,7 @@ pub async fn run(
         eprintln!("scene {scene}");
         match scene.as_str() {
             "pointer" => report.pointer = Some(bench.pointer(config.count).await?),
+            "drag" => report.drag = Some(bench.drag(config.count).await?),
             "typing" => report.typing = Some(bench.typing(config.count).await?),
             "scroll" => report.scroll = Some(bench.stream(Scene::Scroll, config.secs).await?),
             "motion" => report.motion = Some(bench.stream(Scene::Motion, config.secs).await?),
@@ -976,6 +1257,11 @@ pub async fn run(
             report.grab_ms = s.stats.map(|st| st.decode_ms as f64);
         }
         report.errors = s.errors.clone();
+        report.driver_samples = s
+            .stats_samples
+            .iter()
+            .map(|(at, stats)| ((at.duration_since(started).as_secs_f64() * 1000.0), *stats))
+            .collect();
     }
     let _ = handle.send(ClientCommand::Disconnect).await;
     handle.shutdown();
@@ -1003,10 +1289,17 @@ fn write(config: &Config, report: &Report) -> Result<()> {
             report.label, report.build, report.protocol
         ));
     };
-    for (name, r) in [("pointer", &report.pointer), ("typing", &report.typing)] {
+    for (name, r) in [
+        ("pointer", &report.pointer),
+        ("drag", &report.drag),
+        ("typing", &report.typing),
+    ] {
         if let Some(r) = r {
             for v in &r.samples {
                 row(name, "lag_ms", *v);
+            }
+            if let Some(partial) = r.partial_drag_updates {
+                row(name, "partial_updates", partial as f64);
             }
         }
     }
@@ -1046,7 +1339,11 @@ fn summary(r: &Report) {
         r.cpus,
         if r.loaded { ", LOADED" } else { "" }
     );
-    for (name, i) in [("pointer", &r.pointer), ("typing", &r.typing)] {
+    for (name, i) in [
+        ("pointer", &r.pointer),
+        ("drag", &r.drag),
+        ("typing", &r.typing),
+    ] {
         if let Some(i) = i {
             match &i.skipped {
                 Some(why) => println!("{name:8} skipped: {why}"),
@@ -1058,6 +1355,9 @@ fn summary(r: &Report) {
                     i.missed,
                     kb(&i.window)
                 ),
+            }
+            if let Some(partial) = i.partial_drag_updates {
+                println!("{name:8} {partial} partial drag updates");
             }
         }
     }

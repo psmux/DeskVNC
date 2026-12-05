@@ -35,6 +35,7 @@ os_info = { version = "3", default-features = false }
 sys-locale = "0.3"
 
 remote-core = { path = "../crates/remote-core" }
+remote-session = { path = "../crates/remote-session" }
 # The framebuffer mirrors the agent plane keeps, one per session that asked for
 # one: `MirrorSlot`, `DamageLog`, the perception ladder and the encode path
 # (PRDAgentPlug/00 R5, 00 R6). The shell is the second consumer of the
@@ -45,12 +46,14 @@ agent-perception = { path = "../crates/agent-perception" }
 # argument rather than reading a clock, which is what makes an idle timeout
 # testable without a runtime, and the type that time is spelled in lives here.
 agent-lease = { path = "../crates/agent-lease" }
+agent-plane = { path = "../crates/agent-plane" }
 limb-core = { path = "../crates/limb-core" }
 # Update checks against GitHub Releases.
 app-update = { path = "../crates/app-update" }
 # `ClientCommand::TerminalInput` carries a `bytes::Bytes`; framing.rs builds
 # one straight from the decoded PTY-input payload, no intermediate Vec copy.
 bytes = { workspace = true }
+remote-frame-ipc = { path = "../crates/remote-frame-ipc" }
 rdp-core = { path = "../crates/rdp-core", features = ["legacy-tls"] }
 vnc-core = { path = "../crates/vnc-core" }
 vnc-discovery = { path = "../crates/vnc-discovery" }

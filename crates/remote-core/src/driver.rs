@@ -176,6 +176,30 @@ impl SessionHandle {
         })
     }
 
+    /// Queue a paired input transition only when there is room for both commands.
+    pub fn try_send_pair(&self, pair: [ClientCommand; 2]) -> Result<(), TrySendFailed> {
+        self.try_send_ordered(pair)
+    }
+
+    /// Queue a small group of related commands only if there is room for all.
+    pub fn try_send_ordered(
+        &self,
+        commands: impl IntoIterator<Item = ClientCommand, IntoIter: ExactSizeIterator>,
+    ) -> Result<(), TrySendFailed> {
+        let commands = commands.into_iter();
+        let permits =
+            self.commands
+                .try_reserve_many(commands.len())
+                .map_err(|error| match error {
+                    mpsc::error::TrySendError::Full(_) => TrySendFailed::Full,
+                    mpsc::error::TrySendError::Closed(_) => TrySendFailed::Gone,
+                })?;
+        for (permit, command) in permits.zip(commands) {
+            permit.send(command);
+        }
+        Ok(())
+    }
+
     pub fn shutdown(&self) {
         self.cancel.cancel();
     }

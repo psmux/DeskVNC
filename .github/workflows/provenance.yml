@@ -1,27 +1,145 @@
-name: Verify release provenance
+name: Verify native desktop packages
 on:
   workflow_dispatch:
+env:
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
 jobs:
-  windows:
-    runs-on: windows-latest
+  packages:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: universal-apple-darwin
     steps:
       - uses: actions/checkout@v7
+      - name: Install Linux build and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev libssl-dev libdbus-1-dev \
+            libfontconfig1-dev libxcb1-dev libxcb-randr0-dev libx11-dev libwayland-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libpipewire-0.3-dev libegl1-mesa-dev \
+            libgbm-dev patchelf libfuse2t64
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
         with:
-          node-version: 22
-      - run: npm ci
-        working-directory: ui
-      - run: npm install -g @tauri-apps/cli@v2
-      - name: Inspect source after Tauri prepares the build
+          python-version: '3.12'
+      - name: Build the native viewer
+        shell: bash
+        env:
+          PACKAGE_TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+            for target in aarch64-apple-darwin x86_64-apple-darwin; do
+              cargo build --locked --release --target "$target" -p deskvnc-gpui -p dvv
+            done
+            mkdir -p "target/$PACKAGE_TARGET/release"
+            for binary in deskvnc-gpui dvv; do
+              lipo -create target/{aarch64,x86_64}-apple-darwin/release/"$binary" \
+                -output "target/$PACKAGE_TARGET/release/$binary"
+            done
+          else
+            cargo build --locked --release --target "$PACKAGE_TARGET" -p deskvnc-gpui -p dvv
+          fi
+      - name: Package the native viewer
+        shell: bash
+        env:
+          PACKAGE_TARGET: ${{ matrix.target }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          cargo install --locked --version 0.11.8 cargo-packager
+          binary="target/$PACKAGE_TARGET/release/deskvnc-gpui"
+          dvv="target/$PACKAGE_TARGET/release/dvv"
+          options=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            binary="$binary.exe"
+            dvv="$dvv.exe"
+            choco install nsis --yes --no-progress
+            options+=(--makensis "C:/Program Files (x86)/NSIS/makensis.exe")
+          elif [ "$RUNNER_OS" = Linux ]; then
+            arch="${PACKAGE_TARGET%%-*}"
+            case "$arch" in
+              x86_64) sha=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d ;;
+              aarch64) sha=620095110d693282b8ebeb244a95b5e911cf6f76c88b4b47d16ae6346fcff ;;
+              *) exit 1 ;;
+            esac
+            deploy="$RUNNER_TEMP/linuxdeploy-$arch.AppImage"
+            curl --fail --location --silent --show-error \
+              "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-$arch.AppImage" \
+              -o "$deploy"
+            echo "$sha  $deploy" | sha256sum --check
+            chmod +x "$deploy"
+            options+=(--linuxdeploy "$deploy")
+          fi
+          python scripts/package-gpui.py "$binary" --dvv "$dvv" --target "$PACKAGE_TARGET" --output target/desktop-packages "${options[@]}"
+      - name: Smoke test the viewer extracted from the Windows MSI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Test-Path target/desktop-packages/*-setup.exe)) { throw 'NSIS output is missing' }
+          $msi = Get-Item -Path target/desktop-packages/*.msi
+          $destination = Join-Path (Get-Location) target/msi-image
+          $install = Start-Process msiexec -WindowStyle Hidden -Wait -PassThru `
+            -ArgumentList '/a', "`"$($msi.FullName)`"", '/qn', "TARGETDIR=`"$destination`""
+          if ($install.ExitCode) { throw "MSI extraction failed with exit code $($install.ExitCode)" }
+          $viewer = Get-ChildItem -LiteralPath $destination -Recurse -Filter deskvncviewer.exe
+          if (@($viewer).Count -ne 1) { throw 'Expected one native viewer in the MSI' }
+          $dvv = Join-Path $viewer.DirectoryName 'dvv.exe'
+          & $dvv version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install pillow pywin32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/capture-gpui.py --binary $viewer.FullName --output target/desktop-package-smoke loopback refused
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check packaged viewer on Linux
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          # Node deliberately rejects Cargo's build arguments. Tauri has already
-          # prepared its manifest, so this isolates changes made before rustc.
-          tauri build --no-bundle --runner node --target x86_64-pc-windows-msvc -- --locked || true
+          test -x target/desktop-packages/*.AppImage
+          dpkg-deb --extract target/desktop-packages/*.deb target/deb-image
+          test -x target/deb-image/usr/bin/deskvncviewer
+          target/deb-image/usr/bin/dvv version
+          ldd -r target/deb-image/usr/bin/deskvncviewer | tee target/package-libraries.txt
+          if grep -Ei 'undefined symbol|not found|webkit|javascriptcore' target/package-libraries.txt; then exit 1; fi
+          app_image=$(realpath target/desktop-packages/*.AppImage)
+          mkdir target/appimage-layout
+          (cd target/appimage-layout && "$app_image" --appimage-extract >/dev/null)
+          test -x target/appimage-layout/squashfs-root/usr/bin/deskvncviewer
+          test -x target/appimage-layout/squashfs-root/usr/bin/dvv
+      - name: Check the universal macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test -s target/desktop-packages/*_universal.dmg
+          lipo -verify_arch arm64 x86_64 target/desktop-packages/DeskVNCViewer.app/Contents/MacOS/deskvncviewer
+          lipo -verify_arch arm64 x86_64 target/desktop-packages/DeskVNCViewer.app/Contents/MacOS/dvv
+          target/desktop-packages/DeskVNCViewer.app/Contents/MacOS/dvv version
+      - name: Verify source integrity
+        shell: bash
+        run: |
           git status --short
-          git diff
-          git ls-files --others --exclude-standard
           test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-desktop-${{ matrix.target }}
+          path: |
+            target/desktop-packages/*.msi
+            target/desktop-packages/*-setup.exe
+            target/desktop-packages/*.deb
+            target/desktop-packages/*.AppImage
+            target/desktop-packages/*.dmg
+            target/desktop-package-smoke/*.png
+          if-no-files-found: error

@@ -1,21 +1,19 @@
 # DeskVNC
 
-One window for every machine you look after, whether it speaks **VNC**, **RDP**
-or **SSH**. Native, written in Rust on Tauri 2, and it runs on Windows, macOS
-and Linux.
-
-It also has something no other remote desktop client has yet: an optional
-control plane that lets an **AI agent drive those same machines**, with nothing
-installed on the far end, and a person able to take the wheel back mid task.
+DeskVNC brings **VNC**, **RDP** and **SSH** connections into one library on
+Windows, macOS and Linux. The desktop client developed on this branch uses
+Rust and GPUI. The published installers still carry the previous viewer,
+including its optional agent control plane. See the [parity review](docs/GPUI_PARITY.md)
+for the status of each scenario in the native client.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Download](https://img.shields.io/badge/download-latest%20release-2ea44f.svg)](https://github.com/psmux/DeskVNC/releases/latest)
 
 ![The host library, with live thumbnails of every saved machine](docs/images/library.png)
 
-<sub>Screenshots are a real build against demo servers on loopback, and are for
-reference only: the machines in them are invented, and the desktops being viewed
-are credited in [docs/images/CREDITS.md](docs/images/CREDITS.md).</sub>
+<sub>The screenshots show the published viewer against local demo servers.
+The machines are invented. The desktops are credited in
+[docs/images/CREDITS.md](docs/images/CREDITS.md).</sub>
 
 ## Why this exists
 
@@ -90,11 +88,11 @@ and pointer choices, quality, keyboard and clipboard behaviour, file transfer,
 a terminal for the same host, fullscreen, pane splitting, view only, a
 screenshot button, and the way out.
 
-Things that matter once you actually use it all day:
+The published viewer supports the following session behavior.
 
-* The picture is decoded in Rust and painted through WebGL2, so whole frames
-  never cross the process boundary. H.264 decodes with hardware acceleration
-  where the webview offers it.
+* The protocol stack decodes framebuffer updates in Rust. Rendering and video
+  decoding paths for the native client are described in the
+  [architecture guide](docs/ARCHITECTURE.md#gpui-desktop-migration).
 * Your scroll wheel and trackpad behave on the remote exactly the way they
   behave on your own machine, whichever direction your system is set to.
 * Keyboard layouts, dead keys and CJK input methods reach the remote intact,
@@ -247,17 +245,16 @@ where several of those releases came from.
 
 ## Building from source
 
-You need **Rust 1.95 or newer**, **Node 22 or newer**, and the
-[Tauri 2 system dependencies](https://v2.tauri.app/start/prerequisites/) for
-your platform.
+Build the native desktop client with **Rust 1.95 or newer** and the platform
+dependencies in [CONTRIBUTING.md](CONTRIBUTING.md#getting-set-up).
 
 ```sh
-npm install --prefix ui
-cargo install tauri-cli --version "^2"   # if you do not have it
-
-cargo tauri dev      # development, with hot reload
-cargo tauri build    # production bundle
+cargo run --locked -p deskvnc-gpui
+cargo build --locked --release -p deskvnc-gpui
 ```
+
+The build produces a native executable in `target/release`. The published
+installation packages are built separately.
 
 ## Support and commercial use
 

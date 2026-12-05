@@ -7,7 +7,7 @@
 
 mod agent;
 mod commands;
-mod framing;
+use remote_frame_ipc as framing;
 mod i18n;
 mod logging;
 mod menu;
