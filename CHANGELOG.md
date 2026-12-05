@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.36.14] (2026-12-05)
+
 ### Changed
 
 * Agents now see a "connection" where they used to see a "limb": one open,
