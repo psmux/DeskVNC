@@ -51,7 +51,12 @@ impl Patches {
                 height: height as u16,
             });
         }
-        for (row, pixels) in self.rows.iter_mut().zip(tile.chunks_exact(8)).take(height) {
+        for (row, pixels) in self
+            .rows
+            .iter_mut()
+            .zip(tile.as_chunks::<8>().0)
+            .take(height)
+        {
             for pixel in &pixels[..width] {
                 row.extend_from_slice(&pixel.to_le_bytes());
             }

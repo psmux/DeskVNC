@@ -40,8 +40,8 @@ pub(super) async fn decode<R: AsyncRead + Unpin>(
 
     let mut rgba = Vec::with_capacity(rect.area() * 4);
     let expand = |five: u8| (five << 3) | (five >> 2);
-    for pair in words[..expected].chunks_exact(2) {
-        let word = u16::from_be_bytes([pair[0], pair[1]]);
+    for &pair in words[..expected].as_chunks::<2>().0 {
+        let word = u16::from_be_bytes(pair);
         rgba.extend_from_slice(&[
             expand(((word >> 10) & 31) as u8),
             expand(((word >> 5) & 31) as u8),

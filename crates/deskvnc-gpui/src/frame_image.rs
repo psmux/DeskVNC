@@ -116,7 +116,7 @@ impl FrameImage {
                 pixels[dst..dst + count].copy_from_slice(&data[src..src + count]);
             }
         }
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         Ok(pixels)

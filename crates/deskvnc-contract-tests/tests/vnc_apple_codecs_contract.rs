@@ -10,8 +10,11 @@ fn offer(preference: AppleEncodingPreference) -> Vec<i32> {
     let messages = opening_messages_with_encoding(1920, 1080, false, preference);
     assert_eq!(messages[0][0], 2);
     messages[0][4..]
-        .chunks_exact(4)
-        .map(|code| i32::from_be_bytes(code.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(i32::from_be_bytes)
         .collect()
 }
 
