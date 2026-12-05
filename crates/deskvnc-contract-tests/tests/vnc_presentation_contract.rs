@@ -432,7 +432,7 @@ async fn vnc_metrics_separate_payload_wait_from_active_rectangle_processing() {
 }
 
 #[tokio::test]
-async fn vnc_delivers_pointer_input_before_a_stalled_rectangle_finishes() {
+async fn vnc_applies_input_and_view_only_in_order_during_a_stalled_rectangle() {
     let (session, mut events, mut server) = fixture_session(QualityPreset::High);
     let (stalled, during_read) = tokio::sync::oneshot::channel();
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -455,6 +455,8 @@ async fn vnc_delivers_pointer_input_before_a_stalled_rectangle_finishes() {
             server.read_exact(&mut [0; 9]).await.unwrap();
             stalled.send(()).unwrap();
             assert_eq!(next_input(&mut server).await, [5, 1, 0, 1, 0, 0]);
+            assert_eq!(next_input(&mut server).await, [5, 0, 0, 1, 0, 0]);
+            assert_eq!(next_input(&mut server).await, [5, 0, 0, 0, 0, 0]);
             server.write_all(&[6, 5, 4, 0]).await.unwrap();
         };
         let consume = async {
@@ -467,6 +469,22 @@ async fn vnc_delivers_pointer_input_before_a_stalled_rectangle_finishes() {
             input.move_pointer((0, 0)).unwrap();
             during_read.await.unwrap();
             input.button(Button::Left, true, Some((1, 0))).unwrap();
+            session.try_send(ClientCommand::SetViewOnly(true)).unwrap();
+            session
+                .try_send(ClientCommand::Pointer {
+                    x: 0,
+                    y: 0,
+                    button_mask: 1,
+                })
+                .unwrap();
+            session.try_send(ClientCommand::SetViewOnly(false)).unwrap();
+            session
+                .try_send(ClientCommand::Pointer {
+                    x: 0,
+                    y: 0,
+                    button_mask: 0,
+                })
+                .unwrap();
 
             let mut desktop = SoftwareDesktop::new(false);
             desktop.resize(2, 1).unwrap();

@@ -1998,7 +1998,7 @@ impl RunLoop {
         &mut self,
         rect: Rect,
         encoding: i32,
-        settings: &SessionSettings,
+        settings: &mut SessionSettings,
         commands: &mut mpsc::Receiver<ClientCommand>,
     ) -> Result<(Option<crate::types::DecodedRect>, Duration, Duration)> {
         let mut read = self.read.take().expect("RFB read state");
@@ -2023,7 +2023,9 @@ impl RunLoop {
                     cmd = commands.recv(), if commands_open && self.deferred_cmds.len() < commands.max_capacity() => {
                         let started = Instant::now();
                         match cmd {
-                            Some(cmd @ (ClientCommand::Pointer { .. } | ClientCommand::Key { .. } | ClientCommand::ReleaseAllKeys)) => {
+                            Some(cmd @ (ClientCommand::Pointer { .. } | ClientCommand::Key { .. }
+                                | ClientCommand::ReleaseAllKeys | ClientCommand::SetViewOnly(_)
+                                | ClientCommand::SetPreferScancodes(_))) => {
                                 if let Err(error) = self.handle_input_command(cmd, settings).await {
                                     break Err(error);
                                 }
@@ -2050,12 +2052,12 @@ impl RunLoop {
     }
 
     /// The commands that may safely run while receiving an update: they only
-    /// write input messages to the socket and touch no decoder, encoding, or
-    /// framebuffer state.
+    /// write input messages or change local input settings. They do not touch
+    /// the decoder or framebuffer state.
     async fn handle_input_command(
         &mut self,
         cmd: ClientCommand,
-        settings: &SessionSettings,
+        settings: &mut SessionSettings,
     ) -> Result<()> {
         match cmd {
             ClientCommand::Pointer { x, y, button_mask } => {
@@ -2092,6 +2094,19 @@ impl RunLoop {
                 }
             }
             ClientCommand::ReleaseAllKeys => self.release_all_input(settings).await?,
+            ClientCommand::SetViewOnly(view_only) => {
+                settings.view_only = view_only;
+                if view_only {
+                    self.release_all_input(settings).await?;
+                }
+            }
+            ClientCommand::SetPreferScancodes(prefer_scancodes) => {
+                if settings.prefer_scancodes != prefer_scancodes {
+                    // Release held keys using the mode that sent their presses.
+                    self.release_all_input(settings).await?;
+                    settings.prefer_scancodes = prefer_scancodes;
+                }
+            }
             other => {
                 debug_assert!(false, "not an input command: {other:?}");
             }
@@ -2108,20 +2123,22 @@ impl RunLoop {
     /// the single most visible latency difference from a native client.
     ///
     /// Input goes straight to the socket (a client message is always legal
-    /// between our reads). Anything that changes protocol or session state is
-    /// parked for the run loop to service once the update is consumed, and
+    /// between our reads), along with local input mode changes that must take
+    /// effect in queue order. Changes to stream state are deferred, and
     /// Disconnect aborts the update: the socket is about to close, stream
     /// position no longer matters.
     async fn drain_commands_mid_update(
         &mut self,
         commands: &mut mpsc::Receiver<ClientCommand>,
-        settings: &SessionSettings,
+        settings: &mut SessionSettings,
     ) -> Result<()> {
         while let Ok(cmd) = commands.try_recv() {
             match cmd {
                 ClientCommand::Pointer { .. }
                 | ClientCommand::Key { .. }
-                | ClientCommand::ReleaseAllKeys => {
+                | ClientCommand::ReleaseAllKeys
+                | ClientCommand::SetViewOnly(_)
+                | ClientCommand::SetPreferScancodes(_) => {
                     self.handle_input_command(cmd, settings).await?;
                 }
                 ClientCommand::Disconnect => {
@@ -2157,7 +2174,7 @@ impl RunLoop {
     async fn service_mid_update(
         &mut self,
         commands: &mut mpsc::Receiver<ClientCommand>,
-        settings: &SessionSettings,
+        settings: &mut SessionSettings,
         events: &mpsc::Sender<SessionEvent>,
     ) -> Result<()> {
         self.drain_commands_mid_update(commands, settings).await?;
@@ -2193,7 +2210,7 @@ impl RunLoop {
     async fn maybe_tick_mid_update(
         &mut self,
         commands: &mut mpsc::Receiver<ClientCommand>,
-        settings: &SessionSettings,
+        settings: &mut SessionSettings,
         events: &mpsc::Sender<SessionEvent>,
     ) -> Result<()> {
         let now = Instant::now();
@@ -2237,7 +2254,7 @@ impl RunLoop {
         events: &mpsc::Sender<SessionEvent>,
         event: SessionEvent,
         commands: &mut mpsc::Receiver<ClientCommand>,
-        settings: &SessionSettings,
+        settings: &mut SessionSettings,
     ) -> Result<()> {
         // A closed command channel returns None from `recv` immediately and
         // forever, which would turn this into a spin loop, so that branch is
@@ -2262,7 +2279,9 @@ impl RunLoop {
                     match cmd {
                         ClientCommand::Pointer { .. }
                         | ClientCommand::Key { .. }
-                        | ClientCommand::ReleaseAllKeys => {
+                        | ClientCommand::ReleaseAllKeys
+                        | ClientCommand::SetViewOnly(_)
+                        | ClientCommand::SetPreferScancodes(_) => {
                             self.handle_input_command(cmd, settings).await?;
                         }
                         ClientCommand::Disconnect => {
@@ -2311,7 +2330,9 @@ impl RunLoop {
             }
             cmd @ (ClientCommand::Pointer { .. }
             | ClientCommand::Key { .. }
-            | ClientCommand::ReleaseAllKeys) => {
+            | ClientCommand::ReleaseAllKeys
+            | ClientCommand::SetViewOnly(_)
+            | ClientCommand::SetPreferScancodes(_)) => {
                 self.handle_input_command(cmd, settings).await?;
             }
             ClientCommand::ClipboardText(text) if self.apple.is_some() => {
@@ -2433,22 +2454,6 @@ impl RunLoop {
                     // already has a full screen in flight is about to get
                     // one anyway.
                     self.send_full_refresh().await?;
-                }
-            }
-            ClientCommand::SetViewOnly(v) => {
-                settings.view_only = v;
-                if v {
-                    self.release_all_input(settings).await?;
-                }
-            }
-            ClientCommand::SetPreferScancodes(v) => {
-                // Anything currently held was pressed under the old mode;
-                // release it first so its key-up goes out the same way its
-                // key-down did, otherwise the remote can be left with a key
-                // stuck in whichever encoding it no longer listens to.
-                if settings.prefer_scancodes != v {
-                    self.release_all_input(settings).await?;
-                    settings.prefer_scancodes = v;
                 }
             }
             ClientCommand::TrustCertificate {

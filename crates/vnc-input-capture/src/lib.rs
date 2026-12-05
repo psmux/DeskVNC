@@ -1,5 +1,5 @@
 //! Native OS-level keyboard capture for shortcut pass-through
-//! (PRD/06 Â§3 **Tier 2**).
+//! (PRD/06 §3 **Tier 2**).
 //!
 //! Webviews cannot see OS-reserved combos, Cmd+Tab, Cmd+Space, the Windows
 //! key, Alt+Tab, because the window server or shell consumes them first. This
@@ -90,7 +90,7 @@ pub enum Error {
 
 /// What the capture backend is currently doing.
 ///
-/// Serialized for the webview as an internally tagged, kebab-case object, /// `{"state":"active"}`, `{"state":"unsupported","reason":"â€¦"}`, matching the
+/// Serialized for the webview as an internally tagged, kebab-case object, /// `{"state":"active"}`, `{"state":"unsupported","reason":"…"}`, matching the
 /// convention `vnc_core::SessionState` already uses on `session://event`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
@@ -194,7 +194,7 @@ pub fn permission_granted() -> bool {
 /// Ask the OS to prompt for the capture permission (macOS only; no-op
 /// elsewhere). Non-blocking.
 ///
-/// PRD/06 Â§3: never call this at first launch, only when the user first turns
+/// PRD/06 §3: never call this at first launch, only when the user first turns
 /// pass-through on, after explaining why. An unexplained Accessibility prompt
 /// reads as spyware.
 pub fn request_permission() {

@@ -1,9 +1,9 @@
 //! Windows keyboard capture via a `WH_KEYBOARD_LL` low-level hook
-//! (PRD/06 Â§3 Tier 2).
+//! (PRD/06 §3 Tier 2).
 //!
 //! # How it works
 //!
-//! `SetWindowsHookExW(WH_KEYBOARD_LL, â€¦)` installs a system-wide keyboard hook.
+//! `SetWindowsHookExW(WH_KEYBOARD_LL, …)` installs a system-wide keyboard hook.
 //! Returning a non-zero value from the hook procedure suppresses the key, which
 //! is how the Windows key, Alt+Tab and Alt+Esc get routed to the remote instead
 //! of the local shell.
@@ -17,7 +17,7 @@
 //! Inside the application this is still not enough: while a DeskVNC window is
 //! in front the hook is not called at all. The application therefore runs this
 //! backend in a helper process, see `windows_helper`.
-//! - PRD/06 Â§3 records the known Tauri issue where an in-process hook installed
+//! - PRD/06 §3 records the known Tauri issue where an in-process hook installed
 //!   on the main thread stops firing once the Tauri window takes focus.
 //!
 //! # What cannot be captured
