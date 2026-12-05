@@ -519,7 +519,7 @@ impl AttachedLimb {
                     tracing::warn!(
                         limb = %self.inner.id,
                         result = ?other,
-                        "the release owed by a lease change did not reach the limb; a modifier or a button may be held on the remote machine"
+                        "the release owed by a lease change did not reach the connection; a modifier or a button may be held on the remote machine"
                     );
                 }
             }
@@ -640,7 +640,7 @@ impl AttachedLimb {
                 Refusal::limb(
                     RefusalCode::NotSupported,
                     format!(
-                        "{name} needs {}, and {} never offers {}; the grant carries it and this limb cannot use it",
+                        "{name} needs {}, and {} never offers {}; the grant carries it and this connection cannot use it",
                         list(&needed.iter().collect::<Vec<_>>()),
                         self.inner.id,
                         list(&missing_from_limb),
@@ -732,7 +732,7 @@ impl AttachedLimb {
                     Refusal::plane(
                         RefusalReason::IntentInFlight,
                         format!(
-                            "grant {} already has an intent dispatching on {}; two batches on one limb have no defined interleaving, so this one was not started",
+                            "grant {} already has an intent dispatching on {}; two batches on one connection have no defined interleaving, so this one was not started",
                             grant.id(),
                             self.inner.id
                         ),
@@ -1459,9 +1459,9 @@ impl AttachedLimb {
     /// does return a command's output.
     fn no_text_here(&self) -> &'static str {
         if self.inner.driver.perception().cells {
-            "this is a terminal limb, and its output is drawn in DeskVNCViewer's window and not handed to the agent plane in this build, so there is no text here to read or to wait for. Run the command with dvv_run instead: it opens a channel of its own and returns the whole output with the far side's exit status. dvv_term_send still types into this terminal"
+            "this is a terminal connection, and its output is drawn in DeskVNCViewer's window and not handed to the agent plane in this build, so there is no text here to read or to wait for. Run the command with dvv_run instead: it opens a channel of its own and returns the whole output with the far side's exit status. dvv_term_send still types into this terminal"
         } else {
-            "this limb is a desktop: it has no character grid and this build does no OCR, so a text read or a text or exit condition has no honest answer here. Look with dvv_screen, or run the command with dvv_run on an SSH limb for the same machine, which returns its output and its exit status"
+            "this connection is a desktop: it has no character grid and this build does no OCR, so a text read or a text or exit condition has no honest answer here. Look with dvv_screen, or run the command with dvv_run on an SSH connection for the same machine, which returns its output and its exit status"
         }
     }
 

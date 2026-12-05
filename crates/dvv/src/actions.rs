@@ -314,7 +314,7 @@ pub fn lower(verb: &str, args: &PointerArgs, text: Option<&str>) -> Result<Lower
         "visit_url" | "web_search" | "history_back" | "goto" => Err(ToolError::new(
             codes::NOT_IMPLEMENTED,
             format!(
-                "{verb} is a browser verb and this build has no browser limb (00 R4). Drive a browser through the desktop limb that is already showing it, or ask the user to open one"
+                "{verb} is a browser verb and this build has no browser connection (00 R4). Drive a browser through the desktop connection that is already showing it, or ask the user to open one"
             ),
         )),
         "open_app" | "focus_window" | "close_window" | "minimize" | "maximize"
@@ -662,7 +662,7 @@ mod tests {
     #[test]
     fn a_browser_verb_names_the_ruling_that_removed_it() {
         let error = lower("visit_url", &PointerArgs::default(), None).unwrap_err();
-        assert!(error.message.contains("no browser limb"));
+        assert!(error.message.contains("no browser connection"));
     }
 
     #[test]

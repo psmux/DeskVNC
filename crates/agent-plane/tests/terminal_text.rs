@@ -43,7 +43,7 @@ async fn a_text_wait_on_a_terminal_names_the_terminal_and_dvv_run() {
         },
     );
     let why = refusal(&limb.dispatch(&grant, asked, now).await.outcome);
-    assert!(why.contains("terminal limb"), "{why}");
+    assert!(why.contains("terminal connection"), "{why}");
     assert!(why.contains("dvv_run"), "{why}");
     assert!(!why.contains("no character grid"), "{why}");
     assert!(!why.contains("ask the terminal"), "{why}");
@@ -95,6 +95,6 @@ async fn a_text_read_on_a_terminal_names_the_terminal_and_dvv_run() {
         },
     );
     let why = refusal(&limb.dispatch(&grant, asked, now).await.outcome);
-    assert!(why.contains("terminal limb"), "{why}");
+    assert!(why.contains("terminal connection"), "{why}");
     assert!(why.contains("dvv_run"), "{why}");
 }

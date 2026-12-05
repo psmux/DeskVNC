@@ -316,12 +316,12 @@ impl Limb for FakeLimb {
             Move | Click | Drag | Scroll => match self.grounding {
                 Grounding::Pixels => Support::Lowered,
                 _ => Support::Unsupported {
-                    because: "a PTY has no pointer; type instead, or act on the desktop limb for the same machine",
+                    because: "a PTY has no pointer; type instead, or act on the desktop connection for the same machine",
                 },
             },
             Wait | ReadScreen | Capture | Cancel => Support::Observed,
             Scancode => Support::Unsupported {
-                because: "this limb refuses raw scancodes outright, whatever the grant carries: a scancode types what the remote layout says that key is, and nothing anywhere reports the difference",
+                because: "this connection refuses raw scancodes outright, whatever the grant carries: a scancode types what the remote layout says that key is, and nothing anywhere reports the difference",
             },
             Exec | PtyRun | Declare => Support::Native,
             // `IntentName` is `#[non_exhaustive]`. An intent added after this
@@ -329,7 +329,7 @@ impl Limb for FakeLimb {
             // dropped, because an intent that ends silently makes an agent wait
             // rather than retry.
             _ => Support::Unsupported {
-                because: "this limb was written before that intent existed",
+                because: "this connection was written before that intent existed",
             },
         }
     }
@@ -1100,7 +1100,7 @@ impl SessionSource for FakeSource {
     }
 
     fn describe(&self) -> &'static str {
-        "a fake limb with a recorder on the other end of its command channel, for proving the round trip with no server anywhere"
+        "a fake connection with a recorder on the other end of its command channel, for proving the round trip with no server anywhere"
     }
 }
 

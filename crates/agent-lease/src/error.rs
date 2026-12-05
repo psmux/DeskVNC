@@ -26,7 +26,7 @@ pub enum LeaseError {
     /// What to do about it: configure the limb [`crate::LeaseMode::Exclusive`]
     /// and let preemption do the job. `08 §5.3` recommends exactly this for
     /// every limb in version 1, terminals included.
-    #[error("shared control is not available in this version, configure the limb exclusive")]
+    #[error("shared control is not available in this version, configure the connection exclusive")]
     SharedModeUnavailable,
 
     /// Somebody of equal or higher priority is driving, and the request said
@@ -50,7 +50,7 @@ pub enum LeaseError {
     /// every waiter has moved on.
     ///
     /// What to do about it: back off and retry, or act on a different limb.
-    #[error("the control queue for this limb is full ({depth} waiting)")]
+    #[error("the control queue for this connection is full ({depth} waiting)")]
     QueueFull {
         /// How many parties are already waiting.
         depth: usize,
@@ -78,7 +78,9 @@ pub enum LeaseError {
     /// pressed `Ctrl+Alt+Shift+Esc` because something was wrong, and an agent
     /// that re acquires the instant it is allowed to is the failure the
     /// backoff exists to prevent.
-    #[error("control was force released on this limb, refused for another {retry_after_ms} ms")]
+    #[error(
+        "control was force released on this connection, refused for another {retry_after_ms} ms"
+    )]
     ForceReleased {
         /// How long until acquires are accepted again.
         retry_after_ms: Millis,

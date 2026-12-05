@@ -746,7 +746,7 @@ fn limb_attach(ctx: &Ctx, peer: &Peer, params: &Value) -> Result<Value, RpcError
         if entry.handle.kind == remote_core::ProtocolKind::Boundary && !tools {
             return Err(RpcError::tagged(
                 "UNSUPPORTED",
-                "the person at that Boundary computer has not allowed the helper's tools, so no agent may attach. Ask them to tick Allow the helper's tools to run commands and copy files in DeskVNC Support, or, for an unattended computer, to allow it for this helper under Settings, Unattended access. Then call limb.attach again",
+                "the person at that Boundary computer has not allowed the helper's tools, so no agent may attach. Ask them to tick Allow the helper's tools to run commands and copy files in DeskVNC Support, or, for an unattended computer, to allow it for this helper under Settings, Unattended access. Then try again",
             ));
         }
         let value = record(&session_id, entry, slot, Some(attachment_id.clone()));

@@ -39,7 +39,7 @@ async fn a_client_on_an_earlier_revision_is_answered_and_then_served() {
     assert!(
         init["result"]["instructions"]
             .as_str()
-            .is_some_and(|text| text.contains("dvv_limbs")),
+            .is_some_and(|text| text.contains("dvv_connections")),
         "the same instructions server/discover carries"
     );
 

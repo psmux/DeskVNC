@@ -242,13 +242,13 @@ impl std::fmt::Display for LimbId {
 /// wrong.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LimbIdError {
-    #[error("a limb id is 1 to 64 characters, this one is {len}")]
+    #[error("a connection id is 1 to 64 characters, this one is {len}")]
     Length { len: usize },
     #[error(
-        "a limb id carries only letters, digits, '-' and '_', because it becomes a window label"
+        "a connection id carries only letters, digits, '-' and '_', because it becomes a window label"
     )]
     Charset,
-    #[error("a limb id starts with 'lmb_'")]
+    #[error("a connection id starts with 'lmb_'")]
     NotALimbId,
 }
 

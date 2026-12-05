@@ -441,7 +441,7 @@ pub const PARAM_RULES: &[ParamRule] = &[
         intent: IntentName::Wait,
         base: Capability::View,
         additional: Capability::Capture,
-        when: "the condition matches text on a limb with no character grid, because matching text on a desktop means reading pixels",
+        when: "the condition matches text on a connection with no character grid, because matching text on a desktop means reading pixels",
     },
 ];
 

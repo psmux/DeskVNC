@@ -54,7 +54,7 @@ async fn a_limb_id_opens_the_session_it_names() {
         .await;
     let message = structured(&gone)["message"].as_str().expect("a message");
     assert!(message.contains("lmb_vnc_000000000000_0"), "{message}");
-    assert!(message.contains("dvv limbs"), "{message}");
+    assert!(message.contains("dvv connections"), "{message}");
 }
 
 #[tokio::test]

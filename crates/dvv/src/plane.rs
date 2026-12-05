@@ -1260,7 +1260,7 @@ impl SessionSource for ShellSource {
                 ToolError::new(
                     codes::LIMB_GONE,
                     format!(
-                        "{limb} is not a limb this attachment holds a session for, so there is nothing to open a file transfer against. Call dvv_limbs, then dvv_open"
+                        "{limb} is not a connection this attachment holds a session for, so there is nothing to open a file transfer against. Call dvv_connections, then dvv_open"
                     ),
                 )
             })?;
@@ -1348,7 +1348,7 @@ impl SessionSource for ShellSource {
                 .get("why")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or(
-                    "the shell refused to carry text to this limb and gave no reason, which is a plane newer than this build of dvv",
+                    "the shell refused to carry text to this connection and gave no reason, which is a plane newer than this build of dvv",
                 )
                 .to_string(),
         })
@@ -1370,7 +1370,7 @@ impl SessionSource for ShellSource {
             .ok_or_else(|| {
                 ToolError::new(
                     codes::LIMB_GONE,
-                    format!("{limb} has no session in DeskVNCViewer to read a clipboard from; call dvv_limbs"),
+                    format!("{limb} has no session in DeskVNCViewer to read a clipboard from; call dvv_connections"),
                 )
             })?;
         let answer = match call(
@@ -1500,7 +1500,7 @@ impl SessionSource for ShellSource {
             .ok_or_else(|| {
                 ToolError::new(
                     codes::LIMB_GONE,
-                    format!("{limb} has no session in DeskVNCViewer to repaint or reconnect; call dvv_limbs"),
+                    format!("{limb} has no session in DeskVNCViewer to repaint or reconnect; call dvv_connections"),
                 )
             })?;
         let kind = match nudge {
@@ -1595,7 +1595,7 @@ fn await_session(
     Err(ToolError::new(
         codes::LIMB_GONE,
         format!(
-            "DeskVNCViewer opened {session_id} and it had not registered a live session after {} seconds. It may be waiting for the PERSON to answer a credential or a host key prompt, which is the one thing an agent cannot answer (D7). The window is open: ask the user to look at it, then call dvv_limbs rather than opening the machine again. The last refusal was: {}",
+            "DeskVNCViewer opened {session_id} and it had not registered a live session after {} seconds. It may be waiting for the PERSON to answer a credential or a host key prompt, which is the one thing an agent cannot answer (D7). The window is open: ask the user to look at it, then call dvv_connections rather than opening the machine again. The last refusal was: {}",
             ATTACH_AFTER_OPEN.as_secs(),
             last.map(|e| e.message).unwrap_or_default(),
         ),
@@ -2134,7 +2134,7 @@ fn machine_from(value: Option<&serde_json::Value>) -> Result<MachineKey, ToolErr
     let value = value.ok_or_else(|| {
         ToolError::new(
             codes::BAD_REQUEST,
-            "the plane's attach reply carried no machine key, so there is no identity to derive a limb id from. That is a plane older than this client, and 04 §2.7's answer is that the missing feature does not exist rather than that something is broken",
+            "the plane's attach reply carried no machine key, so there is no identity to derive a connection id from. That is a plane older than this client, and 04 §2.7's answer is that the missing feature does not exist rather than that something is broken",
         )
     })?;
     match value.get("kind").and_then(serde_json::Value::as_str) {
@@ -3000,11 +3000,11 @@ impl limb_core::limb::Limb for RemoteLimb {
             _ => LimbDescription {
                 what: "A remote desktop, on a machine DeskVNCViewer has open.",
                 coordinates: "Framebuffer pixels, one space for the whole desktop, origin top left.",
-                settling: "Settled cannot be answered on this limb: it was opened without a framebuffer mirror, so there is no damage here to wait on.",
+                settling: "Settled cannot be answered on this connection: it was opened without a framebuffer mirror, so there is no damage here to wait on.",
                 preference: Preference::Fallback,
-                preference_reason: "Pixels cost more than text and say less, and on this limb they were not paid for.",
+                preference_reason: "Pixels cost more than text and say less, and on this connection they were not paid for.",
                 steer_away: Some(
-                    "This limb was opened without perception, so it can be typed at and clicked and not looked at. Open it again with perceive set, or read the machine over SSH if it answers there.",
+                    "This connection was opened without perception, so it can be typed at and clicked and not looked at. Open it again with perceive set, or read the machine over SSH if it answers there.",
                 ),
             },
         }
@@ -3106,7 +3106,7 @@ impl limb_core::limb::Limb for RemoteLimb {
             Move | Click | Drag | Scroll => match self.grounding {
                 Grounding::Pixels => Support::Lowered,
                 _ => Support::Unsupported {
-                    because: "a PTY has no pointer; type instead, or act on the desktop limb for the same machine",
+                    because: "a PTY has no pointer; type instead, or act on the desktop connection for the same machine",
                 },
             },
             Wait | Cancel => Support::Observed,
@@ -3115,15 +3115,15 @@ impl limb_core::limb::Limb for RemoteLimb {
             // never work here.
             ReadScreen | Capture if matches!(self.grounding, Grounding::Cells) => {
                 Support::Unsupported {
-                    because: "this is a terminal limb: it has no framebuffer, and its output is drawn in DeskVNCViewer's window and not handed to agents in this build, so there is no screen or text here to read. Run the command with dvv_run instead, which returns the whole output with the far side's exit status. dvv_term_send still types into this terminal",
+                    because: "this is a terminal connection: it has no framebuffer, and its output is drawn in DeskVNCViewer's window and not handed to agents in this build, so there is no screen or text here to read. Run the command with dvv_run instead, which returns the whole output with the far side's exit status. dvv_term_send still types into this terminal",
                 }
             }
             ReadScreen | Capture if self.has_mirror => Support::Observed,
             ReadScreen | Capture => Support::Unsupported {
-                because: "this limb was opened without a framebuffer mirror, so there are no pixels behind it to read. Open the machine again with perceive set, ask the user to look at the window, or read the machine over SSH if it answers there",
+                because: "this connection was opened without a framebuffer mirror, so there are no pixels behind it to read. Open the machine again with perceive set, ask the user to look at the window, or read the machine over SSH if it answers there",
             },
             Scancode => Support::Unsupported {
-                because: "this limb refuses raw scancodes outright, whatever the grant carries: a scancode types what the remote layout says that key is, and nothing anywhere reports the difference",
+                because: "this connection refuses raw scancodes outright, whatever the grant carries: a scancode types what the remote layout says that key is, and nothing anywhere reports the difference",
             },
             // `00 R51b`. A shell limb serves this itself: the intent goes to
             // `ssh-core` whole, which opens a second channel (RFC 4254 §6.5)
@@ -3139,7 +3139,7 @@ impl limb_core::limb::Limb for RemoteLimb {
                 Grounding::Cells => Support::Native,
                 _ if self.kind == ProtocolKind::Boundary => Support::Native,
                 _ => Support::Unsupported {
-                    because: "a framebuffer has no command channel: an exec needs a shell, so run it on the SSH limb for this machine. Typing a command into a terminal window on the desktop is not the same thing and has no exit status",
+                    because: "a framebuffer has no command channel: an exec needs a shell, so run it on the SSH connection for this machine. Typing a command into a terminal window on the desktop is not the same thing and has no exit status",
                 },
             },
             // Both refused by `ssh-core` with reasons of its own, and named
@@ -3157,7 +3157,7 @@ impl limb_core::limb::Limb for RemoteLimb {
             // dropped, because an intent that ends silently makes an agent
             // wait rather than retry.
             _ => Support::Unsupported {
-                because: "this limb was written before that intent existed",
+                because: "this connection was written before that intent existed",
             },
         }
     }
@@ -3618,7 +3618,7 @@ impl Plane {
             return match self.adopt_or_why(&limb)? {
                 Some(attached) => Ok(self.card(&attached)),
                 None => Err(ToolError::bad_request(format!(
-                    "{limb} is not open in DeskVNCViewer, so there is no session to attach; dvv limbs lists the limbs that are, and dvv hosts the machines that can be opened"
+                    "{limb} is not open in DeskVNCViewer, so there is no session to attach; dvv connections lists the connections that are, and dvv hosts the machines that can be opened"
                 ))),
             };
         }
@@ -3635,7 +3635,7 @@ impl Plane {
         // which was harmless while an open could only adopt a session somebody
         // had already opened and is not harmless when it dials. `00 R19`: a
         // host outside the grant is refused before anything connects.
-        self.require(Capability::Open, "opening a limb")?;
+        self.require(Capability::Open, "opening a connection")?;
         let host = self.host_for(request)?;
         self.widen_local_grant(&host);
         let grant = self.grant();
@@ -3704,7 +3704,7 @@ impl Plane {
             .find(|id| self.not_driving(id))
             .cloned();
         if let Some(id) = spare {
-            tracing::info!(limb = %id, "let go of an adopted limb nothing was driving, to make room");
+            tracing::info!(limb = %id, "let go of an adopted connection nothing was driving, to make room");
             return self.let_go(&id);
         }
         let held: Vec<String> = limbs
@@ -3714,7 +3714,7 @@ impl Plane {
         Err(ToolError::new(
             codes::TOO_MANY_LIMBS,
             format!(
-                "this agent drives at most {limit} limbs at once and has {} attached: {}. Nothing was dialled. Free one with dvv_close on a limbId you are finished with; on a limb the person opened that only detaches it and their session stays open in DeskVNCViewer. Then call dvv_open again",
+                "this agent drives at most {limit} connections at once and has {} attached: {}. Nothing was dialled. Free one with dvv_close on a connectionId you are finished with; on a connection the person opened that only detaches it and their session stays open in DeskVNCViewer. Then call dvv_open again",
                 limbs.len(),
                 held.join(", ")
             ),
@@ -3745,7 +3745,7 @@ impl Plane {
     pub fn close(&self, id: &str) -> Result<Option<SessionClosed>, ToolError> {
         let limb_id = LimbId::from_caller(id)
             .map_err(|e| ToolError::new(codes::BAD_REQUEST, e.to_string()))?;
-        self.require(Capability::Close, "closing a limb")?;
+        self.require(Capability::Close, "closing a connection")?;
         if let Some(limb) = self.registry.get(&limb_id) {
             for intent in self.inflight_ids(limb.id().as_str()) {
                 limb.cancel_running(limb_core::intent::IntentId(intent));
@@ -3803,7 +3803,7 @@ impl Plane {
         for intent in self.inflight_ids(id) {
             limb.cancel_running(limb_core::intent::IntentId(intent));
         }
-        tracing::warn!(limb = %id, "the relay for this limb had stopped, so it is attached again");
+        tracing::warn!(limb = %id, "the relay for this connection had stopped, so it is attached again");
         forget_answerable(id);
         lock(&self.leases).remove(id);
         lock(&self.inflight).remove(id);
@@ -3884,14 +3884,14 @@ impl Plane {
             return self.adopt_or_why(&limb_id)?.ok_or_else(|| {
                 ToolError::new(
                     codes::LIMB_GONE,
-                    format!("{id} is not open in DeskVNCViewer. Call dvv_limbs for what is open, or dvv_open with a hostId from dvv_hosts to open it again"),
+                    format!("{id} is not open in DeskVNCViewer. Call dvv_connections for what is open, or dvv_open with a hostId from dvv_hosts to open it again"),
                 )
             });
         }
         if let Some(group) = &selector.group_id {
             let member = selector.member.as_deref().ok_or_else(|| {
                 ToolError::bad_request(
-                    "member is required when groupId is given: it is an index from dvv_group_list, or a limbId",
+                    "member is required when groupId is given: it is an index from dvv_group_list, or a connectionId",
                 )
             })?;
             return self.group_member(group, member);
@@ -3901,10 +3901,10 @@ impl Plane {
             1 => Ok(limbs.remove(0)),
             0 => Err(ToolError::new(
                 codes::LIMB_GONE,
-                "no limb is attached, so there is nothing to act on. Open one with dvv_open, or ask the user to open a machine in DeskVNCViewer",
+                "no connection is attached, so there is nothing to act on. Open one with dvv_open, or ask the user to open a machine in DeskVNCViewer",
             )),
             n => Err(ToolError::bad_request(format!(
-                "limbId is required: {n} limbs are attached and defaulting would act on the wrong machine. Call dvv_limbs and name one"
+                "connectionId is required: {n} connections are attached and defaulting would act on the wrong machine. Call dvv_connections and name one"
             ))),
         }
     }
@@ -4121,7 +4121,7 @@ impl Plane {
                     })
                 }
                 None => limb_core::availability::Availability::unknown(
-                    "no damage has arrived on this limb yet, and an absence of damage is not evidence the screen is still: a server whose damage tracking cannot be trusted sends nothing either",
+                    "no damage has arrived on this connection yet, and an absence of damage is not evidence the screen is still: a server whose damage tracking cannot be trusted sends nothing either",
                 ),
             },
             desktop_name: Observation::pending(),
@@ -4152,7 +4152,7 @@ impl Plane {
         let perception = limb.limb().perception();
         if !perception.cells {
             report.alt_screen = limb_core::availability::SignalState::absent(
-                "this limb has no character grid, so there is no alternate screen to be in",
+                "this connection has no character grid, so there is no alternate screen to be in",
             );
         }
         if limb.protocol() != ProtocolKind::Rdp {
@@ -4984,7 +4984,7 @@ impl Plane {
             .map(|host| host.address)
             .ok_or_else(|| {
                 ToolError::bad_request(format!(
-                    "no saved machine is called {host_id}. Open a machine by the hostId dvv_hosts lists, a session that is open already by the limb id dvv_limbs lists (lmb_...), or an address with a protocol"
+                    "no saved machine is called {host_id}. Open a machine by the hostId dvv_hosts lists, a session that is open already by the connection id dvv_connections lists (lmb_...), or an address with a protocol"
                 ))
             })
     }
@@ -5299,7 +5299,7 @@ mod tests {
         assert_eq!(
             cause_only(&stale),
             format!(
-                "the screen changed materially since this attachment last read it: it read content generation {} and the limb is now at {}",
+                "the screen changed materially since this attachment last read it: it read content generation {} and the connection is now at {}",
                 seen.get(),
                 fence.current().get()
             )
@@ -5321,7 +5321,7 @@ mod tests {
             let Support::Unsupported { because } = shell.supports(intent) else {
                 panic!("a terminal has no screen to read");
             };
-            assert!(because.contains("terminal limb"), "{because}");
+            assert!(because.contains("terminal connection"), "{because}");
             assert!(because.contains("dvv_run"), "{because}");
             assert!(!because.contains("perceive"), "{because}");
             assert!(!because.contains("framebuffer mirror"), "{because}");

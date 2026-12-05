@@ -196,13 +196,13 @@ pub enum PlaneError {
     /// silently, because degrading silently presents as the user interface
     /// hanging and gets debugged somewhere else entirely.
     #[error(
-        "this build drives {limit} limbs at once and {attached} are attached; detach one or raise max_driven_limbs, which is 4 because 08 §2's audit puts the single tokio runtime at the binding constraint and spike S2 has not measured otherwise"
+        "this build drives {limit} connections at once and {attached} are attached; detach one or raise max_driven_limbs, which is 4 because 08 §2's audit puts the single tokio runtime at the binding constraint and spike S2 has not measured otherwise"
     )]
     TooManyLimbs { limit: usize, attached: usize },
 
     /// `00 R19`. Resolved at issue time, no wildcard, no inheritance.
     #[error(
-        "grant {grant} does not name host {host}; a grant names its hosts at issue time and there is no wildcard, so this limb cannot be attached"
+        "grant {grant} does not name host {host}; a grant names its hosts at issue time and there is no wildcard, so this connection cannot be attached"
     )]
     HostNotInGrant { grant: String, host: String },
 
@@ -215,7 +215,7 @@ pub enum PlaneError {
     },
 
     /// Nothing is attached under that id.
-    #[error("no limb is attached as {id}")]
+    #[error("no connection is attached as {id}")]
     NoSuchLimb { id: String },
 
     /// The derived id already names a different machine.
@@ -226,7 +226,7 @@ pub enum PlaneError {
     /// the plane holds the machine beside the id and compares before it
     /// attaches, so a collision is a refusal and never a wrong machine.
     #[error(
-        "limb id {id} is already attached to a different machine; this is a 48 bit digest collision, so nothing was opened and nothing was reused"
+        "connection id {id} is already attached to a different machine; this is a 48 bit digest collision, so nothing was opened and nothing was reused"
     )]
     IdentityCollision { id: String },
 

@@ -153,7 +153,7 @@ impl Default for GeometryFence {
 /// retrying fixes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum GeometryRejected {
-    #[error("this action was computed against geometry generation {fenced_at} and the limb is now at {current}: observe again and recompute, nothing was delivered")]
+    #[error("this action was computed against geometry generation {fenced_at} and the connection is now at {current}: observe again and recompute, nothing was delivered")]
     Stale {
         fenced_at: GeometryGeneration,
         current: GeometryGeneration,
@@ -369,12 +369,12 @@ impl Default for ContentFence {
 /// habit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ContentRejected {
-    #[error("the screen changed materially since this attachment last read it: it read content generation {observed} and the limb is now at {current}. Nothing was typed. Something large repainted, which is what a new window, a dialog or an application launching looks like, and the keystroke you were about to send would have gone into whatever is there now. To recover, take one screenshot (dvv_screen, or dvv screen in a shell; a small scale is enough), check what has focus and what is selected, then send the same call again")]
+    #[error("the screen changed materially since this attachment last read it: it read content generation {observed} and the connection is now at {current}. Nothing was typed. Something large repainted, which is what a new window, a dialog or an application launching looks like, and the keystroke you were about to send would have gone into whatever is there now. To recover, take one screenshot (dvv_screen, or dvv screen in a shell; a small scale is enough), check what has focus and what is selected, then send the same call again")]
     Stale {
         observed: ContentGeneration,
         current: ContentGeneration,
     },
-    #[error("this attachment has never read this screen (the limb is at content generation {current}) and text was about to be typed into it. Nothing was typed. Take one screenshot first (dvv_screen, or dvv screen in a shell, on a limb opened with perceive set), then send the same call again: typing into a machine you have not looked at is how an agent replaces the contents of a file somebody had open")]
+    #[error("this attachment has never read this screen (the connection is at content generation {current}) and text was about to be typed into it. Nothing was typed. Take one screenshot first (dvv_screen, or dvv screen in a shell, on a connection opened with perceive set), then send the same call again: typing into a machine you have not looked at is how an agent replaces the contents of a file somebody had open")]
     Unobserved { current: ContentGeneration },
 }
 

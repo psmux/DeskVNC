@@ -304,7 +304,7 @@ async fn text_is_refused_before_it_is_lowered_when_the_shell_says_the_screen_cha
     // attachment last read the screen.
     source.refuse_typing(
         &limb,
-        "the screen changed materially since this attachment last read it: it read content generation 2 and the limb is now at 3. Nothing was typed",
+        "the screen changed materially since this attachment last read it: it read content generation 2 and the connection is now at 3. Nothing was typed",
     );
     recorder.clear();
     let refused = client
@@ -435,7 +435,7 @@ async fn a_long_type_the_far_side_cuts_short_reports_exactly_what_went() {
         &limb,
         24,
         "SCREEN_CHANGED",
-        "the screen changed materially since this attachment last read it: it read content generation 28 and the limb is now at 37. Nothing was typed. Something large repainted, which is what a new window, a dialog or an application launching looks like, and the keystroke you were about to send would have gone into whatever is there now. To recover, take one screenshot (dvv_screen, or dvv screen in a shell; a small scale is enough), check what has focus and what is selected, then send the same call again",
+        "the screen changed materially since this attachment last read it: it read content generation 28 and the connection is now at 37. Nothing was typed. Something large repainted, which is what a new window, a dialog or an application launching looks like, and the keystroke you were about to send would have gone into whatever is there now. To recover, take one screenshot (dvv_screen, or dvv screen in a shell; a small scale is enough), check what has focus and what is selected, then send the same call again",
     );
     let cut = client
         .tool("dvv_type", json!({ "limbId": limb, "text": command }))

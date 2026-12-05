@@ -208,7 +208,7 @@ impl LowerContext {
         Err(Refusal::limb(
             RefusalCode::OutOfBounds,
             format!(
-                "({}, {}) is outside this limb's {w}x{h} space; the coordinate is rejected rather than clamped, because a clamped click lands on whatever is at the edge and that is a different action performed silently",
+                "({}, {}) is outside this connection's {w}x{h} space; the coordinate is rejected rather than clamped, because a clamped click lands on whatever is at the edge and that is a different action performed silently",
                 at.x, at.y
             ),
         ))
@@ -481,7 +481,7 @@ fn lower_press_intent(keys: &[&'static NamedKey], ctx: &LowerContext) -> Result<
         // says what to do instead.
         return Err(Refusal::limb(
             RefusalCode::NotExpressible,
-            "this limb takes bytes rather than key positions, and there is no named key to escape sequence table in this build; send the bytes the terminal expects with send_bytes",
+            "this connection takes bytes rather than key positions, and there is no named key to escape sequence table in this build; send the bytes the terminal expects with send_bytes",
         ));
     }
     // `lower_press` carries the XT scancode as well as the keysym, and the
@@ -768,7 +768,7 @@ fn lower_send_bytes(bytes: &Bytes, ctx: &LowerContext) -> Result<Lowered, Refusa
     if matches!(ctx.grounding, Grounding::Pixels) {
         return Err(Refusal::limb(
             RefusalCode::NotSupported,
-            "this limb has a framebuffer and no PTY, so there is nothing for raw bytes to reach; type the text instead",
+            "this connection has a framebuffer and no PTY, so there is nothing for raw bytes to reach; type the text instead",
         ));
     }
     Ok(Lowered::Commands(vec![Step::plain(
@@ -805,7 +805,7 @@ fn lower_tune(tuning: &Tuning, ctx: &LowerContext) -> Result<Lowered, Refusal> {
             Grounding::None => {
                 return Err(Refusal::limb(
                     RefusalCode::NotSupported,
-                    "this limb has no addressable space, so it has no size to change",
+                    "this connection has no addressable space, so it has no size to change",
                 ))
             }
         };
@@ -828,7 +828,7 @@ fn pointer_limb(ctx: &LowerContext) -> Result<(), Refusal> {
     }
     Err(Refusal::limb(
         RefusalCode::NotSupported,
-        "this limb's coordinate space is not pixels, so it has no pointer to move",
+        "this connection's coordinate space is not pixels, so it has no pointer to move",
     ))
 }
 
