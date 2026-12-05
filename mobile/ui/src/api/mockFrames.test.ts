@@ -1,6 +1,6 @@
 /**
  * The mock and the demo computer must speak the exact frame layout of
- * src-tauri/FRAME_FORMAT.md, or every demo pixel lands in the wrong place.
+ * docs/FRAME_FORMAT.md, or every demo pixel lands in the wrong place.
  * Round trip through the session's own parser to prove it.
  */
 import { describe, expect, it } from "vitest";

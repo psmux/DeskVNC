@@ -186,6 +186,31 @@ pub fn normalize_address(address: &str) -> String {
     address.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// A saved profile keeps its identity when its endpoint changes. Connections
+/// without a profile are identified by their protocol, address and port.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MachineKey {
+    Profile(String),
+    Endpoint {
+        protocol: ProtocolKind,
+        address: String,
+        port: u16,
+    },
+}
+
+impl MachineKey {
+    pub fn new(protocol: ProtocolKind, profile_id: Option<&str>, address: &str, port: u16) -> Self {
+        if let Some(id) = profile_id.map(str::trim).filter(|id| !id.is_empty()) {
+            return Self::Profile(id.to_owned());
+        }
+        Self::Endpoint {
+            protocol,
+            address: normalize_address(address),
+            port,
+        }
+    }
+}
+
 /// SQLite-backed persistence. `Send + Sync`: the connection is wrapped in a
 /// `parking_lot::Mutex`, so the Tauri shell can hold one `Store` in managed
 /// state and call it from multiple tasks.
@@ -195,6 +220,19 @@ pub struct Store {
 }
 
 impl Store {
+    /// Open an existing native or installed desktop data directory in place.
+    /// An existing native database wins when both directories have a database.
+    pub fn open_desktop(native_dir: PathBuf, installed_dir: PathBuf) -> Result<Self> {
+        let data_dir = if !native_dir.join("deskvnc.db").try_exists()?
+            && installed_dir.join("deskvnc.db").try_exists()?
+        {
+            installed_dir
+        } else {
+            native_dir
+        };
+        Self::open(Some(data_dir))
+    }
+
     /// Opens (and migrates) the database.
     ///
     /// `data_dir` overrides the location (used by tests); `None` resolves the

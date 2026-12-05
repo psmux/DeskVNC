@@ -1095,44 +1095,7 @@ fn http_doctor(url: &str, token_set: bool) -> Value {
 /// can spawn a subprocess. Between them they cover every attachment `04 §6`
 /// works through.
 pub fn socket_path() -> String {
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var("HOME").unwrap_or_default();
-        format!("{home}/Library/Application Support/DeskVNCViewer/agent.sock")
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // Empty counts as unset: a blank value would put the socket at the
-        // root of the filesystem, where a user cannot create it.
-        if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR")
-            .map(|r| r.trim().to_string())
-            .and_then(|r| {
-                if r.is_empty() {
-                    Err(std::env::VarError::NotPresent)
-                } else {
-                    Ok(r)
-                }
-            })
-        {
-            return format!("{runtime}/deskvncviewer/agent.sock");
-        }
-        let home = std::env::var("HOME").unwrap_or_default();
-        format!("{home}/.local/share/DeskVNCViewer/agent.sock")
-    }
-    #[cfg(target_os = "windows")]
-    {
-        // Named for the user and the Windows session, so a viewer in another
-        // session of the same user (an RDP login) serves its own agents and
-        // not this one's. The ACL grants only the creating user. From session
-        // 0, where no viewer can run, this is the console's plane. See
-        // `local_pipe::plane_pipe_name`.
-        let user = std::env::var("USERNAME").unwrap_or_default();
-        local_pipe::plane_pipe_name(&user, local_pipe::plane_session())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        "agent.sock".to_string()
-    }
+    agent_plane::endpoint::client_address()
 }
 
 fn server_for(args: &Args) -> Result<Server, ToolError> {

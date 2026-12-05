@@ -36,10 +36,10 @@ impl Library {
             .shadow_lg();
         if presentation.closed || presentation.retrying {
             let retry = viewer.can_retry();
-            let security_settings = matches!(&presentation.state,
+            let security_settings = matches!(&presentation.facts.state,
                 SessionState::Disconnected { reason, symbol, .. }
                     if opens_security_settings(reason, symbol.as_deref()));
-            let (title, reason) = match &presentation.state {
+            let (title, reason) = match &presentation.facts.state {
                 SessionState::Reconnecting {
                     attempt,
                     next_retry_ms,
@@ -142,7 +142,7 @@ impl Library {
                     .into_any_element(),
             );
         }
-        let stage = match &presentation.state {
+        let stage = match &presentation.facts.state {
             SessionState::Idle => None,
             SessionState::Resolving => Some(0),
             SessionState::Connecting => Some(1),
@@ -202,7 +202,7 @@ impl Library {
                                             Some(stage) if index == stage => palette.accent,
                                             _ => palette.inset,
                                         };
-                                        let label = match &presentation.state {
+                                        let label = match &presentation.facts.state {
                                             SessionState::Authenticating { method } if current => {
                                                 format!(
                                                     "Authenticating ({})",
@@ -238,7 +238,7 @@ impl Library {
         let Some(presentation) = self.viewer().map(|viewer| &viewer.presentation) else {
             return;
         };
-        let SessionState::Reconnecting { next_retry_ms, .. } = presentation.state else {
+        let SessionState::Reconnecting { next_retry_ms, .. } = presentation.facts.state else {
             return;
         };
         if !presentation.retrying {

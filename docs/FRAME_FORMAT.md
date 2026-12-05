@@ -1,7 +1,8 @@
 # Binary IPC formats (shell ⇄ webview)
 
-This file is the byte-exact contract between `src-tauri` (encoder, see
-`src/framing.rs`) and the `ui/` renderer. **All multi-byte integers are
+This is the byte-exact contract between the
+[shared encoder](../crates/remote-frame-ipc/src/lib.rs) and the web renderers.
+The mobile app uses this format. **All multi-byte integers are
 little-endian**, read them with `DataView` using `littleEndian = true`
 (e.g. `view.getUint16(off, true)`), which is also the native byte order on
 every platform we ship.

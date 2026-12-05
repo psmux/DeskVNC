@@ -7,7 +7,7 @@ use crate::viewer::Viewer;
 
 impl Viewer {
     pub(super) fn stats_overlay(&self, palette: Palette, toolbar: bool) -> AnyElement {
-        let size = self.presentation.remote_size.map_or_else(
+        let size = self.presentation.facts.size.map_or_else(
             || "Waiting for desktop size".to_owned(),
             |(w, h)| format!("{w} × {h}"),
         );

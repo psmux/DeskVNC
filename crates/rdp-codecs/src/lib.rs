@@ -35,7 +35,7 @@
 //! [`avc420`] is the smallest module in the crate and the reason is the point
 //! of it: `RFX_AVC420_BITMAP_STREAM` is a metablock and an H.264 Annex B
 //! access unit, and **the access unit is not decoded here**. It goes to the
-//! webview's WebCodecs decoder over the rect format `src-tauri/FRAME_FORMAT.md`
+//! webview's WebCodecs decoder over the rect format `docs/FRAME_FORMAT.md`
 //! has carried since the VNC side shipped Open H.264 (PRDRDP/04 §5.2,
 //! `AGENT_BRIEF` D4). So the module parses four fields into borrowed slices,
 //! allocates nothing, and scans the access unit once for an IDR.

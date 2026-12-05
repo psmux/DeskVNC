@@ -11,10 +11,14 @@ mod ssh_tunnel;
 mod viewer;
 
 use anyhow::{Context as _, Result};
-use gpui::{px, size, App, AppContext, Application, Bounds, WindowBounds, WindowOptions};
+use desktop_instance::{Instance, Launch, LaunchMode};
+use gpui::{
+    px, size, App, AppContext, Application, Bounds, WindowBounds, WindowHandle, WindowOptions,
+};
 use remote_core::ProtocolDriver;
 use remote_session::DriverRegistry;
 use std::sync::Arc;
+use std::time::Duration;
 use vnc_store::Store;
 
 fn main() -> Result<()> {
@@ -23,22 +27,40 @@ fn main() -> Result<()> {
         return h264_player::run();
     }
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    let demo = demo::Demo::from_args()?;
-    let data_dir = || -> Result<_> {
-        Ok(
-            directories::ProjectDirs::from("com", "deskvncviewer", "DeskVNCViewer GPUI")
-                .context("No application data directory")?
-                .data_dir()
-                .to_path_buf(),
-        )
+    let background = std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == boundary_provision::autostart::BACKGROUND);
+    let demo = if background {
+        None
+    } else {
+        demo::Demo::from_args()?
     };
-    let store = Store::open(Some(match &demo {
-        Some(demo) => demo.data_dir.join("DeskVNC Demo"),
-        None => data_dir()?,
-    }))?;
+    let (store, instance) = match &demo {
+        Some(demo) => (Store::open(Some(demo.data_dir.join("DeskVNC Demo")))?, None),
+        None => {
+            let native =
+                directories::ProjectDirs::from("com", "deskvncviewer", "DeskVNCViewer GPUI")
+                    .context("No application data directory")?;
+            let mode = if background {
+                LaunchMode::Background
+            } else {
+                LaunchMode::Foreground
+            };
+            let Launch::Primary(instance) = Instance::claim(native.data_dir(), mode)
+                .context("Could not check for a running DeskVNCViewer")?
+            else {
+                return Ok(());
+            };
+            let platform = directories::BaseDirs::new().context("No application data directory")?;
+            (
+                Store::open_desktop(
+                    native.data_dir().to_path_buf(),
+                    platform.data_dir().join("com.deskvncviewer.desktop"),
+                )?,
+                Some(instance),
+            )
+        }
+    };
     if let Some(demo) = &demo {
         demo.seed(&store)?;
     }
@@ -70,64 +92,142 @@ fn main() -> Result<()> {
     }));
     let boundary_viewer: Arc<dyn ProtocolDriver> = boundary.clone();
     let drivers = DriverRegistry::new([driver, rdp, ssh, boundary_viewer]);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
 
     let capture = demo.as_ref().is_some_and(|demo| demo.capture);
-    Application::new()
-        .with_assets(icons::Icons)
-        .run(move |cx: &mut App| {
-            cx.set_global(ssh_keys);
-            cx.set_global(library::ClipboardPolicies::default());
-            cx.set_global(library::Theme::default());
-            cx.set_global(library::Boundary(boundary));
-            #[cfg(target_os = "macos")]
-            library::Library::install_native_menu(cx);
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let bounds = Bounds::centered(None, size(px(1240.), px(800.)), cx);
-            let result = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    show: !capture,
-                    focus: !capture,
-                    window_min_size: Some(size(px(760.), px(510.))),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    window.set_window_title(if capture {
-                        "DeskVNCViewer visual check"
+    let app = Application::new().with_assets(icons::Icons);
+    #[cfg(target_os = "macos")]
+    if demo.is_none() {
+        app.on_reopen(|app| activate_viewer(None, app));
+    }
+    app.run(move |cx: &mut App| {
+        cx.set_global(ssh_keys);
+        cx.set_global(library::ClipboardPolicies::default());
+        cx.set_global(library::Theme::default());
+        cx.set_global(library::Boundary(boundary));
+        #[cfg(target_os = "macos")]
+        library::Library::install_native_menu(cx);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1240.), px(800.)), cx);
+        let result = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                show: !capture && !(cfg!(windows) && background),
+                focus: !capture && !background,
+                window_min_size: Some(size(px(760.), px(510.))),
+                ..Default::default()
+            },
+            |window, cx| {
+                window.set_window_title(if capture {
+                    "DeskVNCViewer visual check"
+                } else {
+                    "DeskVNCViewer"
+                });
+                cx.new(|cx| library::Library::new(runtime, store, hosts, catalog, drivers, cx))
+            },
+        );
+        match result {
+            Ok(handle) => {
+                if let Err(error) = handle.update(cx, |view, window, cx| {
+                    view.observe_input_focus(window, cx);
+                    if let Some(screen) = screen {
+                        view.show_demo(screen, window, cx);
                     } else {
-                        "DeskVNCViewer"
-                    });
-                    cx.new(|cx| library::Library::new(runtime, store, hosts, catalog, drivers, cx))
-                },
-            );
-            match result {
-                Ok(handle) => {
-                    if let Err(error) = handle.update(cx, |view, window, cx| {
-                        view.observe_input_focus(window, cx);
-                        if let Some(screen) = screen {
-                            view.show_demo(screen, window, cx);
-                        } else {
-                            view.start_desktop(window, cx);
-                            view.observe_boundary_pairings(paired_updates, cx);
-                        }
-                    }) {
-                        eprintln!("Opening viewer failed: {error}");
-                        cx.quit();
+                        view.start_desktop(window, cx);
+                        view.observe_boundary_pairings(paired_updates, cx);
                     }
-                    if !capture {
-                        cx.activate(true);
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Opening DeskVNCViewer failed: {error}");
+                }) {
+                    eprintln!("Opening viewer failed: {error}");
                     cx.quit();
+                    return;
+                }
+                if let Some(instance) = instance {
+                    watch_launch_requests(instance, handle, cx);
+                }
+                if background {
+                    let _ = handle.update(cx, |_, window, _| show_minimized(window));
+                } else if !capture {
+                    cx.activate(true);
                 }
             }
-        });
+            Err(error) => {
+                eprintln!("Opening DeskVNCViewer failed: {error}");
+                cx.quit();
+            }
+        }
+    });
     Ok(())
+}
+
+fn show_minimized(window: &gpui::Window) {
+    #[cfg(windows)]
+    if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) {
+        desktop_instance::show_minimized(handle);
+    }
+    #[cfg(not(windows))]
+    window.minimize_window();
+}
+
+fn watch_launch_requests(
+    instance: Instance,
+    main_window: WindowHandle<library::Library>,
+    cx: &App,
+) {
+    let instance = Arc::new(instance);
+    cx.spawn(async move |cx| {
+        let background = cx.background_executor().clone();
+        loop {
+            background.timer(Duration::from_millis(200)).await;
+            let instance = Arc::clone(&instance);
+            if !matches!(
+                background
+                    .spawn(async move { instance.take_activation() })
+                    .await,
+                Ok(true)
+            ) {
+                continue;
+            }
+            if cx
+                .update(|app| activate_viewer(Some(main_window), app))
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+fn activate_viewer(main_window: Option<WindowHandle<library::Library>>, app: &mut App) {
+    #[cfg(target_os = "macos")]
+    app.activate(true);
+    if main_window.is_some_and(|handle| {
+        handle
+            .update(app, |_, window, _| activate_existing_window(window))
+            .is_ok()
+    }) {
+        return;
+    }
+    if let Some(window) = app
+        .active_window()
+        .or_else(|| app.windows().into_iter().next())
+    {
+        let _ = window.update(app, |_, window, _| activate_existing_window(window));
+    }
+}
+
+fn activate_existing_window(window: &gpui::Window) {
+    #[cfg(windows)]
+    if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) {
+        desktop_instance::activate_window(handle);
+    }
+    #[cfg(not(windows))]
+    window.activate_window();
 }

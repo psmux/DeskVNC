@@ -36,6 +36,15 @@ pub(super) enum Origin {
     Unsaved,
 }
 
+impl Origin {
+    pub fn profile_id(&self) -> Option<&str> {
+        match self {
+            Self::Saved(id) => Some(id),
+            Self::Quick | Self::Unsaved => None,
+        }
+    }
+}
+
 pub(super) struct SessionSlot {
     pub viewer: Viewer,
     pub credentials: CredentialForm,

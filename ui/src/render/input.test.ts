@@ -81,7 +81,7 @@ function setup() {
 }
 
 describe("terminal input/resize encoding", () => {
-  // Byte-exact contract: src-tauri/FRAME_FORMAT.md "Input events, continued",
+  // Byte-exact contract: docs/FRAME_FORMAT.md "Input events, continued",
   // decoded by `framing::decode_input` kinds 3 and 4.
 
   it("encodes terminal input as kind 3 with a u32 little-endian length prefix", () => {

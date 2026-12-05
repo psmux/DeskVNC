@@ -386,7 +386,7 @@ impl Library {
                     "View Only",
                     viewer.view_only
                         || viewer.kind() == ProtocolKind::Boundary
-                            && !viewer.presentation.boundary_control,
+                            && !viewer.presentation.boundary_control(),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.run_menu(Command::ViewOnly, window, cx);

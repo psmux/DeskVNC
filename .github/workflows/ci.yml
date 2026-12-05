@@ -66,8 +66,8 @@ jobs:
         # break only surfaced during a release build.
         run: >
           cargo clippy
-          -p remote-session -p remote-input -p remote-terminal -p remote-video-decode -p remote-video-render -p remote-video-windows
-          -p deskvnc-contract-tests
+          -p remote-session -p remote-input -p remote-terminal -p remote-frame-ipc -p remote-video-decode -p remote-video-render -p remote-video-windows
+          -p desktop-instance -p deskvnc-contract-tests
           -p remote-core -p remote-pixel -p limb-core
           -p rdp-pdu -p rdp-codecs -p rdp-auth -p rdp-core
           -p vnc-core -p vnc-transport -p vnc-discovery
@@ -81,8 +81,8 @@ jobs:
       - name: Check GPUI dependency boundaries
         shell: bash
         run: |
-          cargo tree --locked -p deskvnc-gpui --edges normal,build,dev --prefix none > "$RUNNER_TEMP/deskvnc-gpui-dependencies.txt"
-          if grep -Ei '^(tauri|wry|webkit|webview|javascriptcore|deskvncviewer|deskvnc-mobile)[a-z0-9_-]* ' "$RUNNER_TEMP/deskvnc-gpui-dependencies.txt"; then
+          cargo tree --locked --edges normal,build,dev --prefix none > "$RUNNER_TEMP/deskvnc-desktop-dependencies.txt"
+          if grep -Ei '^(tauri|wry|webkit|webview|javascriptcore|deskvncviewer|deskvnc-mobile)[a-z0-9_-]* ' "$RUNNER_TEMP/deskvnc-desktop-dependencies.txt"; then
             exit 1
           fi
 

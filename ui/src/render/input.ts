@@ -3,7 +3,7 @@
  * for the `send_input` command. Lives entirely outside React.
  *
  * ── Wire format (all multi-byte fields LITTLE-ENDIAN) ──────────────────────
- * Byte-exact contract: src-tauri/FRAME_FORMAT.md §"Input events", decoded by
+ * Byte-exact contract: docs/FRAME_FORMAT.md §"Input events", decoded by
  * `framing::decode_input`. There is NO padding byte after `kind`.
  *   Pointer  : u8 kind=0 | u16 x | u16 y | u16 buttonMask              (7 bytes)
  *   Key      : u8 kind=1 | u8 down | u32 keysym | u32 keycode(0=none) (10 bytes)

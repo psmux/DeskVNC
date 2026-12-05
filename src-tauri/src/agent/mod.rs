@@ -35,19 +35,15 @@
 //!
 //! ## The path
 //!
-//! Taken from `dvv`'s own `cli::socket_path`, byte for byte, because that is
-//! the path `dvv doctor` has been printing to users all along and the two must
-//! not disagree. Note that it is NOT `AppHandle::app_data_dir()`: that resolves
-//! to the bundle identifier (`com.deskvncviewer.desktop`) while `dvv` publishes
-//! the product name (`DeskVNCViewer`). The published path wins, and the
-//! directory is created here if it is missing.
+//! The viewer and `dvv doctor` share the address rules in `agent-plane`.
+//! The published socket directory uses the product name (`DeskVNCViewer`).
 
 pub mod control;
-pub mod mirror;
 pub mod requests;
 pub mod server;
 pub mod video;
-pub mod wire;
+pub use agent_plane::mirror;
+pub use agent_plane::wire::{self, PROTOCOL};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -62,9 +58,6 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 
 use server::{Ctx, Peer, RpcError};
-
-/// The protocol string, which is a hard gate (`04 §2.7` rule 1).
-pub const PROTOCOL: &str = "dvvp.v1";
 
 /// Preference key: is the agent plane switched on? Default **true**: an agent
 /// on this computer reaches the user's machines with nothing to configure.
@@ -120,50 +113,8 @@ pub fn plane_enabled(raw: Option<&str>) -> bool {
 }
 
 /// Where the plane's socket lives (`04 §2.1`).
-///
-/// Quoted from `crates/dvv/src/cli.rs::socket_path`. If one of them moves,
-/// move the other: `dvv doctor` prints this path and a person compares it with
-/// `ls`.
 pub fn socket_path() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var("HOME").unwrap_or_default();
-        PathBuf::from(format!(
-            "{home}/Library/Application Support/DeskVNCViewer/agent.sock"
-        ))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // Empty counts as unset, exactly as `dvv` reads it.
-        if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR")
-            .map(|r| r.trim().to_string())
-            .and_then(|r| {
-                if r.is_empty() {
-                    Err(std::env::VarError::NotPresent)
-                } else {
-                    Ok(r)
-                }
-            })
-        {
-            return PathBuf::from(format!("{runtime}/deskvncviewer/agent.sock"));
-        }
-        let home = std::env::var("HOME").unwrap_or_default();
-        PathBuf::from(format!("{home}/.local/share/DeskVNCViewer/agent.sock"))
-    }
-    #[cfg(target_os = "windows")]
-    {
-        // Named for this user and this Windows session: see
-        // `local_pipe::plane_pipe_name` for why the session is in it.
-        let user = std::env::var("USERNAME").unwrap_or_default();
-        PathBuf::from(local_pipe::plane_pipe_name(
-            &user,
-            local_pipe::current_session(),
-        ))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        PathBuf::from("agent.sock")
-    }
+    PathBuf::from(agent_plane::endpoint::viewer_address())
 }
 
 /// The file name of the agent binary that ships beside the app.
@@ -1229,68 +1180,16 @@ pub fn now() -> limb_core::observation::Timestamp {
     )
 }
 
-/// Bind the socket and start accepting, or say why not.
-///
-/// Binding happens synchronously, before this returns, so a caller that has
-/// been told the plane is on can look at the filesystem and find it there.
-/// The accept loop is the only thing that is spawned.
-///
-/// # Errors
-///
-/// An [`std::io::Error`] when the directory cannot be made, the socket cannot
-/// be bound, or its mode cannot be set. A plane that could not be secured is
-/// not started: `04 §2.1` says mode 0600 and this is where that is true.
-#[cfg(unix)]
+/// Bind the local transport before reporting that the plane is on.
+#[cfg(any(unix, windows))]
 pub fn start(plane: &Arc<AgentPlane>, ctx: Arc<Ctx>, path: PathBuf) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
     let mut running = plane.running.lock();
     if running.is_some() {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // A socket left behind by a process that died holds the address without
-    // answering, so a bind over it fails and the plane would never come back
-    // up. Connecting to it first is what tells a corpse from a live listener,
-    // and a live one means another instance of this application owns the
-    // plane, which is reported rather than stolen.
-    if path.exists() {
-        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AddrInUse,
-                format!(
-                    "another DeskVNCViewer is already serving the agent plane on {}",
-                    path.display()
-                ),
-            ));
-        }
-        std::fs::remove_file(&path)?;
-    }
-    let listener = std::os::unix::net::UnixListener::bind(&path)?;
-    // Mode 0600 in a directory the user owns, which with peer identity is the
-    // whole of `04 §2.6`'s first gate.
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
-    // INSIDE the runtime, explicitly. `from_std` registers the socket with the
-    // reactor and PANICS when there is no reactor in context, and the caller
-    // that matters is the Tauri `setup` hook, which runs on the main thread
-    // outside it. A panic there is not a failed feature: `setup` cannot unwind,
-    // so it aborts, and the application dies before its first window with the
-    // setting still stored as on, which means it dies again on every launch
-    // after that.
-    //
-    // The guard rather than `block_on`, because `apply` is also called from a
-    // command handler when the setting is written, and that already runs on a
-    // runtime thread where `block_on` would panic in its own right. Entering a
-    // context is safe from either, and nothing here awaits.
-    let listener = {
-        let handle = tauri::async_runtime::handle();
-        let _guard = handle.inner().enter();
-        tokio::net::UnixListener::from_std(listener)?
-    };
 
+    let runtime = tauri::async_runtime::handle();
+    let listener = agent_plane::local_listener::LocalListener::bind(&path, runtime.inner())?;
     let cancel = tokio_util::sync::CancellationToken::new();
     *running = Some(Running {
         path: path.clone(),
@@ -1299,10 +1198,19 @@ pub fn start(plane: &Arc<AgentPlane>, ctx: Arc<Ctx>, path: PathBuf) -> std::io::
     });
     drop(running);
 
-    tracing::info!(socket = %path.display(), "agent plane listening (dvvp.v1)");
-    tauri::async_runtime::spawn(reaper(plane.clone(), cancel.clone()));
-    tauri::async_runtime::spawn(control::tick_leases(plane.clone(), cancel.clone()));
-    tauri::async_runtime::spawn(accept_loop(listener, ctx, cancel));
+    tracing::info!(address = %path.display(), "agent plane listening (dvvp.v1)");
+    runtime.inner().spawn(reaper(plane.clone(), cancel.clone()));
+    runtime
+        .inner()
+        .spawn(control::tick_leases(plane.clone(), cancel.clone()));
+    runtime.inner().spawn(agent_plane::rpc::serve_local(
+        listener,
+        move || RequestHandler {
+            ctx: ctx.clone(),
+            peer: Peer::default(),
+        },
+        cancel,
+    ));
     Ok(())
 }
 
@@ -1335,108 +1243,6 @@ async fn reaper(plane: Arc<AgentPlane>, cancel: tokio_util::sync::CancellationTo
                         "freed idle framebuffer mirrors"
                     );
                 }
-            }
-        }
-    }
-}
-
-/// Create the named pipe and start accepting, or say why not.
-///
-/// `04 §2.1`'s Windows transport: a pipe named for the user, with an ACL
-/// granting that user and nobody else and remote clients refused, which is
-/// the pipe's reading of a socket at mode 0600 in a directory the user owns.
-/// The first instance is created here, synchronously, so a caller told the
-/// plane is on finds the pipe listed, and creating it as the FIRST instance is
-/// what makes a second copy of the application report the plane as taken
-/// rather than share its clients.
-///
-/// # Errors
-///
-/// An [`std::io::Error`] when the pipe cannot be created, including when
-/// another DeskVNCViewer already serves it.
-#[cfg(windows)]
-pub fn start(plane: &Arc<AgentPlane>, ctx: Arc<Ctx>, path: PathBuf) -> std::io::Result<()> {
-    let mut running = plane.running.lock();
-    if running.is_some() {
-        return Ok(());
-    }
-    let name = path.to_string_lossy().into_owned();
-    // Inside the runtime for the same reason the unix listener is: creating
-    // an instance registers it with the reactor, and `setup` runs outside it.
-    let first = {
-        let handle = tauri::async_runtime::handle();
-        let _guard = handle.inner().enter();
-        local_pipe::create(&name, true)
-    }
-    .map_err(|e| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            std::io::Error::new(
-                std::io::ErrorKind::AddrInUse,
-                format!("another DeskVNCViewer is already serving the agent plane on {name}"),
-            )
-        } else {
-            e
-        }
-    })?;
-
-    let cancel = tokio_util::sync::CancellationToken::new();
-    *running = Some(Running {
-        path: path.clone(),
-        cancel: cancel.clone(),
-        sessions: ctx.sessions.clone(),
-    });
-    drop(running);
-
-    tracing::info!(pipe = %name, "agent plane listening (dvvp.v1)");
-    tauri::async_runtime::spawn(reaper(plane.clone(), cancel.clone()));
-    tauri::async_runtime::spawn(control::tick_leases(plane.clone(), cancel.clone()));
-    tauri::async_runtime::spawn(accept_pipe(first, name, ctx, cancel));
-    Ok(())
-}
-
-/// Serve one pipe instance at a time, making the next as each is taken.
-///
-/// A pipe instance is one connection, so there is no accept: the listener
-/// waits for a client on the instance it has, hands that instance to
-/// [`serve`] and creates a fresh one for the next client before waiting again.
-#[cfg(windows)]
-async fn accept_pipe(
-    mut listening: tokio::net::windows::named_pipe::NamedPipeServer,
-    name: String,
-    ctx: Arc<Ctx>,
-    cancel: tokio_util::sync::CancellationToken,
-) {
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            connected = listening.connect() => {
-                if let Err(e) = connected {
-                    tracing::debug!("an agent left the pipe before it was served: {e}");
-                    continue;
-                }
-                // Creating the next instance can fail for want of handles.
-                // Keep trying rather than leave every agent locked out.
-                let next = loop {
-                    match local_pipe::create(&name, false) {
-                        Ok(next) => break next,
-                        Err(e) => {
-                            tracing::warn!("the agent pipe could not open another instance, trying again: {e}");
-                            tokio::select! {
-                                _ = cancel.cancelled() => return,
-                                _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
-                            }
-                        }
-                    }
-                };
-                let stream = std::mem::replace(&mut listening, next);
-                tracing::info!("agent attached over dvvp.v1");
-                let ctx = ctx.clone();
-                let cancel = cancel.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(e) = serve(stream, ctx, cancel).await {
-                        tracing::debug!("agent connection ended: {e}");
-                    }
-                });
             }
         }
     }
@@ -1513,116 +1319,19 @@ pub fn stop(plane: &Arc<AgentPlane>) {
     tracing::info!(socket = %running.path.display(), "agent plane stopped");
 }
 
-#[cfg(unix)]
-async fn accept_loop(
-    listener: tokio::net::UnixListener,
+#[cfg(any(unix, windows))]
+struct RequestHandler {
     ctx: Arc<Ctx>,
-    cancel: tokio_util::sync::CancellationToken,
-) {
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => {
-                    // `04 §2.6`: peer identity answers "is this the same
-                    // human" and nothing more, on a single user desktop. It is
-                    // recorded because the audit trail `10` owns needs to name
-                    // who attached, and it is not an authorization decision.
-                    match stream.peer_cred() {
-                        Ok(cred) => tracing::info!(uid = cred.uid(), "agent attached over dvvp.v1"),
-                        Err(e) => tracing::warn!("could not read the peer's credentials: {e}"),
-                    }
-                    let ctx = ctx.clone();
-                    let cancel = cancel.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(e) = serve(stream, ctx, cancel).await {
-                            tracing::debug!("agent connection ended: {e}");
-                        }
-                    });
-                }
-                // Out of file descriptors, or a peer that gave up while it
-                // was queued. Neither is the socket failing, and returning
-                // here left every agent on the machine locked out until the
-                // app was restarted, so wait a little and accept again.
-                Err(e) => {
-                    tracing::warn!("the agent socket could not accept, trying again: {e}");
-                    tokio::select! {
-                        _ = cancel.cancelled() => return,
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
-                    }
-                }
-            },
-        }
-    }
+    peer: Peer,
 }
 
-/// One connection, until it closes.
-async fn serve<S>(
-    stream: S,
-    ctx: Arc<Ctx>,
-    cancel: tokio_util::sync::CancellationToken,
-) -> std::io::Result<()>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite,
-{
-    use tokio::io::AsyncWriteExt;
-
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let mut peer = Peer::default();
-    loop {
-        let message = tokio::select! {
-            _ = cancel.cancelled() => return Ok(()),
-            message = wire::read_message(&mut reader) => message?,
-        };
-        let Some((msg_type, payload)) = message else {
-            return Ok(());
-        };
-        // An unknown `msg_type` is IGNORED, which is the rule `FRAME_FORMAT.md`
-        // already states and what lets a newer client and an older plane ship
-        // in separate commits.
-        if msg_type != wire::MSG_JSONRPC {
-            continue;
-        }
-        let Some(response) = handle_one(&ctx, &mut peer, &payload).await else {
-            continue;
-        };
-        let encoded = serde_json::to_vec(&response).unwrap_or_default();
-        writer
-            .write_all(&wire::encode(wire::MSG_JSONRPC, &encoded))
-            .await?;
-        writer.flush().await?;
+#[cfg(any(unix, windows))]
+impl agent_plane::rpc::RequestHandler for RequestHandler {
+    async fn dispatch(&mut self, method: &str, params: &Value) -> Result<Value, Value> {
+        server::dispatch(&self.ctx, &mut self.peer, method, params)
+            .await
+            .map_err(|error| error.to_json())
     }
-}
-
-/// One JSON-RPC message in, at most one out.
-///
-/// `None` for a notification, which by JSON-RPC's own rule is a message with
-/// no `id` and gets no reply. Kept separate from [`serve`] so the framing and
-/// the semantics can be read one at a time.
-async fn handle_one(ctx: &Arc<Ctx>, peer: &mut Peer, payload: &[u8]) -> Option<Value> {
-    let request: Value = match serde_json::from_slice(payload) {
-        Ok(request) => request,
-        Err(e) => {
-            return Some(json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": { "code": -32700, "message": format!("that was not JSON: {e}") },
-            }))
-        }
-    };
-    let id = request.get("id").cloned();
-    let method = request
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-    let answer = server::dispatch(ctx, peer, &method, &params).await;
-    let id = id?;
-    Some(match answer {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-        Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error.to_json() }),
-    })
 }
 
 #[cfg(test)]

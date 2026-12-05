@@ -1,5 +1,8 @@
 [workspace]
 resolver = "2"
+# Root Cargo commands build the native workspace. App-specific workflows
+# select the mobile and published desktop packages explicitly.
+default-members = ["crates/*"]
 members = [
     "crates/boundary-driver",
     "crates/boundary-session",
@@ -10,12 +13,14 @@ members = [
     # Protocol-neutral layers. Every protocol crate depends on these; these
     # depend on no protocol crate (PRDRDP/01 §2.2, PRDRDP/02 §3).
     "crates/remote-core",
+    "crates/remote-frame-ipc",
     "crates/remote-session",
     "crates/remote-terminal",
     "crates/remote-input",
     "crates/remote-video-decode",
     "crates/remote-video-render",
     "crates/remote-video-windows",
+    "crates/desktop-instance",
     "crates/deskvnc-gpui",
     "crates/deskvnc-contract-tests",
     "crates/remote-pixel",

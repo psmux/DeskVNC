@@ -1,6 +1,6 @@
 /**
  * Input bodies for `api.sessionInput`, in the desktop `send_input` layout
- * (src-tauri/FRAME_FORMAT.md, "Input events"). Little endian, no padding:
+ * (docs/FRAME_FORMAT.md, "Input events"). Little endian, no padding:
  *
  *   pointer      [u8 0][u16 x][u16 y][u16 mask]          7 bytes
  *   key          [u8 1][u8 down][u32 keysym][u32 keycode] 10 bytes

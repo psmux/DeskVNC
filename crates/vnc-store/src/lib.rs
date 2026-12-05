@@ -46,7 +46,7 @@ pub use models::{CertPin, Group, HistoryEntry, HostProfile, StoredCredentials, T
 pub use rdp::RdpSettings;
 pub use rdpfile::{parse_rdp_file, RdpImport, MAX_RDP_FILE_BYTES, MAX_RDP_SETTINGS_BYTES};
 pub use ssh::SshSettings;
-pub use store::{normalize_address, Store};
+pub use store::{normalize_address, MachineKey, Store};
 pub use tunnel::{TunnelAuth, TunnelSettings};
 
 /// The protocol identity types, re-exported so a caller that already depends

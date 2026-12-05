@@ -14,6 +14,7 @@ boundary-platform = { path = "../boundary-platform" }
 boundary-provision.workspace = true
 boundary-session.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+desktop-instance = { path = "../desktop-instance" }
 gpui = "=0.2.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rdp-core = { path = "../rdp-core", features = ["legacy-tls"] }

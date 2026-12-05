@@ -1,10 +1,8 @@
-use std::collections::HashMap;
-
 use gpui::{
     px, size, AppContext, Bounds, Context, Window, WindowBounds, WindowHandle, WindowOptions,
 };
-use remote_core::{ConnectOptions, ProtocolKind};
-use vnc_store::normalize_address;
+use remote_core::ConnectOptions;
+use vnc_store::{normalize_address, MachineKey};
 
 use super::{app_menu::Command, tabs::Origin, Library};
 
@@ -36,8 +34,13 @@ impl WindowMode {
 
 #[derive(Default)]
 pub(super) struct SessionWindows {
-    open: HashMap<(ProtocolKind, String, u16), Vec<WindowHandle<Library>>>,
+    open: Vec<SessionWindow>,
     pub library: Option<WindowHandle<Library>>,
+}
+
+struct SessionWindow {
+    handle: WindowHandle<Library>,
+    opening_machine: MachineKey,
 }
 
 impl Library {
@@ -57,19 +60,14 @@ impl Library {
                 && normalize_address(&viewer.endpoint.0) == normalized
         };
         self.tabs.sessions.values().any(|slot| live(&slot.viewer))
-            || self
-                .session_windows
-                .open
-                .get(&(kind, normalized.clone(), host.port))
-                .is_some_and(|handles| {
-                    handles.iter().any(|handle| {
-                        handle
-                            .read(cx)
-                            .ok()
-                            .and_then(Self::viewer)
-                            .is_some_and(live)
-                    })
-                })
+            || self.session_windows.open.iter().any(|entry| {
+                entry
+                    .handle
+                    .read(cx)
+                    .ok()
+                    .and_then(Self::viewer)
+                    .is_some_and(live)
+            })
     }
 
     pub(super) fn live_frame(
@@ -90,17 +88,11 @@ impl Library {
             .values()
             .find_map(|slot| frame(&slot.viewer))
             .or_else(|| {
-                let endpoint = (
-                    host.protocol_kind()?,
-                    normalize_address(&host.address),
-                    host.port,
-                );
                 self.session_windows
                     .open
-                    .get(&endpoint)?
                     .iter()
                     .rev()
-                    .find_map(|handle| handle.read(cx).ok()?.viewer().and_then(frame))
+                    .find_map(|entry| entry.handle.read(cx).ok()?.viewer().and_then(frame))
             })
     }
 
@@ -131,30 +123,27 @@ impl Library {
 
     pub(super) fn reuse_session_window(
         &mut self,
-        options: &ConnectOptions,
+        machine: &MachineKey,
         cx: &mut Context<Self>,
     ) -> bool {
-        let endpoint = (
-            options.kind(),
-            normalize_address(&options.host),
-            options.port,
-        );
-        if let Some(handles) = self.session_windows.open.get_mut(&endpoint) {
-            handles.retain(|handle| handle.read(cx).is_ok());
-            for handle in handles.iter().rev() {
-                if let Ok(true) = handle.update(cx, |view, window, _| {
-                    let live = view.ssh_check.is_some()
-                        || view.ssh_trust.is_some()
-                        || view
-                            .viewer()
-                            .is_some_and(|viewer| !viewer.presentation.closed);
-                    if live {
-                        window.activate_window();
-                    }
-                    live
-                }) {
-                    return true;
+        self.session_windows
+            .open
+            .retain(|entry| entry.handle.read(cx).is_ok());
+        for entry in self.session_windows.open.iter().rev() {
+            if let Ok(true) = entry.handle.update(cx, |view, window, _| {
+                let live_viewer = view.viewer().filter(|viewer| !viewer.presentation.closed);
+                let matches = if let Some(viewer) = live_viewer {
+                    viewer.machine_key() == *machine
+                } else {
+                    entry.opening_machine == *machine
+                        && (view.ssh_check.is_some() || view.ssh_trust.is_some())
+                };
+                if matches {
+                    crate::activate_existing_window(window);
                 }
+                matches
+            }) {
+                return true;
             }
         }
         false
@@ -165,6 +154,7 @@ impl Library {
         name: String,
         options: ConnectOptions,
         origin: Origin,
+        opening_machine: MachineKey,
         parent: &Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
@@ -172,11 +162,6 @@ impl Library {
             .window_handle()
             .downcast::<Self>()
             .expect("library window");
-        let endpoint = (
-            options.kind(),
-            normalize_address(&options.host),
-            options.port,
-        );
         let bounds = Bounds::centered(
             parent.display(cx).map(|display| display.id()),
             size(px(1240.), px(800.)),
@@ -235,9 +220,13 @@ impl Library {
         if let Some(error) = startup_error {
             anyhow::bail!(error);
         }
-        let windows = self.session_windows.open.entry(endpoint).or_default();
-        windows.retain(|handle| handle.read(cx).is_ok());
-        windows.push(window);
+        self.session_windows
+            .open
+            .retain(|entry| entry.handle.read(cx).is_ok());
+        self.session_windows.open.push(SessionWindow {
+            handle: window,
+            opening_machine,
+        });
         Ok(())
     }
 

@@ -2,7 +2,7 @@
  * A convincing in browser stand in for the Rust side. Six invented
  * computers, a scan that finds things over a few seconds, a help code that
  * resolves, and sessions that stream a fake desktop as real format 0 RGBA
- * frames in the byte layout of src-tauri/FRAME_FORMAT.md.
+ * frames in the byte layout of docs/FRAME_FORMAT.md.
  *
  * The same session code serves the built in demo computer inside the real
  * app (see `index.ts`), so it must never touch the network.

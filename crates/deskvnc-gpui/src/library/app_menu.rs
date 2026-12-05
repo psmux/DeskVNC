@@ -416,7 +416,7 @@ impl Library {
                 .viewer()
                 .is_some_and(|viewer| viewer.presentation.frame.is_some()),
             ClipboardReceive => self.viewer().is_some_and(|viewer| {
-                viewer.presentation.input_ready && viewer.presentation.clipboard.is_some()
+                viewer.presentation.input_ready && viewer.presentation.clipboard().is_some()
             }),
             ConnectionInfo | Quality(_) | AlwaysRefresh | Refresh | ReleaseKeys => self
                 .viewer()
@@ -454,7 +454,7 @@ impl Library {
             ViewOnly => Some(
                 viewer.view_only
                     || viewer.kind() == remote_core::ProtocolKind::Boundary
-                        && !viewer.presentation.boundary_control,
+                        && !viewer.presentation.boundary_control(),
             ),
             _ => None,
         }
@@ -573,7 +573,7 @@ impl Library {
             ClipboardReceive => {
                 if let Some(text) = self
                     .viewer()
-                    .and_then(|viewer| viewer.presentation.clipboard.as_deref())
+                    .and_then(|viewer| viewer.presentation.clipboard().map(AsRef::as_ref))
                 {
                     let item = gpui::ClipboardItem::new_string(text.to_owned());
                     cx.write_to_clipboard(item);

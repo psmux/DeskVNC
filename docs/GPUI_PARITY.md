@@ -64,7 +64,7 @@ Gap: <specific missing behavior or agreed difference>
 | Leaf | Legacy scenario and callback | GPUI entry point and contract | Open comparison |
 | --- | --- | --- | --- |
 | A2 | [Native menu](../src-tauri/src/menu.rs) builds platform menus and dispatches commands to the active window. | [Menu commands](../crates/deskvnc-gpui/src/library/app_menu.rs) and [key dispatch](../crates/deskvnc-gpui/src/library/input.rs) share enablement and actions. macOS uses the platform menu. Windows and Linux draw the menu in GPUI. | Native Windows/Linux menus, macOS app hide/services behavior, dynamic native check marks, disconnected enablement, full keyboard navigation, update operations and unsupported session actions. |
-| A3 | [TabStrip](../ui/src/components/TabStrip.tsx), [SplitView](../ui/src/components/SplitView.tsx), [App](../ui/src/App.tsx) own tab commands and session windows, while [SaveTabHostDialog](../ui/src/components/SaveTabHostDialog.tsx) adopts the session and its accepted credentials. | [Tabs](../crates/deskvnc-gpui/src/library/tabs.rs) and [session windows](../crates/deskvnc-gpui/src/library/session_windows.rs) use stable session IDs and shared drivers. [Workspace](../crates/deskvnc-gpui/src/library/workspace.rs) and [pane view](../crates/deskvnc-gpui/src/library/pane_view.rs) run split, picker, focus, grid and move commands without reconnecting the session. Group grids can save their arrangement, including split ratios, from the tab menu. Tabs can be reordered by dragging. | Saving a layout against a different group, exact window cycling, adoption of previously accepted credentials and the dedicated save dialog. |
+| A3 | [TabStrip](../ui/src/components/TabStrip.tsx), [SplitView](../ui/src/components/SplitView.tsx), [App](../ui/src/App.tsx) own tab commands and session windows, while [SaveTabHostDialog](../ui/src/components/SaveTabHostDialog.tsx) adopts the session and its accepted credentials. | [Tabs](../crates/deskvnc-gpui/src/library/tabs.rs) and [session windows](../crates/deskvnc-gpui/src/library/session_windows.rs) use stable session IDs and shared drivers. Repeat connections reuse a live tab or window by saved profile, or by normalized endpoint for unsaved connections. [Workspace](../crates/deskvnc-gpui/src/library/workspace.rs) and [pane view](../crates/deskvnc-gpui/src/library/pane_view.rs) run split, picker, focus, grid and move commands without reconnecting the session. Group grids can save their arrangement, including split ratios, from the tab menu. Tabs can be reordered by dragging. | Saving a layout against a different group, exact window cycling, adoption of previously accepted credentials and the dedicated save dialog. |
 | A4 | [CredentialUnlock](../ui/src/components/CredentialUnlock.tsx), [About](../ui/src/screens/About.tsx) and [App](../ui/src/App.tsx) surface application messages, unlock and build information. | [Unlock](../crates/deskvnc-gpui/src/library/unlock.rs), [overlays](../crates/deskvnc-gpui/src/library/overlays.rs) and [About](../crates/deskvnc-gpui/src/library/about.rs) wire the vault, notification actions and shared build provenance. | Platform visual verification, update status and legacy equalization of toast timing and actions. |
 | L1 | [Library](../ui/src/screens/Library.tsx), [ScanButton](../ui/src/components/ScanButton.tsx) and [RDP import](../src-tauri/src/commands/rdpfile.rs) define toolbar modes, scan menu and import. The legacy split button sizes to its label, including the running count. | [Catalog](../crates/deskvnc-gpui/src/library/catalog.rs), [toolbar](../crates/deskvnc-gpui/src/library/catalog_view.rs) and [scan picker](../crates/deskvnc-gpui/src/library/scan_picker.rs) load persisted sort/modes and route the scan and import to existing crates. GPUI reserves a fixed width at each toolbar breakpoint and implements keyboard traversal inside the network picker. | Verify keyboard focus and the remaining toolbar controls across platforms. Imported RD Gateway access tokens are reported in the import notice and excluded from new profile persistence. |
 | L2 | [QuickConnect](../ui/src/components/QuickConnect.tsx) interprets endpoints, offers saved/nearby/recents, and opens connections with optional adoption. | [Quick Connect](../crates/deskvnc-gpui/src/library/quick_connect.rs) invokes [target parsing](../crates/remote-session/src/target.rs) and shared driver startup. Recent endpoints are capped at eight. | Protocol chooser and result ranking edge cases, persisted adoption of ad hoc usernames, plus Get Help in B1. |
@@ -120,7 +120,7 @@ described in [Verification](#verification).
 
 | Leaf | What a user can encounter in GPUI |
 | --- | --- |
-| A1 | First run follows the three legacy steps. The separate GPUI data directory means an existing legacy installation can see onboarding again. The published viewer activates the existing window on second launch. GPUI has no single-instance handoff. Verify Skip, Save from discovery and restart with the same profile. [Startup](../crates/deskvnc-gpui/src/main.rs), [onboarding](../crates/deskvnc-gpui/src/library/onboarding.rs), [published viewer startup](../src-tauri/src/lib.rs) |
+| A1 | First run follows the three legacy steps. GPUI opens the installed viewer's data directory when no GPUI database exists, and continues using its own database when both exist. A second launch requests restoration and activation of the existing window. Verify Skip, Save from discovery, restart with the same profile and activation of a minimized window. Settings previously held by the interface still need comparison. [Startup](../crates/deskvnc-gpui/src/main.rs), [onboarding](../crates/deskvnc-gpui/src/library/onboarding.rs), [published viewer startup](../src-tauri/src/lib.rs) |
 | A2 | Windows and Linux draw the menu bar in GPUI. Connection → Connect and Wake act on the selected host, and View offers Displays and RDP Resolution where supported. Pass System Shortcuts to Remote, the global input-release binding, the tray with recent hosts and native menu check-state behavior remain open. [Menu definitions and dispatch](../crates/deskvnc-gpui/src/library/app_menu.rs), [published viewer tray](../src-tauri/src/tray.rs) |
 | A3 | Tabs, separate windows and split workspaces have normal entry points. GPUI split panes now have a compact header with connection state, maximize and close actions. Add to saved hosts opens the generic editor. Legacy uses a dedicated save dialog with an option to retain an accepted credential. [GPUI panes](../crates/deskvnc-gpui/src/library/pane_view.rs), [legacy pane header](../ui/src/components/PaneHeader.tsx), [GPUI tab action](../crates/deskvnc-gpui/src/library/tabs.rs), [legacy save dialog](../ui/src/components/SaveTabHostDialog.tsx) |
 | A4 | Unlock and About have GPUI screens. Shared notices use a four-second timeout and support Unlock, Undo hosts and Release page. Compare notice lifetimes, About layout and dismiss behavior. [GPUI notices](../crates/deskvnc-gpui/src/library/overlays.rs), [About](../crates/deskvnc-gpui/src/library/about.rs) |
@@ -151,7 +151,7 @@ described in [Verification](#verification).
 | S2 | SSH first-contact trust prompts for fingerprint approval. The GPUI preflight surfaces an error on changed identity. Legacy displays a dedicated changed-key prompt. SSH and graphical credential prompts share the GPUI form. [GPUI SSH trust](../crates/deskvnc-gpui/src/library/ssh_trust.rs), [legacy SSH host-key prompt](../ui/src/components/SshHostKeyPrompt.tsx) |
 | S3 | SSH uses the shared connection overlays and displays a reattach notice. Verify retry and stale terminal output through a failed reconnect and a multiplexer reattach. This pass establishes the dispatch path from source. [GPUI viewer](../crates/deskvnc-gpui/src/viewer.rs), [legacy SSH session](../ui/src/screens/SshSession.tsx) |
 | B1 | Invitation entry and host sharing are present, including display choice, request approval and Take Back Control. Legacy has provider setup, unattended pairing management and an out-of-dialog support indicator. GPUI's current help dialogs lack those entry points. [GPUI help receiver](../crates/deskvnc-gpui/src/library/support.rs), [GPUI helper](../crates/deskvnc-gpui/src/library/boundary.rs), [legacy support overlay](../ui/src/components/SupportOverlay.tsx) |
-| B2 | The visible AI Agents entry is static. GPUI has no registration, permissions, request queue or agent takeover flow. Boundary's human helper controls belong to B1. [GPUI sidebar](../crates/deskvnc-gpui/src/library/organizer.rs), [legacy Agent Connect](../ui/src/components/AgentConnect.tsx), [legacy requests](../ui/src/components/AgentRequests.tsx) |
+| B2 | The local transport, JSON-RPC loop and bounded screen observations used by `dvv` live in `agent-plane`. GPUI and the published viewer share the session facts that feed consent checks. Boundary tool, input and clipboard consent expire when the connection ends or restarts. GPUI still needs to connect session events to agent observations and port the dispatcher, registration, permissions UI, request queue and takeover flow. Boundary's human helper controls belong to B1. [Shared transport](../crates/agent-plane/src/rpc.rs), [screen mirror](../crates/agent-plane/src/mirror.rs), [session facts](../crates/remote-session/src/facts.rs), [legacy Agent Connect](../ui/src/components/AgentConnect.tsx), [legacy requests](../ui/src/components/AgentRequests.tsx) |
 | B3 | GPUI has no Agent Wall or agent-driven session navigation. The footer displays a fixed status string. [GPUI footer](../crates/deskvnc-gpui/src/library/catalog_view.rs), [legacy Agent Wall](../ui/src/components/AgentWall.tsx) |
 
 ### Preferences
@@ -185,28 +185,43 @@ described in [Verification](#verification).
 
 ## Desktop cutover
 
-`deskvnc-gpui` already builds independently of the published viewer.
-The [CI dependency check](../.github/workflows/ci.yml) inspects the native
-desktop Cargo graph on Windows, macOS and Linux, including build and dev
-dependencies. The manual [provenance workflow](../.github/workflows/provenance.yml)
-builds the native Windows release executable and checks the checkout afterward.
+`deskvnc-gpui` builds independently of the published viewer. Root Cargo
+commands select the [native workspace members](../Cargo.toml). The desktop
+and mobile applications based on the previous shell have explicit build
+entry points. The [CI dependency check](../.github/workflows/ci.yml) inspects
+the default Cargo graph on Windows, macOS and Linux, including build and dev
+dependencies. The manual [native package workflow](../.github/workflows/provenance.yml)
+builds the GPUI executable and its `dvv` companion from the same commit and
+packages them using WiX and NSIS on Windows,
+Cargo Packager and linuxdeploy on Linux, and the system disk-image tool on
+macOS. It smoke
+tests the Windows MSI contents with the loopback VNC fixture, checks the
+Linux and macOS package layouts, and runs `dvv version` from the extracted
+MSI, Debian package and macOS bundle. This workflow produces artifacts for testing.
 The published binaries still use the previous viewer. The mobile app has its
-own UI, manifest and release workflows.
+own UI, manifest and release workflows. Its frame and input codec comes from
+[`remote-frame-ipc`](../crates/remote-frame-ipc/src/lib.rs).
 
 | Area | Evidence and cutover status |
 | --- | --- |
-| Install and update | [Desktop release](../.github/workflows/release.yml) still builds and signs the previous viewer. [Release verification](../.github/workflows/verify-built-release.yml) expects the Windows installers, Linux packages and universal macOS bundle with `dvv`. GPUI currently builds an executable. The [update client](../crates/app-update/src/lib.rs) still points to the upstream release channel, so a fork release needs its own native update destination. Packaging, application identity, signing, notarization and install/upgrade verification remain open. |
-| Existing data | [Native startup](../crates/deskvnc-gpui/src/main.rs) opens a separate data directory. An upgrade needs a verified path for SQLite profiles, connection history, trust records, encrypted vaults and keychain access under the installed app identity. UI preferences owned by the previous viewer need an explicit import decision. |
-| Desktop integration | The published viewer owns the single-instance focus handoff, tray with recent hosts and global input-release shortcut. GPUI's window-local menu and input routing cover separate scenarios. |
+| Install and update | [Desktop release](../.github/workflows/release.yml) still builds and signs the previous viewer. [Release verification](../.github/workflows/verify-built-release.yml) expects the Windows installers, Linux packages and universal macOS bundle with `dvv`. The [native packaging script](../scripts/package-gpui.py) prepares GPUI artifacts for testing. The [update client](../crates/app-update/src/lib.rs) still points to the upstream release channel. Production signing, notarization, a native update channel and the installed upgrade remain to be verified. |
+| Existing data | [Native startup](../crates/deskvnc-gpui/src/main.rs) reuses the installed viewer's database and its data directory in place for a fresh GPUI installation. Existing GPUI databases take precedence. Contract tests exercise both branches. Keychain access under the installed app identity and import of interface-owned preferences remain open. |
+| Desktop integration | GPUI implements single-instance focus handoff. Direct launches using the existing background mode minimize the new viewer or leave an existing viewer alone. Windows keeps separate instances for separate desktop sessions and transfers foreground permission on a foreground relaunch. macOS also handles launch requests from Finder and the Dock. Contract tests cover ownership and activation requests. Window restoration and background launch still need visual checks. The tray with recent hosts and the global input-release shortcut remain in the published viewer. |
 | Feature parity | The open rows above include runtime agent permissions and takeover, unattended Boundary/provider setup, the full SFTP panel and SSH terminal interactions. These are currently incomplete in GPUI. |
 | Verification | Keep the published viewer's UI suite and [packaged agent tests](../.github/workflows/agents-e2e.yml) until equivalent native coverage is in place. The native contract and loopback checks exercise individual behaviors. Installed-app and real-peer coverage remain open. |
 
 The source baseline at the top of this document remains the reference for
-the remaining scenarios. The desktop release, agent test and packaging entry
-points still consume the previous source directories. Remove those directories
-and their workspace membership when those consumers have moved.
+the remaining scenarios. The signed desktop release and the installed-agent
+end-to-end tests still build the previous viewer. Remove its source directories
+and workspace membership when those consumers have moved.
 
 ## Verification
+
+The Windows packaging check built the GPUI viewer and `dvv`, produced the
+MSI and NSIS installers, and expanded the MSI into an administrative image.
+Both extracted executables matched the native build by SHA-256, and the
+extracted `dvv version` reported the workspace version. This check uses no
+installed viewer or agent configuration.
 
 The Windows [capture harness](../scripts/capture-gpui.py) rendered the L1/L4
 Library, L7 Edit Host, V2 sign-in, A4 master-password and V4 connected
@@ -236,6 +251,11 @@ complete. Separate legacy and GPUI application data directories support
 side-by-side testing.
 
 The Windows contract run passed 64 tests and skipped the hardware DXGI test.
+The desktop packaging pass moved frame IPC coverage to the shared contract
+suite and added installed-data selection cases. The Windows suite passed
+85 tests and skipped the DXGI case. The MSI was extracted and its viewer
+matched the native release build byte for byte. The packaged viewer showed a
+first frame and a refused-connection message against the local fixture.
 The cutover check resolved the native dependency graph for Windows x64, Linux
 x64 and ARM64, and macOS x64 and ARM64. The Windows native release executable
 passed both the first-frame and refused-connection loopback checks without

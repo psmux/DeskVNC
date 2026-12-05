@@ -77,7 +77,8 @@ impl Library {
         if !viewer.presentation.input_ready
             || viewer.kind() == ProtocolKind::Ssh
             || viewer.kind() == ProtocolKind::Boundary
-                && !(viewer.input.active() && viewer.presentation.boundary_clipboard_write)
+                && !(viewer.input.active()
+                    && viewer.presentation.facts.clipboard_writable(viewer.kind()))
         {
             return true;
         }
@@ -119,9 +120,9 @@ pub(super) fn update_remote_clipboard(
         && latest.credentials.is_none()
         && latest.trust.is_none()
         && latest.mac_session.is_none()
-        && latest.clipboard != viewer.presentation.clipboard
+        && latest.clipboard() != viewer.presentation.clipboard()
     {
-        if let Some(text) = &latest.clipboard {
+        if let Some(text) = latest.clipboard() {
             if cx
                 .read_from_clipboard()
                 .and_then(|item| item.text())

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod credentials;
+pub mod facts;
 pub mod target;
 
 use std::sync::Arc;

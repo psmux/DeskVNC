@@ -1072,7 +1072,7 @@ fn clipboard_read(ctx: &Ctx, peer: &Peer, params: &Value) -> Result<Value, RpcEr
     }
     Ok(match &facts.remote_clipboard {
         Some(clip) => json!({
-            "text": clip.text,
+            "text": clip.text.as_ref(),
             "seq": clip.seq,
             "ageMs": clip.at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
         }),

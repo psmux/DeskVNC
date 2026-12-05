@@ -52,7 +52,7 @@ use gpui::{Context, FocusHandle, Window};
 use remote_core::{credentials::CredentialKind, ConnectOptions, ProtocolKind};
 use remote_session::DriverRegistry;
 use tokio::runtime::Runtime;
-use vnc_store::{CredentialStore, HostProfile, Store};
+use vnc_store::{CredentialStore, HostProfile, MachineKey, Store};
 
 use crate::demo::DemoScreen;
 use crate::viewer::{Presentation, TrustPrompt, Viewer};
@@ -636,13 +636,16 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let allow_multiple = self.preference("allow_multiple_sessions_per_host", false);
-        if let Some((&id, _)) = self.tabs.sessions.iter().find(|(_, slot)| {
+        let machine = MachineKey::new(
+            options.kind(),
+            origin.profile_id(),
+            &options.host,
+            options.port,
+        );
+        if let Some((&id, _)) = self.tabs.sessions.iter().rev().find(|(_, slot)| {
             !allow_multiple
                 && !slot.viewer.presentation.closed
-                && slot.viewer.kind() == options.kind()
-                && vnc_store::normalize_address(&slot.viewer.endpoint.0)
-                    == vnc_store::normalize_address(&options.host)
-                && slot.viewer.endpoint.1 == options.port
+                && slot.viewer.machine_key() == machine
         }) {
             if let Some(target) = target {
                 self.place_session(id, target, window, cx);
@@ -652,11 +655,11 @@ impl Library {
             return Ok(());
         }
         if self.session_windows.library.is_none() {
-            if !allow_multiple && self.reuse_session_window(&options, cx) {
+            if !allow_multiple && self.reuse_session_window(&machine, cx) {
                 return Ok(());
             }
             if self.window_mode == WindowMode::Windows && !self.demo && target.is_none() {
-                return self.open_session_window(name, options, origin, window, cx);
+                return self.open_session_window(name, options, origin, machine, window, cx);
             }
         }
         if !self.preference("reconnectForever", true) {
@@ -691,10 +694,7 @@ impl Library {
             .drivers
             .get(options.kind())
             .ok_or_else(|| anyhow::anyhow!("No driver is available for this connection"))?;
-        let connecting_host = match &origin {
-            Origin::Saved(id) => Some(id.clone()),
-            _ => None,
-        };
+        let connecting_host = origin.profile_id().map(str::to_owned);
         let view_prefs = self.connection_view_preferences(&options, connecting_host.is_some());
         view_prefs.apply_options(&mut options);
         let profile = connecting_host
@@ -843,7 +843,7 @@ impl Library {
         if !latest.input_ready
             || latest.frame.is_none() && latest.terminal.is_none()
             || latest.input_epoch != previous.input_epoch
-            || latest.remote_size != previous.remote_size
+            || latest.facts.size != previous.facts.size
             || latest.trust.is_some()
             || latest.credentials.is_some()
             || latest.mac_session.is_some()
@@ -877,7 +877,7 @@ impl Library {
         let input_became_ready = viewer.can_enable_input()
             && (!previous.input_ready
                 || previous.input_epoch != viewer.presentation.input_epoch
-                || previous.remote_size != viewer.presentation.remote_size
+                || previous.facts.size != viewer.presentation.facts.size
                 || previous.frame.is_none() && viewer.presentation.frame.is_some()
                 || previous.terminal.is_none() && viewer.presentation.terminal.is_some());
         if let Some(cursor) = &previous.cursor {
@@ -964,8 +964,10 @@ impl Library {
         let (host, port) = viewer.endpoint.clone();
         let name = viewer.name.clone();
         let kind = viewer.kind();
-        let reprompt =
-            remote_session::credentials::reprompt_after_failure(kind, &viewer.presentation.state);
+        let reprompt = remote_session::credentials::reprompt_after_failure(
+            kind,
+            &viewer.presentation.facts.state,
+        );
         let ssh_user = viewer.ssh_user.clone();
         let target = self.focused_pane();
         if let Some(saved) = saved {

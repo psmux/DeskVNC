@@ -15,7 +15,7 @@ use remote_core::{
     SessionHandle, SessionState,
 };
 use remote_input::{FrameFit, Input};
-use remote_session::credentials::CredentialPrompt;
+use remote_session::{credentials::CredentialPrompt, facts::SessionFacts};
 use remote_terminal::{Frame as TerminalFrame, Terminal};
 use remote_video_render::{DesktopUpdate, Framebuffer, SoftwareDesktop};
 use tokio::{runtime::Runtime, sync::watch};
@@ -58,7 +58,7 @@ impl LocalCursor {
 
 #[derive(Clone)]
 pub struct Presentation {
-    pub state: SessionState,
+    pub facts: SessionFacts,
     pub state_since: Instant,
     pub desktop_name: Option<String>,
     pub status: String,
@@ -67,8 +67,6 @@ pub struct Presentation {
     pub screens: Arc<[ScreenInfo]>,
     pub cursor: Option<RemoteCursor>,
     pub cursor_position: Option<(u16, u16)>,
-    pub boundary_control: bool,
-    pub boundary_clipboard_write: bool,
     pub boundary_route: Option<bool>,
     pub frame_ready: Option<Instant>,
     pub metrics: Option<ConnectionSample>,
@@ -79,8 +77,6 @@ pub struct Presentation {
     pub closed: bool,
     pub connected: bool,
     pub retrying: bool,
-    pub clipboard: Option<Arc<str>>,
-    pub remote_size: Option<(u16, u16)>,
     pub input_epoch: u64,
     pub input_ready: bool,
     pub credentials_accepted: bool,
@@ -90,7 +86,7 @@ pub struct Presentation {
 impl Default for Presentation {
     fn default() -> Self {
         Self {
-            state: SessionState::Idle,
+            facts: SessionFacts::default(),
             state_since: Instant::now(),
             desktop_name: None,
             status: "Connecting".into(),
@@ -99,8 +95,6 @@ impl Default for Presentation {
             screens: Arc::from([]),
             cursor: None,
             cursor_position: None,
-            boundary_control: false,
-            boundary_clipboard_write: false,
             boundary_route: None,
             frame_ready: None,
             metrics: None,
@@ -111,13 +105,24 @@ impl Default for Presentation {
             closed: false,
             connected: false,
             retrying: false,
-            clipboard: None,
-            remote_size: None,
             input_epoch: 0,
             input_ready: false,
             credentials_accepted: false,
             nla: false,
         }
+    }
+}
+
+impl Presentation {
+    pub fn boundary_control(&self) -> bool {
+        self.facts.control == Some(true)
+    }
+
+    pub fn clipboard(&self) -> Option<&Arc<str>> {
+        self.facts
+            .remote_clipboard
+            .as_ref()
+            .map(|clipboard| &clipboard.text)
     }
 }
 
@@ -414,6 +419,15 @@ impl Viewer {
         self.handle.kind
     }
 
+    pub fn machine_key(&self) -> vnc_store::MachineKey {
+        vnc_store::MachineKey::new(
+            self.kind(),
+            self.profile_id.as_deref(),
+            &self.endpoint.0,
+            self.endpoint.1,
+        )
+    }
+
     pub fn command(&self, command: ClientCommand) -> anyhow::Result<()> {
         self.handle.try_send(command)?;
         Ok(())
@@ -429,7 +443,7 @@ impl Viewer {
         {
             return false;
         }
-        match &view.state {
+        match &view.facts.state {
             SessionState::Disconnected {
                 reason,
                 can_retry,
@@ -466,7 +480,7 @@ impl Viewer {
     pub fn can_enable_input(&self) -> bool {
         !self.view_only
             && self.presentation.input_ready
-            && (self.kind() != ProtocolKind::Boundary || self.presentation.boundary_control)
+            && (self.kind() != ProtocolKind::Boundary || self.presentation.boundary_control())
             && (self.presentation.frame.is_some() || self.presentation.terminal.is_some())
             && self.presentation.credentials.is_none()
             && self.presentation.trust.is_none()
@@ -571,10 +585,14 @@ fn apply_event(
     desktop: &mut SoftwareDesktop,
     view: &mut Presentation,
 ) -> anyhow::Result<bool> {
+    if let SessionEvent::DesktopResize { width, height } = &event {
+        desktop.resize(*width, *height)?;
+    }
+    let had_boundary_control = view.boundary_control();
+    let now = Instant::now();
+    view.facts.observe(kind, &event, now);
     match event {
-        SessionEvent::DesktopResize { width, height } => {
-            desktop.resize(width, height)?;
-            view.remote_size = Some((width, height));
+        SessionEvent::DesktopResize { .. } => {
             view.frame = None;
             if view.input_ready {
                 view.status = "Waiting for the first frame".into();
@@ -586,8 +604,7 @@ fn apply_event(
         SessionEvent::CursorUpdate(shape) => view.cursor = RemoteCursor::new(shape),
         SessionEvent::CursorPosition { x, y } => view.cursor_position = Some((x, y)),
         SessionEvent::StateChanged(state) => {
-            view.state.clone_from(&state);
-            view.state_since = Instant::now();
+            view.state_since = now;
             view.trust = None;
             view.credentials = None;
             view.mac_session = None;
@@ -602,8 +619,6 @@ fn apply_event(
                     view.screens = Arc::from([]);
                     view.cursor = None;
                     view.cursor_position = None;
-                    view.boundary_control = false;
-                    view.boundary_clipboard_write = false;
                     view.boundary_route = None;
                     "Connecting".into()
                 }
@@ -667,20 +682,14 @@ fn apply_event(
                 scheme,
             });
         }
-        SessionEvent::ClipboardText(text) => view.clipboard = Some(text.into()),
+        SessionEvent::ClipboardText(_)
+        | SessionEvent::Protocol(ProtocolEvent::BoundaryClipboard { .. }) => {}
         SessionEvent::Protocol(ProtocolEvent::Ssh(SshEvent::Notice(message))) => {
             view.status = message
         }
-        SessionEvent::Protocol(ProtocolEvent::Boundary { control, .. }) => {
-            if view.boundary_control != control {
+        SessionEvent::Protocol(ProtocolEvent::Boundary { .. }) => {
+            if had_boundary_control != view.boundary_control() {
                 view.input_epoch = view.input_epoch.wrapping_add(1);
-            }
-            view.boundary_control = control;
-        }
-        SessionEvent::Protocol(ProtocolEvent::BoundaryClipboard { write, read }) => {
-            view.boundary_clipboard_write = write;
-            if !read {
-                view.clipboard = None;
             }
         }
         SessionEvent::Protocol(ProtocolEvent::BoundaryInput { trouble }) => {

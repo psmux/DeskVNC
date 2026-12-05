@@ -12,8 +12,12 @@ name = "contracts"
 path = "tests/contracts.rs"
 
 [dev-dependencies]
+agent-perception = { path = "../agent-perception" }
+agent-plane = { path = "../agent-plane" }
 bench-stage = { path = "../bench-stage", default-features = false }
+desktop-instance = { path = "../desktop-instance" }
 remote-core = { path = "../remote-core" }
+remote-frame-ipc = { path = "../remote-frame-ipc" }
 remote-input = { path = "../remote-input" }
 remote-session = { path = "../remote-session" }
 remote-terminal = { path = "../remote-terminal" }

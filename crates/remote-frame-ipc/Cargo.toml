@@ -1,0 +1,12 @@
+[package]
+name = "remote-frame-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+remote-core = { path = "../remote-core" }
+remote-video-decode = { path = "../remote-video-decode" }
+tracing.workspace = true

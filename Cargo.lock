@@ -234,8 +234,11 @@ version = "0.36.12"
 dependencies = [
  "agent-lease",
  "agent-perception",
+ "base64 0.23.1",
  "bytes",
  "limb-core",
+ "local-pipe",
+ "parking_lot 0.13.0",
  "remote-core",
  "serde",
  "serde_json",
@@ -2889,11 +2892,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-instance"
+version = "0.36.12"
+dependencies = [
+ "local-pipe",
+ "raw-window-handle",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "deskvnc-contract-tests"
 version = "0.36.12"
 dependencies = [
+ "agent-perception",
+ "agent-plane",
  "bench-stage",
+ "desktop-instance",
  "remote-core",
+ "remote-frame-ipc",
  "remote-input",
  "remote-session",
  "remote-terminal",
@@ -2922,6 +2938,7 @@ dependencies = [
  "boundary-provision",
  "boundary-session",
  "chrono",
+ "desktop-instance",
  "directories",
  "gpui",
  "image",
@@ -2970,6 +2987,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "rdp-core",
  "remote-core",
+ "remote-frame-ipc",
  "russh",
  "serde",
  "serde_json",
@@ -2994,6 +3012,7 @@ version = "0.36.12"
 dependencies = [
  "agent-lease",
  "agent-perception",
+ "agent-plane",
  "anyhow",
  "app-update",
  "base64 0.23.1",
@@ -3013,6 +3032,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "rdp-core",
  "remote-core",
+ "remote-frame-ipc",
  "remote-session",
  "serde",
  "serde_json",
@@ -10168,6 +10188,16 @@ dependencies = [
  "tokio-util",
  "tracing",
  "vnc-transport",
+]
+
+[[package]]
+name = "remote-frame-ipc"
+version = "0.36.12"
+dependencies = [
+ "bytes",
+ "remote-core",
+ "remote-video-decode",
+ "tracing",
 ]
 
 [[package]]

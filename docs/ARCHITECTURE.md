@@ -161,7 +161,7 @@ point. The [mobile app](../mobile/README.md) has its own build and release path.
 | Crate | Responsibility |
 | --- | --- |
 | `remote-core` | Session commands, events, and driver contracts. |
-| `remote-session` | Connection lifecycle, authentication prompts, cancellation, and routing. |
+| `remote-session` | Connection lifecycle, authentication prompts, cancellation, routing, and the session state and permissions observed by desktop consumers. |
 | `remote-terminal` | Bounded PTY screen state, VT input encoding and scrollback for native terminal views. |
 | `vnc-core`, `rdp-core`, `ssh-core`, `boundary-driver` | Protocol framing, negotiation, and protocol-owned state. A future GameStream driver follows the same boundary. |
 | `remote-video-decode` | Client video decoding with the existing software implementations first, then hardware and compute backends. Codec routines that already have independent homes, such as `rdp-codecs`, stay there. |
@@ -171,6 +171,8 @@ point. The [mobile app](../mobile/README.md) has its own build and release path.
 | `remote-audio` | Shared PCM playback, device selection, buffering, and format conversion. Protocol-specific audio decoding produces PCM or uses shared codec code when it has multiple consumers. |
 | `remote-input` | Focused input routing, key and button lifetime, aspect-fit coordinate mapping, and backpressure policy. |
 | `vnc-input-capture` | Existing OS-level capture for shortcut passthrough. Keep it reusable across protocols. |
+| `desktop-instance` | Per-user launch ownership and activation requests. The GPUI shell restores and activates the existing window. |
+| `agent-plane` | Agent leases, input dispatch, observations, and the local `dvvp.v1` listener, framing and JSON-RPC transport. The viewer supplies request handlers and user consent. |
 | `deskvnc-gpui` | Desktop UI and assembly of the runtime, media, and input implementations. |
 | `deskvnc-contract-tests` | External tests of publicly observable behavior. See [the agent instructions](../AGENTS.md#contract-tests). |
 
@@ -185,8 +187,9 @@ ordering and resynchronization behavior across backends.
 ### Native VNC slice
 
 Build the Windows development binary with `cargo build --locked -p deskvnc-gpui`.
-The GPUI viewer opens a separate DeskVNCViewer GPUI data directory using the
-same SQLite library schema. It supports saved hosts, grid and list views,
+The GPUI viewer prefers an existing GPUI library, then looks for the published
+viewer's library using the same SQLite schema. A second launch activates the
+window already serving that library. It supports saved hosts, grid and list views,
 search, sorting, favorites, .rdp profile import, and address-based quick
 connect. The host editor stores protocol and credential references. The
 first session provider is VNC, with in-session authentication and server
@@ -386,8 +389,9 @@ Tests that touch the real OS keychain or a live VNC server are marked
 ### Packaging
 
 The native build produces a standalone executable. See
-[the cutover checks](GPUI_PARITY.md#desktop-cutover) for the remaining work
-on installers, code identities, release automation and existing user data.
+[the native package workflow](../.github/workflows/provenance.yml) for GPUI
+test packages and [the cutover checks](GPUI_PARITY.md#desktop-cutover) for
+the work on production installers, code identities and user data.
 
 ## Contributing
 

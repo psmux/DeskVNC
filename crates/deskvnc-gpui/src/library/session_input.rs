@@ -191,7 +191,7 @@ impl Library {
         // Use the same pane bounds for the aspect-fit paint and input mapping.
         let geometry = Rc::new(Cell::new(None::<Viewport>));
         let set_bounds = geometry.clone();
-        let desktop = viewer.presentation.remote_size;
+        let desktop = viewer.presentation.facts.size;
         let fit = viewer.fit;
         let zoom = viewer.zoom;
         let region = viewer.display.and_then(|id| {

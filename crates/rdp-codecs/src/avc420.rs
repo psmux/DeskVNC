@@ -7,7 +7,7 @@
 //! is a metablock followed by one H.264 Annex B access unit. The access unit
 //! is not decoded in Rust. It is handed to the webview, which already decodes
 //! H.264 through WebCodecs on a hardware backed `VideoDecoder`, over the rect
-//! format that `src-tauri/FRAME_FORMAT.md` has carried since the VNC side
+//! format that `docs/FRAME_FORMAT.md` has carried since the VNC side
 //! shipped Open H.264:
 //!
 //! ```text

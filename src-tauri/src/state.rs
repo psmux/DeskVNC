@@ -5,8 +5,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use parking_lot::Mutex;
+#[cfg(test)]
+pub use remote_session::facts::RemoteClipboard;
+pub use remote_session::facts::SessionFacts;
 use remote_session::DriverRegistry;
 use vnc_core::{ProtocolDriver, ProtocolKind, SessionHandle, SessionState, VncDriver};
+pub use vnc_store::MachineKey;
 
 use crate::agent::AgentPlane;
 use crate::thumbnail::ThumbnailPolicy;
@@ -81,55 +85,6 @@ pub struct PendingWindow {
     pub key: MachineKey,
     pub window_label: String,
     pub opened_at: Instant,
-}
-
-/// Identity of "the same machine" for session de-duplication.
-///
-/// A saved profile wins over the endpoint, so renaming or re-addressing a host
-/// keeps its identity, and two tiles that happen to point at the same address
-/// stay distinct if they are distinct profiles. Ad-hoc connects (Nearby band,
-/// quick connect) have no profile, so they fall back to the endpoint, which is
-/// also what makes two Nearby tiles for one machine collapse onto one window.
-///
-/// The endpoint variant carries the protocol as well as the address and the
-/// port. Two protocols on one box normally use different ports, so the key
-/// was already unique in practice, but "in practice" was doing load bearing
-/// work in a de-duplication rule: somebody who has genuinely put RDP on 5900
-/// would otherwise have their VNC window focused instead of getting a
-/// connection (PRDRDP/07 §4.12). `Profile` needs no protocol, a profile
-/// already carries one.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum MachineKey {
-    Profile(String),
-    Endpoint {
-        protocol: ProtocolKind,
-        address: String,
-        port: u16,
-    },
-}
-
-impl MachineKey {
-    pub fn new(protocol: ProtocolKind, profile_id: Option<&str>, address: &str, port: u16) -> Self {
-        match profile_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(id) => MachineKey::Profile(id.to_string()),
-            None => MachineKey::Endpoint {
-                protocol,
-                address: normalize_address(address),
-                port,
-            },
-        }
-    }
-}
-
-/// Host names are case-insensitive and mDNS hands out fully-qualified names
-/// with a trailing dot; neither should split one machine into two.
-///
-/// Delegated to the store so that "the same machine" means the same thing to
-/// the live-session registry and to the host library: a quick connect that
-/// adopts its endpoint as a host (see `Store::adopt_endpoint`) is matched
-/// against saved hosts by this exact rule.
-fn normalize_address(address: &str) -> String {
-    vnc_store::normalize_address(address)
 }
 
 /// An already-open session window that a repeat connect should focus.
@@ -289,104 +244,6 @@ pub struct SessionEntry {
     /// forwarding task compares it with what it sent, so a webview that has
     /// stopped taking frames stops being sent them (see `forward_events`).
     pub delivered: Arc<std::sync::atomic::AtomicU64>,
-}
-
-/// The two facts about a live session the shell now keeps rather than only
-/// forwarding.
-///
-/// Both used to be write only: `forward_events` turned a `StateChanged` into a
-/// `session://event` and a `DesktopResize` into a binary frame, and the
-/// authoritative copy of each lived in a webview. That is fine while the only
-/// consumer is a window, and it is not fine for the agent plane, which has no
-/// window: `agent-plane` refuses an intent against a limb that is not
-/// `Connected` with the retry time in the refusal (`02 §6.1`), and it bounds
-/// every coordinate against the framebuffer size (`00 R10`). Without these two
-/// the plane would refuse everything with `NOT_READY` and bound every click
-/// against a zero sized screen, which is the design working and the design
-/// being unusable.
-///
-/// Kept behind the entry's own lock rather than on `AppState`, so a session
-/// that ends takes its facts with it.
-#[derive(Debug, Clone)]
-pub struct SessionFacts {
-    /// The last lifecycle state this session reported.
-    pub state: SessionState,
-    /// Framebuffer pixels for a desktop session. `None` until the first
-    /// `DesktopResize`, which for VNC and RDP arrives as part of connecting.
-    ///
-    /// A terminal session never sets it: the shell learns a PTY's geometry
-    /// only from the webview's own `ssh_resize`, so the honest answer here is
-    /// "not known", and a limb with `Grounding::Cells` carries no coordinate
-    /// for the size to bound anyway.
-    pub size: Option<(u16, u16)>,
-    /// A Boundary session only: whether the person at that computer lets the
-    /// helper's tools run commands and copy files. It is also the consent an
-    /// agent needs to attach to the session, because the person agreed to a
-    /// helper and not, until they say so, to that helper's agents.
-    pub tools: bool,
-    /// A Boundary session only: whether the person at that computer lets the
-    /// helper use the mouse and keyboard. `None` until the computer has said.
-    /// Kept so a window that started listening after it was said can ask.
-    pub control: Option<bool>,
-    /// The last text the remote machine put on its clipboard, as the session
-    /// reported it (`SessionEvent::ClipboardText`), and when. `None` until the
-    /// machine has sent one. Kept for the agent plane's `clipboard.read`: the
-    /// webview gets the same event, and an agent has no webview.
-    pub remote_clipboard: Option<RemoteClipboard>,
-    /// A Boundary session only: what the computer lets this helper do with
-    /// its clipboard, as it last said. `None` from a computer that never
-    /// said, which is every support app older than clipboard over Boundary,
-    /// and then both directions stay off.
-    pub clipboard: Option<ClipboardRights>,
-}
-
-/// What a Boundary computer lets the helper do with its clipboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ClipboardRights {
-    /// Text sent from here goes onto that computer's clipboard.
-    pub write: bool,
-    /// What the person there copies is sent here.
-    pub read: bool,
-}
-
-impl SessionFacts {
-    /// May text be put on this session's remote clipboard? Always for a
-    /// protocol that carries a clipboard of its own; for Boundary, only while
-    /// the computer said so.
-    pub fn clipboard_writable(&self, kind: remote_core::ProtocolKind) -> bool {
-        kind != remote_core::ProtocolKind::Boundary || self.clipboard.is_some_and(|c| c.write)
-    }
-    /// May this session's remote clipboard be read? The same rule as
-    /// [`SessionFacts::clipboard_writable`], with the person's read tick.
-    pub fn clipboard_readable(&self, kind: remote_core::ProtocolKind) -> bool {
-        kind != remote_core::ProtocolKind::Boundary || self.clipboard.is_some_and(|c| c.read)
-    }
-}
-
-/// Text that came from a remote machine's clipboard.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteClipboard {
-    pub text: String,
-    /// Counts every arrival on this session, so a reader can tell text that
-    /// came after it asked from text that was already there.
-    pub seq: u64,
-    pub at: std::time::Instant,
-}
-
-impl Default for SessionFacts {
-    fn default() -> Self {
-        // `Idle` rather than `Connected`: the plane has been told nothing, and
-        // a caller that never reports a state must get every intent refused
-        // rather than have the plane assume a machine is there.
-        SessionFacts {
-            state: SessionState::Idle,
-            size: None,
-            tools: false,
-            control: None,
-            remote_clipboard: None,
-            clipboard: None,
-        }
-    }
 }
 
 impl SessionEntry {

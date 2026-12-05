@@ -61,6 +61,7 @@ use crate::error::{codes, ToolError};
 use crate::observation::{FrameBlock, Geometry, LeaseBlock, Observation, Screen, Space, SCHEMA};
 use crate::watch::{command_name, WatchEvent, WATCH_BUFFER};
 use agent_lease::{AcquireRequest, HolderKind, LeaseId, LeaseOutcome, LeaseView, Party, PartyId};
+use agent_plane::wire::{encode, HEADER, MAX_PAYLOAD, MSG_JSONRPC, PROTOCOL};
 use agent_plane::{
     Attach, AttachedLimb, Damage, Frame, FrameSource, Grant, LimbRegistry, PerceptionUnavailable,
     PlaneConfig, Settlement,
@@ -637,17 +638,6 @@ use limb_core::ClientCommand;
 /// wants: one `hello`, one attachment id, one line naming who attached.
 pub struct ShellSource;
 
-/// The protocol string, which is a hard gate on both sides (`04 §2.7`).
-const DVVP: &str = "dvvp.v1";
-
-/// The control lane's `msg_type` (`04 §2.2`). Nothing in this build sends or
-/// expects any other, and anything else that arrives is ignored, which is the
-/// rule that lets the plane and this client ship in separate commits.
-const MSG_JSONRPC: u8 = 0;
-
-/// The largest reply this client will read, matching the plane's own cap.
-const MAX_PAYLOAD: u32 = 8 * 1024 * 1024;
-
 /// The one connection, and what it costs to say it is not there.
 struct Link {
     stream: Stream,
@@ -944,7 +934,7 @@ fn connect() -> Result<Link, ToolError> {
         &mut link,
         "hello",
         serde_json::json!({
-            "protocol": DVVP,
+            "protocol": PROTOCOL,
             "client": { "name": "dvv", "version": crate::DVV_VERSION, "agent": agent_label() },
         }),
     )?;
@@ -998,22 +988,15 @@ fn send(
         )))
     })?;
 
-    let mut framed = Vec::with_capacity(8 + body.len());
-    framed.push(MSG_JSONRPC);
-    // `flags`, then `reserved`, both zero and both ignored on receipt.
-    framed.push(0);
-    framed.extend_from_slice(&0u16.to_le_bytes());
-    framed.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    framed.extend_from_slice(&body);
     link.stream
-        .write_all(&framed)
+        .write_all(&encode(MSG_JSONRPC, &body))
         .map_err(|e| Failure::Unsent(transport(e)))?;
     link.stream
         .flush()
         .map_err(|e| Failure::Unsent(transport(e)))?;
 
     loop {
-        let mut header = [0u8; 8];
+        let mut header = [0u8; HEADER];
         link.stream
             .read_exact(&mut header)
             .map_err(|e| Failure::Sent(transport(e)))?;
