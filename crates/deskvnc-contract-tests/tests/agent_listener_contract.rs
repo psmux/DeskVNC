@@ -46,16 +46,24 @@ async fn listener_accepts_two_local_connections_and_rejects_a_second_owner() {
     for payload in [b"first", b"again"] {
         let mut client = connect(&path).await;
         let mut server = listener.accept().await.unwrap();
-        // On Unix the duplicate bind probes the listening socket. Its peer
-        // disconnected without sending anything.
-        #[cfg(unix)]
-        if payload == b"first" {
-            assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
-            server = listener.accept().await.unwrap();
-        }
         client.write_all(payload).await.unwrap();
         let mut received = [0; 5];
-        server.read_exact(&mut received).await.unwrap();
+        let read = server.read_exact(&mut received).await;
+        // Some Unix kernels still report credentials for the closed duplicate
+        // bind probe. In that case the first stream returns EOF.
+        #[cfg(unix)]
+        let read = match read {
+            Err(error) if payload == b"first" && error.kind() == ErrorKind::UnexpectedEof => {
+                listener
+                    .accept()
+                    .await
+                    .unwrap()
+                    .read_exact(&mut received)
+                    .await
+            }
+            result => result,
+        };
+        read.unwrap();
         assert_eq!(&received, payload);
     }
 }
