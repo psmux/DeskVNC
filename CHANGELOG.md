@@ -10,6 +10,46 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* SSH hosts, tunnels and the Files panel that sign in with an agent find the
+  SSH agent built into the Bitwarden desktop app on macOS and Linux without
+  `SSH_AUTH_SOCK` being set, which an app opened from the Dock or a desktop
+  menu never has. It is looked for at `~/.bitwarden-ssh-agent.sock` and at
+  the places the App Store, Flatpak and Snap builds put it, after any agent
+  `SSH_AUTH_SOCK` names, so an agent you chose is still asked first.
+* On Windows, an agent named in `SSH_AUTH_SOCK` as a pipe (`\\.\pipe\...`)
+  is now asked first; a unix path there, as Git Bash sets, is ignored. After
+  it come the OpenSSH agent pipe, which Bitwarden serves once the Windows
+  service "OpenSSH Authentication Agent" is disabled so that Bitwarden can
+  have it, and then Pageant.
+* Every agent that is there is asked in turn, where only the first one found
+  used to be. On Windows a Pageant holding the right key is now reached even
+  when the OpenSSH agent is running with no keys in it.
+
+### Changed
+
+* Sign ins with an SSH agent take turns, across every tab, tunnel and Files
+  panel, because Bitwarden's agent drops a request when a second one
+  arrives. While you unlock your vault for one sign in, the others wait. A
+  connection that waits more than 10 seconds for its turn is closed and
+  dialled again when the turn comes, so the server does not give up on it.
+
+### Fixed
+
+* An RSA key held by an SSH agent signs in. The signature was requested as
+  `ssh-rsa` (SHA-1), which current OpenSSH servers refuse and Bitwarden's
+  agent will not produce. It now uses the SHA-2 signature the server asks
+  for.
+* A missing or locked SSH agent is reported as that, with the agents that
+  were tried, and no longer as a wrong password or a refused connection.
+  Reconnecting after it no longer asks for a password.
+* An SSH agent that holds the right key and does not sign with it (its
+  approval request was denied, or it is locked) says so, instead of saying
+  there is no agent and to start one.
+* An SSH agent that never answers ends the sign in after a wait instead of
+  hanging it for good.
+
 ## [0.36.14] (2026-12-05)
 
 ### Changed

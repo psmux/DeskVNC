@@ -68,9 +68,19 @@ via VideoToolbox, D3D11, or VAAPI.
 - **SSH tunnelling** for the RFB connection, per host profile. The session runs
   over a `direct-tcpip` channel of an SSH login, which reaches servers bound to
   the remote machine's own loopback and encrypts the session even when the VNC
-  server itself offers nothing. Authentication is a saved passphrase, your
-  ssh-agent, or a key file. Host keys are trust-on-first-use, pinned in the same
-  store the file-transfer sidecar uses, so trusting a machine once covers both.
+  server itself offers nothing. Authentication is a saved passphrase, an
+  SSH agent, or a key file. An agent is whatever `SSH_AUTH_SOCK` names, then
+  the Bitwarden desktop app's own agent, which is found without setting
+  anything (`~/.bitwarden-ssh-agent.sock` and its App Store, Flatpak and Snap
+  locations). On Windows it is a pipe named in `SSH_AUTH_SOCK` (a unix path
+  there is ignored), then the OpenSSH pipe, which Bitwarden serves too, then
+  Pageant. Every agent found is asked in turn. Agent sign ins take turns
+  across the app, because Bitwarden's agent drops a request when a second one
+  arrives; a connection that waits more than 10 seconds for its turn is
+  closed and dialled again when the turn comes, so the server's login grace
+  time does not run out on it. Host keys are trust-on-first-use, pinned in
+  the same store the file-transfer sidecar uses, so trusting a machine once
+  covers both.
   No local forwarded port is opened: the channel is the session's byte stream,
   so nothing else on your machine can reach it.
 
