@@ -1020,8 +1020,16 @@ pub(crate) async fn run_once(
             wire_format(quality_settings.pixel_format, settings.quality, &caps)
         };
         caps.pixel_format = Some(pf);
-        let opening =
-            crate::apple::opening_messages(server_init.width, server_init.height, virtual_display);
+        let preference = options
+            .vnc_options()
+            .map(|options| options.apple_encoding)
+            .unwrap_or_default();
+        let opening = crate::apple::opening_messages_with_encoding(
+            server_init.width,
+            server_init.height,
+            virtual_display,
+            preference,
+        );
         for msg in opening {
             write_half
                 .write_all(&msg)

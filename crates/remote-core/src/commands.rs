@@ -21,7 +21,7 @@ pub enum ClientCommand {
         keycode: Option<u32>,
         down: bool,
     },
-    /// Release every key we believe is pressed (blur / disconnect safety).
+    /// Release held keys and pointer buttons (blur / disconnect safety).
     ReleaseAllKeys,
     ClipboardText(String),
     ClipboardRequest {

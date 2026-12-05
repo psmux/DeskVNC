@@ -364,6 +364,14 @@ impl Store {
         Ok(())
     }
 
+    /// Marks a profile after its password has been saved in the credential store.
+    pub fn set_host_has_password(&self, id: &str) -> Result<()> {
+        self.conn
+            .lock()
+            .execute("UPDATE hosts SET has_password = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     /// Deletes the profile, its tag assignments and history rows, its
     /// thumbnail file, and (best-effort) its keychain secret.
     pub fn delete_host(&self, id: &str) -> Result<()> {
@@ -894,11 +902,18 @@ impl Store {
             .optional()?)
     }
 
-    /// Every pin stored for an endpoint, whatever the scheme.
-    ///
-    /// Connecting reads all of them: which security type will be negotiated is
-    /// not known until the handshake, so every pin that could apply has to be
-    /// in hand before it starts.
+    /// Persisted fingerprints keyed by the exact transport scheme.
+    pub fn connection_pins(&self, host: &str, port: u16) -> Result<remote_core::CertPins> {
+        let mut pins = remote_core::CertPins::default();
+        for row in self.list_cert_pins(host, port)? {
+            if let Some(scheme) = remote_core::PinScheme::parse(&row.scheme) {
+                pins.set(scheme, Some(row.sha256_spki));
+            }
+        }
+        Ok(pins)
+    }
+
+    /// Every pin stored for an endpoint, including schemes this build may not know.
     pub fn list_cert_pins(&self, host: &str, port: u16) -> Result<Vec<CertPin>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(

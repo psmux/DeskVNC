@@ -5,10 +5,8 @@
 //! `ResetContext` and bit1 is `ResetAllContexts`. A zero-length payload is a
 //! pure control message (reset only, no frame).
 //!
-//! The actual video decode happens in the webview (WebCodecs `VideoDecoder`,
-//! hardware-backed via VideoToolbox/D3D11/VAAPI), so this module owns only the
-//! part that *must* live next to the protocol: which decoder each rectangle
-//! belongs to, and when that decoder has to be thrown away and rebuilt.
+//! The presentation layer decodes the video. This module owns only the
+//! context and reset information that the decoder needs from the protocol.
 //!
 //! Contexts are keyed by rect geometry, capped at [`MAX_CONTEXTS`] (64) and
 //! LRU-evicted. Context ids are slot indices in `0..MAX_CONTEXTS`, so the
@@ -27,10 +25,9 @@ use super::read_exact_vec;
 use crate::error::Result;
 use crate::types::{Rect, RectPayload};
 
-/// Flags bit 0: drop the decoder context for this rectangle.
-pub const FLAG_RESET_CONTEXT: u32 = 1 << 0;
-/// Flags bit 1: drop every decoder context on the connection.
-pub const FLAG_RESET_ALL_CONTEXTS: u32 = 1 << 1;
+pub use remote_core::events::{
+    H264_RESET_ALL_CONTEXTS as FLAG_RESET_ALL_CONTEXTS, H264_RESET_CONTEXT as FLAG_RESET_CONTEXT,
+};
 
 /// Maximum number of simultaneous decoder contexts (PRD/02 §2.3).
 pub const MAX_CONTEXTS: usize = 64;

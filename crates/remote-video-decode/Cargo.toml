@@ -1,0 +1,14 @@
+[package]
+name = "remote-video-decode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+openh264 = { version = "0.9.9", optional = true }
+thiserror.workspace = true
+zune-jpeg.workspace = true
+
+[features]
+h264 = ["dep:openh264"]

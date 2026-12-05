@@ -6,6 +6,7 @@
 //! damage rect, never per-rect (PRD/02 §5).
 
 use std::collections::{HashMap, VecDeque};
+use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -478,12 +479,16 @@ enum Step {
     Cancelled,
 }
 
-pub(crate) struct RunLoop {
+struct ReadState {
     reader: Reader,
+    decoder: DecoderState,
+}
+
+pub(crate) struct RunLoop {
+    read: Option<Box<ReadState>>,
     writer: Writer,
     caps: ServerCapabilities,
     pf: PixelFormat,
-    decoder: DecoderState,
     clipboard: ClipboardState,
     /// Our Extended Clipboard capabilities message has gone out. The extension
     /// requires BOTH peers to announce caps before any other extended message,
@@ -563,6 +568,11 @@ pub(crate) struct RunLoop {
     frames_since_tick: u32,
     rects_decoded: u64,
     decode_ms_tick: f32,
+    rect_active_tick: Duration,
+    rects_timed: u32,
+    max_update_gap_tick: Option<Duration>,
+    longest_update_tick: Option<remote_core::RfbUpdateSample>,
+    max_delivery_tick: Option<Duration>,
     /// When the last stats tick actually ran, so per-second rates can divide
     /// by the REAL elapsed time rather than assume exactly 1 s.
     /// `MissedTickBehavior::Skip` makes the interval unbounded whenever one
@@ -735,11 +745,13 @@ impl RunLoop {
     ) -> Self {
         let (fb_width, fb_height) = (caps.width, caps.height);
         Self {
-            reader,
+            read: Some(Box::new(ReadState {
+                reader,
+                decoder: DecoderState::new(pf),
+            })),
             writer,
             caps,
             pf,
-            decoder: DecoderState::new(pf),
             clipboard: ClipboardState::new(),
             clipboard_caps_sent: false,
             clipboard_offered: None,
@@ -765,6 +777,11 @@ impl RunLoop {
             frames_since_tick: 0,
             rects_decoded: 0,
             decode_ms_tick: 0.0,
+            rect_active_tick: Duration::ZERO,
+            rects_timed: 0,
+            max_update_gap_tick: None,
+            longest_update_tick: None,
+            max_delivery_tick: None,
             last_tick_at: None,
             link_peak,
             lossy_damage: Rect::new(0, 0, 0, 0),
@@ -827,8 +844,9 @@ impl RunLoop {
     /// losing our place in the stream.
     fn skip_apple_record(&mut self, msg_type: u8) {
         use tokio::io::AsyncBufRead;
-        let n = self.reader.buffer().len();
-        Pin::new(&mut self.reader).consume(n);
+        let reader = &mut self.read_state().reader;
+        let n = reader.buffer().len();
+        Pin::new(reader).consume(n);
         tracing::debug!(msg_type, skipped = n, "skipped an unknown Apple message");
     }
 
@@ -903,7 +921,7 @@ impl RunLoop {
             let step = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Step::Cancelled,
-                byte = self.reader.read_u8() => Step::Message(byte),
+                byte = self.read_state().reader.read_u8() => Step::Message(byte),
                 cmd = commands.recv() => Step::Command(cmd),
                 _ = stats_tick.tick() => Step::Tick,
             };
@@ -990,13 +1008,13 @@ impl RunLoop {
             }
             server_msg::SET_COLOUR_MAP_ENTRIES => {
                 let (first, entries) =
-                    messages::read_set_colour_map_entries(&mut self.reader).await?;
+                    messages::read_set_colour_map_entries(&mut self.read_state().reader).await?;
                 // Required for every non-true-colour format we can request: the
                 // Low preset asks for palette8, and without the map the
                 // decoders take the grayscale identity fallback and paint
                 // palette INDICES as grey levels.
                 tracing::debug!(first, count = entries.len(), "SetColourMapEntries");
-                self.decoder.set_colour_map(first, &entries);
+                self.read_state().decoder.set_colour_map(first, &entries);
                 self.colour_map_since_pf = true;
                 Ok(())
             }
@@ -1045,7 +1063,8 @@ impl RunLoop {
             }
             server_msg::SERVER_FENCE => self.handle_server_fence().await,
             crate::apple::wire::server_msg::MISC_STATUS if self.apple.is_some() => {
-                let cmd = crate::apple::wire::read_misc_status(&mut self.reader).await?;
+                let cmd =
+                    crate::apple::wire::read_misc_status(&mut self.read_state().reader).await?;
                 match cmd {
                     crate::apple::wire::misc::HEARTBEAT => {}
                     crate::apple::wire::misc::CLIPBOARD_CHANGED => {
@@ -1072,7 +1091,9 @@ impl RunLoop {
                 Ok(())
             }
             crate::apple::wire::server_msg::CLIPBOARD_SEND if self.apple.is_some() => {
-                if let Some(text) = crate::apple::wire::read_clipboard(&mut self.reader).await? {
+                if let Some(text) =
+                    crate::apple::wire::read_clipboard(&mut self.read_state().reader).await?
+                {
                     emit(events, SessionEvent::ClipboardText(text)).await?;
                 }
                 Ok(())
@@ -1161,7 +1182,7 @@ impl RunLoop {
         events: &mpsc::Sender<SessionEvent>,
         commands: &mut mpsc::Receiver<ClientCommand>,
     ) -> Result<Rect> {
-        let count = messages::read_framebuffer_update_header(&mut self.reader).await?;
+        let count = messages::read_framebuffer_update_header(&mut self.read_state().reader).await?;
         let header_at = Instant::now();
         if self.trace.enabled {
             tracing::info!(rects = count, "RX FramebufferUpdate header");
@@ -1237,7 +1258,7 @@ impl RunLoop {
                     "framebuffer update exceeded 65535 rects without LastRect".into(),
                 ));
             }
-            let (rect, enc) = messages::read_rect_header(&mut self.reader).await?;
+            let (rect, enc) = messages::read_rect_header(&mut self.read_state().reader).await?;
             tracing::trace!(
                 x = rect.x,
                 y = rect.y,
@@ -1251,14 +1272,11 @@ impl RunLoop {
                 break;
             }
             if pseudo::is_pseudo(enc) {
-                let parsed = pseudo::read_pseudo_rect(
-                    &mut self.reader,
-                    rect,
-                    enc,
-                    &self.pf,
-                    &mut self.decoder,
-                )
-                .await?;
+                let pf = self.pf;
+                let read = self.read_state();
+                let parsed =
+                    pseudo::read_pseudo_rect(&mut read.reader, rect, enc, &pf, &mut read.decoder)
+                        .await?;
                 let last_rect = self.handle_pseudo(parsed, settings, events).await?;
                 // Service input here too, not only after a data rect below.
                 // An update made entirely of pseudo rects (a cursor shape
@@ -1289,11 +1307,14 @@ impl RunLoop {
                 )));
             }
 
-            let started = Instant::now();
-            let decoded =
-                crate::encodings::decode_rect(&mut self.decoder, &mut self.reader, rect, enc)
-                    .await?;
-            let decode_ms = started.elapsed().as_secs_f32() * 1000.0;
+            let (decoded, active, read_time) =
+                self.read_data_rect(rect, enc, settings, commands).await?;
+            if self.pending_outcome.is_some() {
+                return Ok(damage);
+            }
+            self.rect_active_tick += active;
+            self.rects_timed += 1;
+            let decode_ms = read_time.as_secs_f32() * 1000.0;
             self.decode_ms_tick += decode_ms;
             // Same measurement, different accounting period: this one is
             // charged against the outstanding pipelined request so it can be
@@ -1438,7 +1459,20 @@ impl RunLoop {
             // pseudo-only update (cursor shape, LED state, ...) must not
             // hold auto-lossless-refresh off forever on an otherwise static
             // screen.
-            self.last_update_at = Some(Instant::now());
+            let completed_at = Instant::now();
+            let previous = self.last_update_at.replace(completed_at);
+            let gap = previous.map(|previous| completed_at.duration_since(previous));
+            if self.longest_update_tick.is_none() || gap > self.max_update_gap_tick {
+                self.max_update_gap_tick = gap;
+                self.longest_update_tick = Some(remote_core::RfbUpdateSample {
+                    before_header_ms: previous.map(|previous| {
+                        header_at.saturating_duration_since(previous).as_secs_f32() * 1000.0
+                    }),
+                    after_header_ms: completed_at.duration_since(header_at).as_secs_f32() * 1000.0,
+                    rectangles: rects.len(),
+                    damage,
+                });
+            }
             self.frames_since_tick += 1;
             // Coverage telemetry for the consistency-refresh investigation: a
             // full repaint request that is honoured produces an update whose
@@ -1460,6 +1494,8 @@ impl RunLoop {
                 settings,
             )
             .await?;
+            let delivery = completed_at.elapsed();
+            self.max_delivery_tick = Some(self.max_delivery_tick.unwrap_or_default().max(delivery));
             if self.trace.enabled {
                 tracing::info!(
                     rects = rect_count,
@@ -1673,7 +1709,7 @@ impl RunLoop {
     }
 
     async fn handle_server_cut_text(&mut self, events: &mpsc::Sender<SessionEvent>) -> Result<()> {
-        let payload = messages::read_server_cut_text(&mut self.reader).await?;
+        let payload = messages::read_server_cut_text(&mut self.read_state().reader).await?;
         let data = match &payload {
             CutTextPayload::Legacy(d) => d,
             CutTextPayload::Extended(d) => {
@@ -1755,7 +1791,7 @@ impl RunLoop {
     }
 
     async fn handle_server_fence(&mut self) -> Result<()> {
-        let (flags, payload) = messages::read_server_fence(&mut self.reader).await?;
+        let (flags, payload) = messages::read_server_fence(&mut self.read_state().reader).await?;
         self.caps.supports_fence = true;
         if flags & fence_flags::REQUEST != 0 {
             // Answer promptly: echo the payload, clear Request and any flags
@@ -1770,13 +1806,13 @@ impl RunLoop {
             if let Some(new_pf) = self.pending_pf.pop_front() {
                 self.pf = new_pf;
                 self.caps.pixel_format = Some(new_pf);
-                self.decoder.set_pixel_format(new_pf);
+                self.read_state().decoder.set_pixel_format(new_pf);
                 // The map on hand is the new period's if it arrived after
                 // the SetPixelFormat went out (see `colour_map_since_pf`);
                 // only a map older than that belongs to the period that just
                 // ended and must go. The first branch is the common one.
                 if !std::mem::take(&mut self.colour_map_since_pf) {
-                    self.decoder.clear_colour_map();
+                    self.read_state().decoder.clear_colour_map();
                 }
                 tracing::debug!(?new_pf, "pixel format switch synchronised");
             } else {
@@ -1952,7 +1988,68 @@ impl RunLoop {
     // Client commands
     // -----------------------------------------------------------------------
 
-    /// The commands that may safely run BETWEEN rects of an update: they only
+    fn read_state(&mut self) -> &mut ReadState {
+        self.read.as_deref_mut().expect("RFB read state")
+    }
+
+    /// Keep a partially read rectangle alive while forwarding input on the
+    /// write half. Restarting its future would lose the framing and zlib state.
+    async fn read_data_rect(
+        &mut self,
+        rect: Rect,
+        encoding: i32,
+        settings: &SessionSettings,
+        commands: &mut mpsc::Receiver<ClientCommand>,
+    ) -> Result<(Option<crate::types::DecodedRect>, Duration, Duration)> {
+        let mut read = self.read.take().expect("RFB read state");
+        let started = Instant::now();
+        let mut active = Duration::ZERO;
+        let mut command_time = Duration::ZERO;
+        let result = {
+            let ReadState { reader, decoder } = &mut *read;
+            let mut decode = std::pin::pin!(crate::encodings::decode_rect(
+                decoder, reader, rect, encoding
+            ));
+            let mut commands_open = true;
+            loop {
+                tokio::select! {
+                    biased;
+                    result = poll_fn(|cx| {
+                        let started = Instant::now();
+                        let result = decode.as_mut().poll(cx);
+                        active += started.elapsed();
+                        result
+                    }) => break result,
+                    cmd = commands.recv(), if commands_open && self.deferred_cmds.len() < commands.max_capacity() => {
+                        let started = Instant::now();
+                        match cmd {
+                            Some(cmd @ (ClientCommand::Pointer { .. } | ClientCommand::Key { .. } | ClientCommand::ReleaseAllKeys)) => {
+                                if let Err(error) = self.handle_input_command(cmd, settings).await {
+                                    break Err(error);
+                                }
+                            }
+                            Some(ClientCommand::Disconnect) => {
+                                let _ = self.release_all_input(settings).await;
+                                self.pending_outcome = Some(RunOutcome::UserDisconnect);
+                                break Ok(None);
+                            }
+                            Some(other) => self.deferred_cmds.push(other),
+                            None => commands_open = false,
+                        }
+                        command_time += started.elapsed();
+                    }
+                }
+            }
+        };
+        self.read = Some(read);
+        Ok((
+            result?,
+            active,
+            started.elapsed().saturating_sub(command_time),
+        ))
+    }
+
+    /// The commands that may safely run while receiving an update: they only
     /// write input messages to the socket and touch no decoder, encoding, or
     /// framebuffer state.
     async fn handle_input_command(
@@ -2820,6 +2917,44 @@ impl RunLoop {
             } else {
                 0.0
             },
+            rfb_rect_timing: (self.rects_timed > 0).then(|| {
+                let active_ms = self.rect_active_tick.as_secs_f32() * 1000.0;
+                let count = self.rects_timed as f32;
+                remote_core::RfbRectTiming {
+                    active_ms: active_ms / count,
+                    wait_ms: (self.decode_ms_tick - active_ms).max(0.0) / count,
+                }
+            }),
+            rfb_max_update_gap_ms: self
+                .max_update_gap_tick
+                .take()
+                .map(|gap| gap.as_secs_f32() * 1000.0),
+            rfb_longest_update: self.longest_update_tick.take(),
+            rfb_max_delivery_ms: self
+                .max_delivery_tick
+                .take()
+                .map(|time| time.as_secs_f32() * 1000.0),
+            rfb_negotiation: self.caps.security_type.map(|security| {
+                use remote_core::RfbUpdateMode;
+                let updates = if self.cu_disable_pending.is_some() {
+                    RfbUpdateMode::SwitchingToRequests
+                } else if self.cu_active {
+                    RfbUpdateMode::ContinuousUpdates
+                } else if self
+                    .apple
+                    .as_ref()
+                    .is_some_and(|apple| apple.full_request_pending)
+                {
+                    RfbUpdateMode::AwaitingFullRefresh
+                } else {
+                    RfbUpdateMode::IncrementalRequests
+                };
+                remote_core::RfbNegotiation {
+                    security_type: security.to_wire(),
+                    apple_record_layer: self.apple.is_some(),
+                    updates,
+                }
+            }),
             bytes_received: total,
             bytes_sent: total_sent,
             rects_decoded: self.rects_decoded,
@@ -2898,6 +3033,8 @@ impl RunLoop {
 
         self.frames_since_tick = 0;
         self.decode_ms_tick = 0.0;
+        self.rect_active_tick = Duration::ZERO;
+        self.rects_timed = 0;
         stats
     }
 

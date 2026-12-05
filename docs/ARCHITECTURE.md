@@ -11,35 +11,29 @@ where the engineering detail lives.
 
 # DeskVNCViewer
 
-A fast, native VNC viewer for Windows, macOS, and Linux, built with Rust and
-Tauri 2.
-
-The RFB implementation is pure Rust with no `unsafe` and no C dependencies. The
-interface is React with a WebGL2 renderer. Decoded pixels reach the screen as
-binary dirty-rect messages rather than serialised frames, so a full framebuffer
-never crosses the IPC boundary.
+A desktop client for Windows, macOS and Linux, built with Rust and GPUI.
+Shared protocol drivers emit ordered updates in process. The desktop client
+applies them through the presentation crate and draws the result in GPUI.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 > **Status: pre-1.0, under active development.** The protocol core is well
-> covered by tests and interoperability work is ongoing. Stored data and the
-> IPC contract may change between minor versions. See
-> [CHANGELOG.md](CHANGELOG.md).
+> covered by tests and interoperability work is ongoing. The published viewer
+> and the native client have separate build paths during the migration. See
+> [the parity review](GPUI_PARITY.md) and [the changelog](../CHANGELOG.md).
 
 ## Installing
 
 Prebuilt binaries for macOS, Windows and Linux are on the
 [latest release](https://github.com/psmux/DeskVNC/releases/latest).
 
-The **macOS** build is signed and notarized, so it opens normally. The
-**Windows** installer is unsigned, so SmartScreen shows "Windows protected your
-PC"; continue with **More info** then **Run anyway**, or verify the published
-checksum first, or build from source. **Linux** packages are unsigned.
-
-Full details, including checksum verification and the permissions the app asks
-for, are in [docs/INSTALL.md](docs/INSTALL.md).
+See [the installation guide](INSTALL.md) for platform packages, checksum
+verification and permissions.
 
 ## Features
+
+This inventory describes the shared protocol stack and published viewer.
+Check [scenario parity](GPUI_PARITY.md) for native desktop coverage.
 
 ### Protocol
 
@@ -54,9 +48,9 @@ for, are in [docs/INSTALL.md](docs/INSTALL.md).
 - **Remote resize** through Extended Desktop Size, so the server follows your
   window.
 
-H.264 framing and decoder-context bookkeeping live in Rust; the video decode
-itself runs in the webview through WebCodecs, which gets hardware acceleration
-via VideoToolbox, D3D11, or VAAPI.
+The native VNC path uses [software H.264 decoding](#live-vnc-h264-compatibility-path).
+The Windows [surface probe](#windows-h264-surface-probe) validates a separate
+hardware decode and presentation path.
 
 ### Authentication and transport
 
@@ -95,7 +89,7 @@ them.
   shared networks.
 - **Name resolution** over mDNS, LLMNR, NetBIOS, and MS-RPC, so hosts show up
   with real names instead of bare addresses.
-- **Wake-on-LAN**, including during reconnect attempts.
+- **Wake-on-LAN** for saved hosts with a configured MAC address.
 
 Every discovery response is parsed as hostile input. Any host on the network can
 answer these queries and the result is rendered in the interface.
@@ -127,18 +121,6 @@ answer these queries and the result is rendered in the interface.
   preserving session state.
 - **System tray** and global shortcuts.
 
-### Not yet implemented
-
-Being explicit so nobody files an issue against a feature that was never there:
-
-- **Signed Windows and Linux installers.** Windows needs an Authenticode
-  certificate, which is a paid commercial product, so SmartScreen warns on
-  first run. See [docs/INSTALL.md](docs/INSTALL.md). macOS release builds
-  *are* signed and notarized in CI.
-
-Note that `scripts/package-macos.sh` builds for the host architecture only. The
-release workflow builds a universal macOS binary covering both.
-
 ## Architecture
 
 ```
@@ -151,88 +133,261 @@ crates/
   vnc-store/           SQLite host profiles, keychain credentials, thumbnails
   vnc-files/           SFTP file transfer and SSH tunnelling (russh)
   vnc-input-capture/   Platform global input capture
-src-tauri/             Tauri 2 shell: commands, framebuffer channel, windows, menus, tray
-ui/                    React, TypeScript, Tailwind v4, WebGL2 renderer
+  deskvnc-gpui/        Desktop entry point, windows, menus and session views
 ```
 
-Two invariants hold the design together:
+Each protocol implements `remote_core::ProtocolDriver` and feeds the same
+session contracts. Protocol crates can be built and tested independently of
+the desktop UI. Dirty rectangles, decoded frames and input stay in process.
+`vnc-core` re-exports shared types such as `Rect` for existing callers.
 
-**`vnc-core` does not depend on Tauri.** The protocol layer is interface
-agnostic, so the frontend can be replaced without touching protocol code. It
-also means `cargo test -p vnc-core` runs without a system webview, which makes
-it the fastest place to work.
-
-**Whole framebuffers never cross IPC.** Decoded pixels travel as binary
-dirty-rect messages over a Tauri channel and are uploaded into a single WebGL2
-texture.
-
-`remote-core` holds everything in the session contract that is not RFB, so a
-second protocol can implement `remote_core::ProtocolDriver` and reach the same
-shell. `vnc-core` re-exports it, so `vnc_core::Rect` and the rest still resolve
-where they always did, and the wire contract with the webview is unchanged.
-
-Every crate that parses bytes from a remote peer declares
-`#![forbid(unsafe_code)]`: `remote-core`, `remote-pixel`, `vnc-core`,
-`vnc-transport`, `vnc-discovery`, `vnc-store`, and `vnc-files`. `unsafe` appears only in `vnc-input-capture`,
-which wraps platform input APIs and sees no network data.
+Shared wire parsers and software framebuffer operations are written in safe
+Rust. Platform APIs that require `unsafe` sit behind adapters such as
+`vnc-input-capture` and `remote-video-windows`. Validate remote geometry and
+coded data before handing them to those adapters.
 
 Source comments cite an internal specification as `PRD/NN §S`. Those documents
 are not part of this repository. The citations record why a decision was made,
 so treat them as provenance rather than links. Public technical notes live in
 `docs/`.
 
+## GPUI desktop migration
+
+The desktop application uses GPUI for windows, controls and layout. Session
+and media crates are independent of UI frameworks. Keep dependencies directed
+toward the shared contracts and assemble implementations at the desktop entry
+point. The [mobile app](../mobile/README.md) has its own build and release path.
+
+| Crate | Responsibility |
+| --- | --- |
+| `remote-core` | Session commands, events, and driver contracts. |
+| `remote-session` | Connection lifecycle, authentication prompts, cancellation, and routing. |
+| `remote-terminal` | Bounded PTY screen state, VT input encoding and scrollback for native terminal views. |
+| `vnc-core`, `rdp-core`, `ssh-core`, `boundary-driver` | Protocol framing, negotiation, and protocol-owned state. A future GameStream driver follows the same boundary. |
+| `remote-video-decode` | Client video decoding with the existing software implementations first, then hardware and compute backends. Codec routines that already have independent homes, such as `rdp-codecs`, stay there. |
+| `remote-video-encode` | Host-side video encoding behind a separate interface. Add this crate when moving host encoder code. Desktop viewers do not need an encoder to show a session. |
+| `remote-video-render` | Surface import, ordered updates, GPU composition, presentation and transfer metrics. Platform backends sit behind this boundary. |
+| `remote-video-windows` | Headless Media Foundation decoder and same-device D3D11 conversion probe. |
+| `remote-audio` | Shared PCM playback, device selection, buffering, and format conversion. Protocol-specific audio decoding produces PCM or uses shared codec code when it has multiple consumers. |
+| `remote-input` | Focused input routing, key and button lifetime, aspect-fit coordinate mapping, and backpressure policy. |
+| `vnc-input-capture` | Existing OS-level capture for shortcut passthrough. Keep it reusable across protocols. |
+| `deskvnc-gpui` | Desktop UI and assembly of the runtime, media, and input implementations. |
+| `deskvnc-contract-tests` | External tests of publicly observable behavior. See [the agent instructions](../AGENTS.md#contract-tests). |
+
+These are ownership boundaries for the migration. Add crates as their first
+implementation moves in. Keep wire parsing and stream ordering with the
+driver. Allow the decode-to-render contract to carry a CPU buffer or a
+GPU-owned surface with explicit lifetime and synchronization. The render
+backend can use the GPU surface directly and record any upload, readback,
+GPU copy, or cross-adapter transfer. Ordered rectangle updates retain their
+ordering and resynchronization behavior across backends.
+
+### Native VNC slice
+
+Build the Windows development binary with `cargo build --locked -p deskvnc-gpui`.
+The GPUI viewer opens a separate DeskVNCViewer GPUI data directory using the
+same SQLite library schema. It supports saved hosts, grid and list views,
+search, sorting, favorites, .rdp profile import, and address-based quick
+connect. The host editor stores protocol and credential references. The
+first session provider is VNC, with in-session authentication and server
+fingerprint approval. OS-backed credential resolution runs away
+from the UI thread when a saved VNC host uses it.
+
+Graphical sessions forward ordinary input when the session pane is focused
+in an active window and the driver is connected. Focus loss, resize,
+authentication prompts and reconnect release held input. The profile's
+view-only setting keeps input locked for that host. The GPUI adapter uses
+focused window events and local keyboard layout keysyms. The contract test
+drives the same input router into the VNC driver over an in-memory stream and
+checks that releasing input ends a held drag and releases the remote keys.
+
+For visual checks on Windows, run the capture script after building the viewer.
+It requires Python with Pillow and pywin32.
+
+```powershell
+python scripts/capture-gpui.py --output target/gpui-visual library edit list favorites empty new session
+```
+
+The script uses a fresh SQLite library for each screen, starts the window
+hidden, shows it behind existing windows without activation, and captures
+only that window. The session scenario feeds a fixture frame to the shared
+renderer through an in-process demo driver. Demo profiles use example
+addresses and bypass the network and system credential storage.
+Capture `loopback` to exercise Quick Connect with the production VNC
+driver over an ephemeral TCP port on 127.0.0.1. The script checks visible
+pixels from both an H.264 rectangle and a Raw rectangle and confirms that
+the connected endpoint was saved. The `refused` capture uses a bound port
+with no listener and checks that the failed endpoint was not saved.
+
+To open the demo interactively yourself, run
+`target/debug/deskvnc-gpui.exe --demo library target/gpui-demo`.
+
+```mermaid
+flowchart LR
+    Wire["RFB"] --> Driver["vnc-core / driver"]
+    Driver -->|RGBA, JPEG, H.264, CopyRect| Framebuffer["remote-video-render / CPU framebuffer"]
+    Framebuffer <-->|JPEG and H.264 to RGBA| Decode["remote-video-decode"]
+    Framebuffer -->|Full BGRA snapshot| Adapter["deskvnc-gpui / latest completed image"]
+    Adapter -->|Texture upload| View["GPUI / window"]
+```
+
+All server rectangles are applied in order. The window can skip completed
+snapshots when presentation lags. This baseline converts and uploads a full
+frame when the framebuffer changes and accepts frames up to 4096 pixels per
+axis. Audio output remains a separate migration step.
+
+### Live VNC H.264 compatibility path
+
+The viewer advertises RFB encoding 50 alongside standard VNC encodings
+when the connection supports advertising it. The server chooses an encoding
+for each rectangle. Each H.264 rectangle carries an Annex B access unit
+and a context slot from the driver. The shared decoder checks picture
+geometry and compressed input bounds before dispatching to OpenH264. The
+renderer processes the resulting RGBA and the following CopyRect in wire
+order. The supported stream is progressive 8-bit 4:2:0 AVC with one picture
+per access unit, no B slices, and a visible H.264 tile up to 4096 x 2160.
+A fresh context starts at an IDR with in-band SPS and PPS. Context resets and
+reconnects discard the corresponding reference pictures.
+
+If H.264 validation or decoding fails, the viewer stops consuming H.264 and
+asks the VNC driver to renegotiate standard encodings and fetch a full frame.
+Other rectangles continue through the ordered framebuffer. The test suite
+exercises negotiation, a real encoded tile followed by CopyRect, and fallback
+on a single in-memory RFB connection after a VNC password prompt.
+The session toolbar reports H.264 after the first decoded picture and
+reports the fallback if the decoder has to switch back to standard encodings.
+
+This path decodes and composes on the CPU, then uploads a GPUI snapshot. The
+checked Annex B input is independent of OpenH264, so a platform decoder can
+reuse it and return a native GPU surface. The next Windows GPU step is to
+submit Annex B directly to a Media Foundation transform and compose its NV12
+surfaces alongside the other rectangles.
+
+### Live connection metrics
+
+In a GPUI session, **F9** or **Stats** toggles the metrics over the remote
+image. Compare received RFB updates, BGRA snapshots and newly painted images
+per second while the remote desktop is moving. Compare the longest gaps
+between incoming updates and between paints. A long driver delivery wait
+can indicate a full event queue behind the driver.
+
+The panel separates the RFB rectangle future's active poll time from its
+suspended time. Suspension includes socket reads and scheduling. Local
+samples also separate JPEG/H.264 decoding, framebuffer application, the BGRA
+snapshot, and the wait and CPU submission time for GPUI paint. GPUI paint
+submission can include atlas work. It does not measure GPU completion or
+monitor presentation. RFB does not expose host capture or encode timestamps.
+Network latency carries its source, since a request-to-update estimate also
+contains non-network work.
+
+### Windows H.264 surface probe
+
+`remote-video-windows` reads a bounded, fixed-size local H.264 MP4
+through Media Foundation. Its DXGI path accepts only NV12 decoder
+surfaces from the selected D3D11 device. It keeps the Media Foundation
+sample alive until the GPU fence completes. The video processor converts
+the visible rectangle to a BGRA texture on that same device. The
+software path packs the decoded NV12 sample in CPU memory and explicitly
+uploads it to the same converter. Coded macroblock padding is included in
+the upload count and cropped when producing the visible image.
+
+```powershell
+New-Item -ItemType Directory -Force target/gpui-video
+ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=60 -frames:v 180 -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -bf 0 -g 60 -movflags +faststart target/gpui-video/h264-1080p60.mp4
+cargo run --locked -p remote-video-windows --example h264_probe -- target/gpui-video/h264-1080p60.mp4 0 both 5
+```
+
+The example alternates CPU and DXGI order between runs. Its CSV reports
+wall time, first sample time, and warm per-sample throughput and
+percentiles after 12 warm-up frames for recordings with more than 12
+frames. Sample timing covers the decoder read through the
+BGRA conversion fence. The CSV counts application-level pixel
+uploads and readbacks. Driver-internal transfers, asynchronous
+pipeline depth, swapchain presentation, and display timing are
+outside these measurements.
+
+To verify that the decoder used hardware rather than only allocated
+a DXGI surface, sample the Windows GPU Engine counter for the probe
+process and its `VideoDecode` engine. Media Foundation applies DXVA
+when the selected decoder supports it and receives a D3D device manager.
+[Microsoft Source Reader documentation](https://learn.microsoft.com/en-us/windows/win32/medfound/mf-source-reader-d3d-manager)
+
+### H.264 playback in the Windows viewer
+
+The Windows viewer can play a local recording in a dedicated GPUI window.
+GPUI lays out the toolbar and video area. The video area owns a child
+Win32 window with a DXGI flip-model swap chain. Media Foundation and the
+video processor use the same D3D11 device as that swap chain. The video
+processor writes BGRA directly into its back buffer. The decoded sample
+is held through the conversion fence, then DXGI submits the buffer to DWM.
+Playback is paced by media timestamps and retains the final frame while the
+pane is open.
+
+```powershell
+target/debug/deskvnc-gpui.exe --play-h264 target/gpui-video/h264-1080p60.mp4
+python scripts/capture-gpui.py --recording target/gpui-video/h264-1080p60.mp4 --output target/gpui-video/player
+```
+
+Use `--adapter INDEX` to select a DXGI adapter. The screenshot script
+waits for submission of a short recording and checks that the video area
+contains rendered pixels. DXGI's submitted count is a count of presents,
+distinct from the monitor's displayed-frame count. The capture itself is
+an external visual check. Playback does not require pixel readback.
+
+The child window composes through DWM as a separate video surface. This
+path supports the dedicated playback pane. In-scene GPUI composition,
+overlays on top of the video, and live GPU integration remain separate work.
+Live VNC currently uses the software framebuffer path.
+
+
+### Migration checkpoints
+
+1. Share driver lookup and session startup with the current desktop shell. Move
+   profile resolution, prompts, lifecycle and cancellation out as the native
+   shell takes ownership of those flows.
+2. Build the Windows GPUI vertical slice with the current library and host
+   editor layout, a test VNC session, and native input. Compare it with the
+   current desktop build using the same workload.
+3. Validate recorded H.264 playback through a native GPU surface. Measure
+   uploads, readbacks, GPU and cross-adapter copies, frame pacing, dropped
+   frames, and p95/p99 latency. Develop platform backends independently and
+   retain the CPU compatibility path.
+4. Port RDP and shared audio playback, then SSH, Boundary, and the remaining
+   desktop integrations. Keep runtime-agent permissions and human takeover
+   as contract tests. Replace the desktop release pipeline after parity on
+   Windows, macOS, and Linux.
+5. Add native GameStream using the shared session, video, audio, and input
+   paths. The separate Moonlight bridge provides a comparison against the same
+   host and application.
+
 ## Building
 
-Prerequisites: **Rust 1.82 or newer**, **Node 22 or newer**, and the
-[Tauri 2 system dependencies](https://v2.tauri.app/start/prerequisites/) for
-your platform.
+See [the development prerequisites](../CONTRIBUTING.md#getting-set-up).
 
 ```sh
-npm install --prefix ui
-cargo install tauri-cli --version "^2"   # if you do not have it
-
-cargo tauri dev      # development, with hot reload
-cargo tauri build    # production bundle
+cargo run --locked -p deskvnc-gpui
+cargo build --locked --release -p deskvnc-gpui
 ```
 
 ### Workspace checks
 
-These are what CI runs:
+The native desktop checks run alongside the shared crate suites in
+[CI](../.github/workflows/ci.yml).
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy -p remote-core -p remote-pixel -p vnc-core -p vnc-transport \
-  -p vnc-discovery -p vnc-store -p vnc-files -p vnc-input-capture -- -D warnings
-cargo test -p remote-core -p remote-pixel -p vnc-core -p vnc-transport \
-  -p vnc-discovery -p vnc-store -p vnc-files -p vnc-input-capture
-(cd ui && npx tsc --noEmit)
+cargo clippy --locked -p deskvnc-gpui -p deskvnc-contract-tests --all-targets -- -D warnings
+cargo test --locked -p deskvnc-contract-tests
 ```
 
 Tests that touch the real OS keychain or a live VNC server are marked
 `#[ignore]`. Run them deliberately with `cargo test -- --ignored`.
 
-### Packaging on macOS
+### Packaging
 
-```sh
-./scripts/package-macos.sh
-```
-
-This builds the `.app`, signs it, notarizes and staples both the app and the
-disk image when notarization credentials are available, and produces a DMG.
-
-Two notes on why it exists rather than just calling `cargo tauri build`:
-
-Tauri's DMG bundler shells out to `create-dmg`, which drives Finder over
-AppleScript. In any non-interactive session (SSH, CI without a GUI session, or
-when Automation permission has not been granted) that fails with
-`AppleEvent timed out (-1712)`. This script uses `hdiutil`, which needs no
-Finder. The result is cosmetically plainer and functionally identical.
-
-An ad-hoc signed macOS build also loses its keychain and permission grants on
-every rebuild, because the code identity is a hash of the binary. Clicking
-"Always Allow" appears to do nothing. See
-[docs/MACOS_SIGNING.md](docs/MACOS_SIGNING.md) for why, and for the setup that
-fixes it.
+The native build produces a standalone executable. See
+[the cutover checks](GPUI_PARITY.md#desktop-cutover) for the remaining work
+on installers, code identities, release automation and existing user data.
 
 ## Contributing
 
@@ -240,21 +395,30 @@ Bug reports, interoperability findings, and pull requests are all welcome. If
 you have hit a server this client mishandles, an issue naming the server and its
 version is genuinely useful on its own.
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+Start with [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 For security issues, do not open a public issue. See
-[SECURITY.md](SECURITY.md).
+[SECURITY.md](../SECURITY.md).
 
 ## License
 
 Licensed under either of
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or
+- Apache License, Version 2.0 ([LICENSE-APACHE](../LICENSE-APACHE) or
   <https://www.apache.org/licenses/LICENSE-2.0>)
-- MIT License ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+- MIT License ([LICENSE-MIT](../LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
 
 at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in this work by you, as defined in the Apache-2.0 license, shall
 be dual licensed as above, without any additional terms or conditions.
+
+### Deferred after desktop parity
+
+- [ ] Apple Screen Sharing. Compare Apple Standard and DeskVNC with the same
+  host, route, display geometry, and workload. Confirm the encoding Apple
+  actually negotiates. Implement Standard's adaptive DCT/MVS (1011) and
+  compressed 16-bit color (1002) with bounded decoding and lossless RFB
+  fallback. Evaluate High Performance separately as a UDP media path using
+  the shared video, audio, and input subsystems.

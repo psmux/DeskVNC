@@ -34,12 +34,18 @@ impl Framebuffer {
         }
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         if (width, height) != (self.width, self.height) {
+            let pixels = u64::from(width) * u64::from(height);
+            anyhow::ensure!(
+                width > 0 && height > 0 && pixels <= 8192 * 4320,
+                "Unsupported benchmark framebuffer size {width}x{height}"
+            );
             self.width = width;
             self.height = height;
-            self.rgba = vec![0; (width * height * 4) as usize];
+            self.rgba = vec![0; (pixels * 4) as usize];
         }
+        Ok(())
     }
 
     pub fn view(&self) -> bench_stage::View<'_> {
@@ -68,7 +74,7 @@ impl Framebuffer {
         let (x, y, w, h) = (r.x as u32, r.y as u32, r.width as u32, r.height as u32);
         if self.width == 0 {
             // A driver that never sent a size: grow to fit.
-            self.resize(x + w, y + h);
+            self.resize(x + w, y + h)?;
         }
         match &decoded.payload {
             RectPayload::Rgba(pixels) => {
@@ -217,7 +223,7 @@ mod tests {
     #[test]
     fn rects_land_where_they_say() {
         let mut fb = Framebuffer::new();
-        fb.resize(8, 4);
+        fb.resize(8, 4).unwrap();
         fb.apply(&DecodedRect {
             rect: Rect::new(2, 1, 2, 2),
             payload: RectPayload::Rgba(vec![9; 16]),

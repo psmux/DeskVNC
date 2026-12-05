@@ -18,7 +18,8 @@ serde_json = { workspace = true }
 flate2 = { workspace = true }
 # The live input test saves the session's picture as a PNG for a person to check.
 image = { workspace = true }
-zune-jpeg = { workspace = true }
+remote-video-decode = { path = "../remote-video-decode" }
+remote-video-render = { path = "../remote-video-render" }
 des = { workspace = true }
 cipher = { workspace = true }
 aes = { workspace = true }

@@ -1,0 +1,44 @@
+[package]
+name = "deskvnc-gpui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+app-update = { path = "../app-update" }
+boundary-codes.workspace = true
+boundary-driver = { path = "../boundary-driver" }
+boundary-platform = { path = "../boundary-platform" }
+boundary-provision.workspace = true
+boundary-session.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+gpui = "=0.2.2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rdp-core = { path = "../rdp-core", features = ["legacy-tls"] }
+remote-core = { path = "../remote-core" }
+remote-input = { path = "../remote-input" }
+remote-session = { path = "../remote-session" }
+remote-terminal = { path = "../remote-terminal" }
+ssh-core = { path = "../ssh-core" }
+ssh-transport = { path = "../ssh-transport" }
+parking_lot.workspace = true
+remote-video-render = { path = "../remote-video-render", features = ["h264"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+vnc-core = { path = "../vnc-core" }
+vnc-discovery = { path = "../vnc-discovery" }
+vnc-files = { path = "../vnc-files" }
+vnc-store = { path = "../vnc-store" }
+directories.workspace = true
+os_info = { version = "3", default-features = false }
+zeroize.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+vnc-input-capture = { path = "../vnc-input-capture" }
+remote-video-windows = { path = "../remote-video-windows" }

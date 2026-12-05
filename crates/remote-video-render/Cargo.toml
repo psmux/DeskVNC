@@ -1,0 +1,14 @@
+[package]
+name = "remote-video-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+remote-core = { path = "../remote-core" }
+remote-video-decode = { path = "../remote-video-decode" }
+thiserror.workspace = true
+
+[features]
+h264 = ["remote-video-decode/h264"]

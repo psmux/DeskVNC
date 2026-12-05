@@ -382,6 +382,23 @@ impl StoredCredentials {
         }
     }
 
+    /// Resolve the saved VNC identity for the selected security method.
+    pub fn into_vnc_credentials(
+        self,
+        security: Option<&str>,
+    ) -> remote_core::credentials::Credentials {
+        let (username, password) = if security == Some("vncauth") {
+            (None, self.vnc_password.or(self.vencrypt_pass))
+        } else {
+            (self.vencrypt_user, self.vencrypt_pass.or(self.vnc_password))
+        };
+        remote_core::credentials::Credentials {
+            username,
+            password,
+            domain: None,
+        }
+    }
+
     /// True when this blob holds something the given protocol could use.
     ///
     /// `hosts.has_password` stays a single boolean meaning "some credential

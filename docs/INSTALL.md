@@ -256,8 +256,8 @@ makepkg -si
 makepkg downloads the `.deb` from the release and checks it against the
 SHA-256 in the PKGBUILD, which comes from the release's `SHA256SUMS.txt`. The
 package puts `deskvncviewer` and the `dvv` command in `/usr/bin`, adds the menu
-entry and icons, and pulls in webkit2gtk-4.1, gtk3 and the other runtime
-libraries. `sudo pacman -R deskvncviewer-bin` removes it.
+entry and icons, and installs the runtime dependencies listed in the PKGBUILD.
+`sudo pacman -R deskvncviewer-bin` removes it.
 
 Releases after 0.36.1 also carry the PKGBUILD as an asset. To write one for
 any release yourself, run `scripts/aur-update.sh <version>` from the repository
@@ -307,6 +307,6 @@ settings are kept.
 
 ## Building from source
 
-If you would rather not trust a prebuilt binary, the README has the full build
-instructions. You need Rust 1.82 or newer, Node 22 or newer, and the Tauri 2
-system dependencies for your platform.
+The [source build instructions](../README.md#building-from-source) build the
+GPUI viewer with Rust 1.95 or newer and the platform toolchain. The native
+executable and the published installation packages are separate artifacts.

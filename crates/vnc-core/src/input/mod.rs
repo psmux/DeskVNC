@@ -71,23 +71,7 @@ pub fn encode_qemu_key_event(keysym: u32, keycode: u32, down: bool) -> [u8; 12] 
     ]
 }
 
-/// Unicode codepoint -> keysym.
-///
-/// ASCII printable and Latin-1 high range map directly (keysym == codepoint);
-/// a handful of control characters map to their TTY keysyms; everything else
-/// uses the `0x01000000 + codepoint` rule (PRD/06 §2.1).
-pub fn char_to_keysym(c: char) -> u32 {
-    let cp = c as u32;
-    match cp {
-        0x20..=0x7e | 0xa0..=0xff => cp,
-        0x08 => XK_BACKSPACE,
-        0x09 => XK_TAB,
-        0x0a | 0x0d => XK_RETURN,
-        0x1b => XK_ESCAPE,
-        0x7f => XK_DELETE,
-        _ => UNICODE_KEYSYM_OFFSET + cp,
-    }
-}
+pub use remote_core::keys::char_to_keysym;
 
 /// Tracks keysyms we believe are currently held down on the server, so we can
 /// release everything on blur/disconnect (the stuck-modifier fix, PRD/06 §2.1).

@@ -1,4 +1,4 @@
-name: Verify release provenance
+name: Verify GPUI release build provenance
 on:
   workflow_dispatch:
 jobs:
@@ -9,19 +9,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - run: npm ci
-        working-directory: ui
-      - run: npm install -g @tauri-apps/cli@v2
-      - name: Inspect source after Tauri prepares the build
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the viewer and verify source integrity
         shell: bash
         run: |
-          # Node deliberately rejects Cargo's build arguments. Tauri has already
-          # prepared its manifest, so this isolates changes made before rustc.
-          tauri build --no-bundle --runner node --target x86_64-pc-windows-msvc -- --locked || true
+          cargo build --locked --release -p deskvnc-gpui
+          test -f target/release/deskvnc-gpui.exe
           git status --short
-          git diff
-          git ls-files --others --exclude-standard
           test -z "$(git status --porcelain)"

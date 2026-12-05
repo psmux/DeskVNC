@@ -438,112 +438,13 @@ pub fn decode_jpeg_to_rgba_within(
     max_width: u16,
     max_height: u16,
 ) -> Result<(u32, u32, Vec<u8>)> {
-    use zune_jpeg::zune_core::bytestream::ZCursor;
-    use zune_jpeg::zune_core::colorspace::ColorSpace;
-    use zune_jpeg::zune_core::options::DecoderOptions;
-    use zune_jpeg::JpegDecoder;
-
-    let options = DecoderOptions::default()
-        .jpeg_set_out_colorspace(ColorSpace::RGBA)
-        .set_max_width(usize::from(max_width))
-        .set_max_height(usize::from(max_height));
-    // zune-jpeg 0.5 reads through `ZByteReaderTrait` rather than a bare slice,
-    // so the input is wrapped in a cursor. Still zero-copy over `data`.
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
-    let pixels = decoder
-        .decode()
-        .map_err(|e| derr("tight-jpeg", format!("jpeg decode failed: {e:?}")))?;
-    let info = decoder
-        .info()
-        .ok_or_else(|| derr("tight-jpeg", "jpeg missing image info"))?;
-    let (w, h) = (info.width as u32, info.height as u32);
-    let n = w as usize * h as usize;
-    if n == 0 {
-        return Ok((0, 0, Vec::new()));
-    }
-
-    // Normalise whatever component count came back to RGBA.
-    let comps = pixels.len() / n;
-    let rgba = match comps {
-        4 => pixels,
-        3 => {
-            let mut out = vec![255u8; n * 4];
-            for i in 0..n {
-                out[i * 4..i * 4 + 3].copy_from_slice(&pixels[i * 3..i * 3 + 3]);
-            }
-            out
-        }
-        1 => {
-            let mut out = vec![255u8; n * 4];
-            for i in 0..n {
-                let l = pixels[i];
-                out[i * 4] = l;
-                out[i * 4 + 1] = l;
-                out[i * 4 + 2] = l;
-            }
-            out
-        }
-        c => {
-            return Err(derr(
-                "tight-jpeg",
-                format!("unexpected component count {c}"),
-            ))
-        }
-    };
-    Ok((w, h, rgba))
+    remote_video_decode::decode_jpeg_rgba(data, max_width, max_height)
+        .map_err(|error| derr("tight-jpeg", error.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
 
-    /// A real JPEG, decoded end to end. This path had no coverage, which
-    /// matters because it parses server-supplied bytes and because the reader
-    /// API changed in zune-jpeg 0.5. The fixture is 8x8, left half pure red
-    /// and right half pure blue, so a channel-order or stride regression is
-    /// visible rather than subtle.
-
-    #[test]
-    fn decode_jpeg_to_rgba_returns_rgba_pixels() {
-        let (w, h, rgba) = decode_jpeg_to_rgba(JPEG_8X8_RED_BLUE).expect("decode");
-        assert_eq!((w, h), (8, 8));
-        assert_eq!(rgba.len(), 8 * 8 * 4, "expected tightly packed RGBA");
-
-        let px = |x: usize, y: usize| {
-            let i = (y * 8 + x) * 4;
-            (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3])
-        };
-
-        // JPEG is lossy, so assert dominance rather than exact values.
-        for y in [0usize, 7] {
-            let (r, g, b, a) = px(1, y);
-            assert!(
-                r > 150 && g < 90 && b < 90,
-                "left half should be red, got {:?}",
-                (r, g, b)
-            );
-            assert_eq!(a, 255, "alpha must be opaque");
-
-            let (r, g, b, a) = px(6, y);
-            assert!(
-                b > 150 && r < 90 && g < 90,
-                "right half should be blue, got {:?}",
-                (r, g, b)
-            );
-            assert_eq!(a, 255, "alpha must be opaque");
-        }
-    }
-
-    #[test]
-    fn decode_jpeg_rejects_garbage_without_panicking() {
-        assert!(decode_jpeg_to_rgba(&[]).is_err());
-        assert!(decode_jpeg_to_rgba(b"not a jpeg at all").is_err());
-        // Valid header, truncated body: the common hostile shape.
-        assert!(decode_jpeg_to_rgba(&JPEG_8X8_RED_BLUE[..20]).is_err());
-        // A JPEG bigger than the rect it is meant to fill is refused.
-        assert!(decode_jpeg_to_rgba_within(JPEG_8X8_RED_BLUE, 8, 8).is_ok());
-        assert!(decode_jpeg_to_rgba_within(JPEG_8X8_RED_BLUE, 4, 8).is_err());
-        assert!(decode_jpeg_to_rgba_within(JPEG_8X8_RED_BLUE, 8, 4).is_err());
-    }
     use super::*;
 
     fn pf() -> PixelFormat {

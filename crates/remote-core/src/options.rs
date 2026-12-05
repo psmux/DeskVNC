@@ -216,6 +216,9 @@ pub struct VncOptions {
     /// Which session to take on a Mac that has someone else at its screen.
     /// macOS Screen Sharing only; every other server ignores it.
     pub mac_session: MacSessionChoice,
+    /// Encodings to offer when opening the Apple encrypted session.
+    #[serde(skip)]
+    pub apple_encoding: AppleEncodingPreference,
 }
 
 impl Default for VncOptions {
@@ -226,8 +229,16 @@ impl Default for VncOptions {
             lossless_refresh: true,
             allow_insecure: false,
             mac_session: MacSessionChoice::Ask,
+            apple_encoding: AppleEncodingPreference::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppleEncodingPreference {
+    #[default]
+    ZlibFirst,
+    ZrleWithoutZlib,
 }
 
 /// What to do when a Mac offers the choice between the screen of the person

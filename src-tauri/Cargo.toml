@@ -35,6 +35,7 @@ os_info = { version = "3", default-features = false }
 sys-locale = "0.3"
 
 remote-core = { path = "../crates/remote-core" }
+remote-session = { path = "../crates/remote-session" }
 # The framebuffer mirrors the agent plane keeps, one per session that asked for
 # one: `MirrorSlot`, `DamageLog`, the perception ladder and the encode path
 # (PRDAgentPlug/00 R5, 00 R6). The shell is the second consumer of the

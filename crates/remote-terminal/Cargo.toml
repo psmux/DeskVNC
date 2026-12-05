@@ -1,0 +1,9 @@
+[package]
+name = "remote-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+vt100 = "=0.16.2"

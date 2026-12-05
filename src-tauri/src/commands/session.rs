@@ -1589,10 +1589,8 @@ pub async fn connect_session(
         }
     }
 
-    let (event_tx, event_rx) = mpsc::channel::<SessionEvent>(256);
     let address = options.host.clone();
-    let handle = driver
-        .spawn(id.clone(), options, event_tx)
+    let (handle, event_rx) = remote_session::start_session(driver.as_ref(), id.clone(), options)
         .map_err(|e| e.to_string())?;
 
     let window_label = window.label().to_string();

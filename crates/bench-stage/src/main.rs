@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
@@ -154,10 +154,7 @@ impl App {
             (s.state, s.frame)
         };
         let moving = matches!(state.scene, Scene::Scroll | Scene::Motion);
-        let changed = shown.drawn.is_none_or(|d| {
-            (d.scene, d.scene_start, d.pointer, d.keys)
-                != (state.scene, state.scene_start, state.pointer, state.keys)
-        });
+        let changed = shown.drawn.is_none_or(|d| d != state);
         if !moving && !changed {
             return;
         }
@@ -246,8 +243,21 @@ impl ApplicationHandler for App {
                 self.shared.lock().unwrap().state.pointer =
                     Some((position.x as f32, position.y as f32));
             }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let mut shared = self.shared.lock().unwrap();
+                shared.state.dragging =
+                    shared.state.scene == Scene::Drag && state == ElementState::Pressed;
+            }
             WindowEvent::Focused(focused) => {
-                self.shared.lock().unwrap().active = focused || self.focused;
+                let mut shared = self.shared.lock().unwrap();
+                shared.active = focused || self.focused;
+                if !focused {
+                    shared.state.dragging = false;
+                }
             }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && !event.repeat =>

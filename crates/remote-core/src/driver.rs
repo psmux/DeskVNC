@@ -1,7 +1,7 @@
 //! Protocol identity, the session handle, and the event sink.
 //!
 //! `SessionHandle`, `emit` and `emit_state` move here out of
-//! `vnc-core/src/session/mod.rs` (PRDRDP/02 §4.2, §11.1). Their error types
+//! `vnc-core/src/session/mod.rs` (PRDRDP/02 Â§4.2, Â§11.1). Their error types
 //! change, because remote-core must not know `VncError`; vnc-core converts
 //! both back with a `From` impl, so every `emit(..).await?` inside the run
 //! loop keeps producing `VncError::Cancelled` exactly as it did.
@@ -80,7 +80,7 @@ impl ProtocolKind {
         match self {
             ProtocolKind::Vnc => 5900,
             ProtocolKind::Rdp => 3389,
-            // RFC 4253 §4: the SSH transport runs on TCP 22.
+            // RFC 4253 Â§4: the SSH transport runs on TCP 22.
             ProtocolKind::Ssh => 22,
             ProtocolKind::Boundary => 0,
         }
@@ -108,7 +108,7 @@ pub struct SessionGone;
 /// `PRDAgentPlug/00 R49a`. [`SessionHandle::try_send`] used to map both of
 /// tokio's `TrySendError` cases onto one [`SessionGone`], and for the webview
 /// that was fine: a person's next mouse move repairs either one. For the agent
-/// plane it is wrong, because `08 §4.3`'s drop policy gives them OPPOSITE
+/// plane it is wrong, because `08 Â§4.3`'s drop policy gives them OPPOSITE
 /// repairs. Full means the session is alive and behind, so the caller sheds or
 /// waits and reports how much was lost (`00 R24`: never silently). Closed
 /// means the limb is finished, so every outstanding intent settles as
@@ -174,6 +174,30 @@ impl SessionHandle {
             mpsc::error::TrySendError::Full(_) => TrySendFailed::Full,
             mpsc::error::TrySendError::Closed(_) => TrySendFailed::Gone,
         })
+    }
+
+    /// Queue a paired input transition only when there is room for both commands.
+    pub fn try_send_pair(&self, pair: [ClientCommand; 2]) -> Result<(), TrySendFailed> {
+        self.try_send_ordered(pair)
+    }
+
+    /// Queue a small group of related commands only if there is room for all.
+    pub fn try_send_ordered(
+        &self,
+        commands: impl IntoIterator<Item = ClientCommand, IntoIter: ExactSizeIterator>,
+    ) -> Result<(), TrySendFailed> {
+        let commands = commands.into_iter();
+        let permits =
+            self.commands
+                .try_reserve_many(commands.len())
+                .map_err(|error| match error {
+                    mpsc::error::TrySendError::Full(_) => TrySendFailed::Full,
+                    mpsc::error::TrySendError::Closed(_) => TrySendFailed::Gone,
+                })?;
+        for (permit, command) in permits.zip(commands) {
+            permit.send(command);
+        }
+        Ok(())
     }
 
     pub fn shutdown(&self) {

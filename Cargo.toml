@@ -10,6 +10,14 @@ members = [
     # Protocol-neutral layers. Every protocol crate depends on these; these
     # depend on no protocol crate (PRDRDP/01 §2.2, PRDRDP/02 §3).
     "crates/remote-core",
+    "crates/remote-session",
+    "crates/remote-terminal",
+    "crates/remote-input",
+    "crates/remote-video-decode",
+    "crates/remote-video-render",
+    "crates/remote-video-windows",
+    "crates/deskvnc-gpui",
+    "crates/deskvnc-contract-tests",
     "crates/remote-pixel",
     # The SSH carrier and everything that rides it. `ssh-transport` depends on
     # no feature crate; `vnc-files` and `ssh-core` both sit on top of it.
@@ -30,16 +38,15 @@ members = [
     # crates rather than one: `agent-lease` is arbitration and knows nothing
     # about limbs, protocols or tokio channels, so it can be reasoned about and
     # tested on its own, and `limb-core` is the contract a limb implements and
-    # depends only on `remote-core`. Neither depends on tauri, so the plane is
-    # reachable from a headless binary (PRDAgentPlug/03 §1).
+    # depends only on `remote-core`. The plane is usable from a headless binary
+    # (PRDAgentPlug/03 §1).
     "crates/agent-lease",
     "crates/limb-core",
     "crates/agent-perception",
     "crates/agent-plane",
     # The named pipe both listeners use on Windows, with its owner only ACL.
     "crates/local-pipe",
-    # Checking GitHub Releases for a newer build. No tauri, so the version
-    # compare and the choice of release test on their own.
+    # Shared GitHub Releases version comparison and release selection.
     "crates/app-update",
     "crates/dvv",
     # The fast lane's eyes: a desktop's controls as a table, served on the LAN.
@@ -48,9 +55,10 @@ members = [
     # Remote desktop benchmark: the stage window and the measuring client.
     "crates/bench-stage",
     "crates/remote-bench",
+    # Published desktop packages and their installed-agent checks still use
+    # this target. See docs/GPUI_PARITY.md#desktop-cutover.
     "src-tauri",
-    # The phone app, its own Tauri crate over the same protocol crates
-    # (mobile/README.md).
+    # The independent mobile client over the shared protocol crates.
     "mobile/src-tauri",
 ]
 
@@ -204,6 +212,9 @@ opt-level = 3
 # ships a release that builds for iOS against the current libc.
 # patches/README.md has the details.
 [patch.crates-io]
+# The tar reader in GPUI 0.2.2 uses xattr 0.2.3. Keep its API and use the Linux
+# errno directly instead of the alias removed by libc 0.2.190.
+xattr = { path = "patches/xattr-0.2.3" }
 netdev = { path = "patches/netdev-0.47.0" }
 netdev-046 = { path = "patches/netdev-0.46.3", package = "netdev" }
 netwatch = { path = "patches/netwatch-0.19.3" }

@@ -1,7 +1,8 @@
 # Performance
 
-How DeskVNCViewer's pixel hot path is measured, what it currently costs, and how
-it compares with the budgets in **PRD/13 §3.6**.
+Measurements of the shared pixel hot path and the previous desktop viewer
+against the budgets in **PRD/13 §3.6**. For the native desktop path and its
+metrics see [the architecture guide](ARCHITECTURE.md#live-connection-metrics).
 
 > Every number here is reproducible with the commands in [§2](#2-how-to-reproduce).
 > Nothing in this document is estimated.
@@ -10,11 +11,9 @@ it compares with the budgets in **PRD/13 §3.6**.
 
 ## 1. What is measured, and why
 
-The central engineering problem (PRD/01 §3) is that a 1080p RGBA frame is 8.3 MB
-and Tauri's binary IPC is slow on WebView2, so the client is built around dirty
-rects: decode in Rust, ship only the damaged rectangles. That makes the *decode*
-step the thing that has to be fast, because it sits between the socket and the
-renderer on every single frame.
+An RGBA frame at 1080p is 8.3 MB. The protocol is built around dirty rectangles
+so the client can decode and apply the changed pixels. Decode sits between the
+socket and the renderer for each update.
 
 So the benchmark suite covers exactly the code on that path:
 
@@ -399,8 +398,7 @@ hand-tuning the box filter.
 this crate owns: from handing a `ClientCommand::Pointer` to the `SessionHandle`
 until the encoded PointerEvent has been read off the socket by the server. That
 covers the command channel, the run loop's `select` arm, message encoding and
-the socket write. It excludes the OS event tap, the webview and the Tauri IPC
-hop, which live in `vnc-input-capture`, `ui/` and `src-tauri/`.
+the socket write. UI dispatch and OS event capture sit outside this measurement.
 
 ```
 client-added input latency over 200 samples
@@ -414,8 +412,8 @@ client-added input latency over 200 samples
 Against a 16 ms budget that is **~320x of headroom at the median and 45x at the
 worst sample**, and the number is an over-estimate because detection polls the
 mock's recorded-message log (an O(n) scan) inside the timed window. vnc-core is
-not where input latency will be lost; the remaining ~15.6 ms of budget belongs
-to the capture and IPC layers.
+only one part of the end-to-end input path. Local capture and dispatch also
+consume the client budget.
 
 ### 6.1 Idle session (vnc-core only)
 
@@ -448,15 +446,10 @@ monotonically": they do not.
 
 ### 6.2 Does the framebuffer double-buffer?
 
-No. `pixel::Framebuffer` is **not instantiated anywhere in the shipping path**, the run loop decodes rects and hands them straight to the Tauri shell, which
-frames them as binary and pushes them to the WebGL2 renderer (PRD/01 §3.2). The
-only full-resolution image lives in the webview's GL texture. `Framebuffer` is a
-library facility for the native thumbnail path (PRD/03 §3) and for the
-integration tests.
-
-So there is no Rust-side double buffer to remove. Adding one would cost
-8.3 MB per 1080p session (33 MB at 4K) for no benefit unless thumbnails become a
-per-session background job.
+The measured viewer applied rectangles to a GL texture and used the Rust
+framebuffer for thumbnails and protocol tests. The GPUI software path applies
+rectangles to a desktop buffer and snapshots it for presentation. Its snapshot
+rate and copy volume are separate metrics.
 
 ### 6.3 Whole application
 
@@ -466,9 +459,9 @@ Measured on the release binary with the library screen open and no session:
 target/release/deskvncviewer, library visible, no session:  101 MiB RSS
 ```
 
-That is the Tauri shell plus WKWebView. Adding the 26 MiB measured for a live
-1080p session gives roughly **127 MiB for one idle session**, against a 250 MB
-budget.
+Adding the 26 MiB measured for a live 1080p session gives roughly **127 MiB for
+one idle session**, against a 250 MB budget. These figures describe the
+previous viewer.
 
 ### 6.4 Cold start
 
@@ -517,19 +510,15 @@ the connection with a protocol error. It costs one counter in the existing loop.
 - **SIMD intrinsics.** The remaining hot loops are already memory-bound or
   auto-vectorised; hand-written NEON/AVX would add per-architecture code paths
   and a second correctness surface for single-digit gains.
-- **`decode_jpeg_to_rgba`.** In the shipping path JPEG rects are handed to the
-  webview as `RectPayload::Jpeg` and decoded on the GPU
-  (`createImageBitmap`), so the Rust software decoder only runs for thumbnails.
-  Optimising `zune-jpeg`'s output normalisation would not move any budget.
+- **`decode_jpeg_to_rgba`.** In the measured viewer this software path ran for
+  thumbnails. The GPUI software presentation path also uses it for live JPEG
+  rectangles.
 - **The per-rect output `Vec`.** Every decoder allocates its `RectPayload::Rgba`
   buffer, and at 1080p that is an 8.3 MB allocation whose first touch is a
   string of page faults. Pooling it would be a real win, but `RectPayload` is
-  the integration contract with the Tauri shell (`types.rs` is explicitly "treat
-  changes here as API changes"), so removing the allocation means changing the
-  public API, which this task forbids. The *inner* allocations, which were free
-  to fix, are gone (§5.5).
-- **`RectPayload::Rgba` copies into the framing buffer.** That lives in
-  `src-tauri/src/framing.rs`, which is owned by another agent.
+  a public integration contract. Pooling decoded buffers needs an ownership
+  contract between the decoder and presentation layer. The inner allocations
+  identified in this benchmark are covered in §5.5.
 - **The `RRE`/`CoRRE` decoders.** Effectively dead on modern servers; they are
   correct and bounded, and no server that matters negotiates them.
 - **`Rect::union` damage coalescing.** Already ~800 M rects/s over 4096 rects

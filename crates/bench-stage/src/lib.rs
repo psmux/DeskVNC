@@ -35,6 +35,7 @@ const GRID_ROWS: u32 = 8;
 const GRID_PITCH: f32 = 1.25;
 /// The patch a client watches to see when the picture turns sharp, in units.
 pub const PATCH: (f32, f32, f32, f32) = (40.0, 5.0, 16.0, 8.0);
+const DRAG_MARKS: [(f32, f32); 4] = [(-5.0, -2.0), (5.0, -2.0), (-5.0, 2.0), (5.0, 2.0)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scene {
@@ -48,15 +49,18 @@ pub enum Scene {
     Motion = 3,
     /// Fine detail that a lossy codec has to settle on once motion stops.
     Still = 4,
+    /// A patterned panel that follows the pointer while the button is held.
+    Drag = 5,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 5] = [
+    pub const ALL: [Scene; 6] = [
         Scene::Idle,
         Scene::Typing,
         Scene::Scroll,
         Scene::Motion,
         Scene::Still,
+        Scene::Drag,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -65,6 +69,7 @@ impl Scene {
             Scene::Scroll => "scroll",
             Scene::Motion => "motion",
             Scene::Still => "still",
+            Scene::Drag => "drag",
         }
     }
     pub fn parse(name: &str) -> Option<Scene> {
@@ -206,6 +211,13 @@ pub fn pointer_target(n: usize, height_units: f32) -> (f32, f32) {
     (2.0 + fx * 56.0, top + fy * (bottom - top))
 }
 
+/// Keep all four corners within the stage and away from the previous panel.
+pub fn drag_target(n: usize, height_units: f32) -> (f32, f32) {
+    let x = if n.is_multiple_of(2) { 16.0 } else { 44.0 };
+    let y = height_units * (0.32 + ((n * 7) % 17) as f32 * 0.02);
+    (x, y.clamp(BAND + 4.0, height_units.max(BAND + 8.0) - 4.0))
+}
+
 /// The stage's size in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -231,13 +243,14 @@ impl Layout {
 }
 
 /// What the stage is showing, as the window or an offscreen host keeps it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StageState {
     pub scene: Scene,
     /// The frame the current scene started on.
     pub scene_start: u32,
     /// The pointer, in stage pixels.
     pub pointer: Option<(f32, f32)>,
+    pub dragging: bool,
     pub keys: u16,
 }
 
@@ -247,6 +260,7 @@ impl Default for StageState {
             scene: Scene::Idle,
             scene_start: 0,
             pointer: None,
+            dragging: false,
             keys: 0,
         }
     }
@@ -256,6 +270,7 @@ impl StageState {
     pub fn set_scene(&mut self, scene: Scene, frame: u32) {
         self.scene = scene;
         self.scene_start = frame;
+        self.dragging = false;
         if scene == Scene::Typing {
             self.keys = 0;
         }
@@ -330,7 +345,7 @@ pub fn render(
                 teal
             } else {
                 match state.scene {
-                    Scene::Idle | Scene::Typing => {
+                    Scene::Idle | Scene::Typing | Scene::Drag => {
                         if x > 28 * u && text(x, y) {
                             ink
                         } else {
@@ -399,6 +414,19 @@ pub fn render(
     }
     if let Some((px, py)) = state.pointer {
         let (ux, uy) = (px / u as f32, py / u as f32);
+        if state.scene == Scene::Drag
+            && state.dragging
+            && (7.0..=53.0).contains(&ux)
+            && (BAND + 4.0..=layout.height as f32 / u as f32 - 4.0).contains(&uy)
+        {
+            fill(buf, ux - 6.5, uy - 3.0, 13.0, 6.0, rgb([0x38, 0x4c, 0x70]));
+            for row in 0..3 {
+                fill(buf, ux - 4.0, uy - 1.0 + row as f32, 8.0, 0.5, paper);
+            }
+            for (dx, dy) in DRAG_MARKS {
+                fill(buf, ux + dx - 0.75, uy + dy - 0.75, 1.5, 1.5, rgb(MAGENTA));
+            }
+        }
         if uy > BAND {
             fill(buf, ux - 0.75, uy - 0.75, 1.5, 1.5, rgb(MAGENTA));
         }
@@ -532,12 +560,53 @@ impl View<'_> {
             return None;
         }
         // Each sample stands for a two pixel square.
-        Some(Mapping {
+        let bounds = Mapping {
             x0: x0 as f32,
             y0: y0 as f32,
             width: (x1 + 2 - x0) as f32,
             height: (y1 + 2 - y0) as f32,
-        })
+        };
+        if self.code(&bounds).is_some() {
+            return Some(bounds);
+        }
+        // A real desktop can contain teal pixels outside the stage. Its top
+        // border still has a long continuous run with a frame code below it.
+        for y in (y0..=y1).step_by(2) {
+            let mut x = x0;
+            while x <= x1 {
+                if !near(self.rgb(x, y)) {
+                    x += 2;
+                    continue;
+                }
+                let left = x;
+                while x <= x1 && near(self.rgb(x, y)) {
+                    x += 2;
+                }
+                let width = x - left;
+                if width <= 60 || width * 8 > (self.height - y) * UNITS {
+                    continue;
+                }
+                let mut candidate = Mapping {
+                    x0: left as f32,
+                    y0: y as f32,
+                    width: width as f32,
+                    height: (self.height - y) as f32,
+                };
+                if self.code(&candidate).is_none() {
+                    continue;
+                }
+                let border_x = left + width / UNITS / 2;
+                let bottom = (y..self.height)
+                    .step_by(2)
+                    .find(|row| !near(self.rgb(border_x, *row)))
+                    .unwrap_or(self.height);
+                if (bottom - y) * UNITS >= width * 8 {
+                    candidate.height = (bottom - y) as f32;
+                    return Some(candidate);
+                }
+            }
+        }
+        None
     }
 
     pub fn code(&self, map: &Mapping) -> Option<Code> {
@@ -558,8 +627,16 @@ impl View<'_> {
             .all(|(dx, dy)| {
                 let (x, y) = map.pixel(ux + dx, uy + dy);
                 let [r, g, b] = self.rgb(x, y);
-                r > 150 && b > 150 && g < 120 && r > g + 80
+                r > 150 && b > 150 && g < 120 && r as u16 > g as u16 + 80
             })
+    }
+
+    /// Visible panel corners at the expected pointer position, from zero to four.
+    pub fn drag_corners(&self, map: &Mapping, ux: f32, uy: f32) -> usize {
+        DRAG_MARKS
+            .into_iter()
+            .filter(|(dx, dy)| self.marked(map, ux + dx, uy + dy))
+            .count()
     }
 
     /// Is the cell for key press `k` filled?

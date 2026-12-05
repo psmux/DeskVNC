@@ -1,9 +1,9 @@
 //! Windows keyboard capture via a `WH_KEYBOARD_LL` low-level hook
-//! (PRD/06 §3 Tier 2).
+//! (PRD/06 Â§3 Tier 2).
 //!
 //! # How it works
 //!
-//! `SetWindowsHookExW(WH_KEYBOARD_LL, …)` installs a system-wide keyboard hook.
+//! `SetWindowsHookExW(WH_KEYBOARD_LL, â€¦)` installs a system-wide keyboard hook.
 //! Returning a non-zero value from the hook procedure suppresses the key, which
 //! is how the Windows key, Alt+Tab and Alt+Esc get routed to the remote instead
 //! of the local shell.
@@ -17,7 +17,7 @@
 //! Inside the application this is still not enough: while a DeskVNC window is
 //! in front the hook is not called at all. The application therefore runs this
 //! backend in a helper process, see `windows_helper`.
-//! - PRD/06 §3 records the known Tauri issue where an in-process hook installed
+//! - PRD/06 Â§3 records the known Tauri issue where an in-process hook installed
 //!   on the main thread stops firing once the Tauri window takes focus.
 //!
 //! # What cannot be captured
@@ -464,6 +464,31 @@ fn run_hook(ctx: HookCtx, status: &AtomicU8, thread_id: &AtomicU32) {
 
     drop(guard);
     tracing::info!("Windows keyboard capture released");
+}
+
+/// Windows line and character multipliers applied to native wheel messages.
+pub fn wheel_line_scale() -> (u32, u32) {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES,
+        SYSTEM_PARAMETERS_INFO_ACTION,
+    };
+    fn query(action: SYSTEM_PARAMETERS_INFO_ACTION) -> u32 {
+        let mut count = 3u32;
+        // Both actions write one UINT into the provided output buffer.
+        let _ = unsafe {
+            SystemParametersInfoW(
+                action,
+                0,
+                Some((&mut count as *mut u32).cast()),
+                Default::default(),
+            )
+        };
+        count
+    }
+    (
+        query(SPI_GETWHEELSCROLLCHARS),
+        query(SPI_GETWHEELSCROLLLINES),
+    )
 }
 
 #[cfg(test)]

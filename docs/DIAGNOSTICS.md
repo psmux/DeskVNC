@@ -2,7 +2,7 @@
 
 The interesting failures in this project are all attribution problems. The
 picture is slow, and the candidates are the network, the server's encoder, our
-protocol behaviour, our decoder, and the webview. Every one of them looks
+protocol behaviour, our decoder, and presentation. Every one of them looks
 exactly like the others from inside the app, and the app is the worst possible
 place to stand while you work out which it is.
 
@@ -13,6 +13,10 @@ how to read what comes back.
 Everything here is off by default. There is no daemon, no background sampling,
 no always-on instrumentation. A probe runs when you name it and stops when it is
 done.
+
+In the GPUI viewer, `F9` shows session metrics for wire updates, rectangle
+processing, software decoding, framebuffer composition and paint submission.
+See [the metrics guide](ARCHITECTURE.md#live-connection-metrics).
 
 ```sh
 cd tools/limbs
@@ -474,7 +478,7 @@ own picture looked perfectly acceptable.
 
 It starts a load session, lets it reach steady state, then measures a separate
 client's keystroke to pixel latency against the same server. The load session is
-`stall_probe`, which is the real vnc-core client stack with no UI, no webview and
+`stall_probe`, which is the real vnc-core client stack with no UI and
 no live previews. If running it alongside the measurement reproduces the lag,
 the bug is in vnc-core's protocol behaviour and everything in `ui/` is
 exonerated. That attribution is the entire point.
@@ -676,7 +680,7 @@ Environment:
 | `DVV_SECONDS` | how long to run (default 30) |
 | `DVV_QUALITY` | `high`, `medium` or `low` to pin the tier. Anything else leaves it on Auto. Pin it when A/B testing something else, so the tuner's flapping does not confound the comparison |
 | `DVV_ALR` | set to `0` to disable auto lossless refresh. This is the main A/B knob |
-| `DVV_SLOW` | milliseconds to block per update, simulating a slow frame consumer. The shipping app applies each update through a serialized promise chain behind a Tauri IPC hop, and this stands in for that cost so the effect on the SERVER can be measured without running the whole UI |
+| `DVV_SLOW` | Milliseconds to block per update, simulating a slow frame consumer. Use it to measure how server delivery changes when the client consumes updates slowly. |
 | `DVV_ALWAYS_REFRESH` | set to `1` to enable the always refresh toolbar toggle three seconds in, which makes the one second tick send a full screen non-incremental request forever |
 
 Output, live. A `STATS` line every second, and a `STALL` line whenever a gap
@@ -721,9 +725,9 @@ screen repaint.
 |---|---|
 | `link_probe` | What does the update stream actually look like on this link: rect geometry, how much of the screen each update covers, arrival timing, and what the Auto tuner would conclude from it. Takes the target as an argument, `DVV_USER` and `DVV_PASS` from the environment. |
 | `live_quality` | What does Auto decide, once a second, and what measurement drove it there. The tuner's inputs are invisible from the UI: the session reports the quality it ended at, never the throughput figure behind it, so "pixelated on a LAN" is otherwise impossible to attribute. |
-| `fb_probe` | Is what we accumulated over a long session still the truth? It composes the decoded rect stream into a framebuffer, then connects a second session and takes its first full paint as ground truth. Writes `A.png`, `B.png` and `diff.png`. If A matches B the decode path is correct and any display bug is in the webview renderer. If A is corrupt, the decode path is at fault. |
+| `fb_probe` | Composes the decoded rectangle stream into a framebuffer, then compares it to the first full paint from a second session. It writes `A.png`, `B.png` and `diff.png` to help isolate differences before presentation. |
 | `idle_session` | Idle RSS and CPU against the mock server, for the budgets in PRD/13 section 3.6. No live server needed. |
-| `input_latency` | The client added input latency vnc-core owns, from handing over a pointer command to the encoded event being read off the socket. Excludes the OS event tap, the webview and the IPC hop. No live server needed. |
+| `input_latency` | Measures the part of client input latency owned by `vnc-core`, from handing over a pointer command to reading the encoded event off the socket. Runs with a local mock peer. |
 
 ---
 
@@ -828,7 +832,7 @@ export DVV_PROFILE=0000-your-profile-uuid
 
 ## 6. The in-app protocol trace
 
-The client can trace its own protocol behaviour, which covers the gap between
+The published viewer can trace its own protocol behaviour, which covers the gap between
 the Rust examples (real stack, no UI) and `proxy` (real UI, but only what
 reaches the socket). It is the right probe when a problem reproduces only in
 the shipping app with the whole UI attached and you need the client's reasoning
@@ -849,8 +853,7 @@ Two things must be true or nothing appears.
    read when the session's run loop is constructed, so set it before the process
    starts.
 2. Something must install a `tracing` subscriber that passes INFO for the
-   `vnc_core` target. The app does: `src-tauri/src/lib.rs` defaults its filter to
-   `info,deskvncviewer_lib=debug`, so no `RUST_LOG` is needed there. Among the
+   `vnc_core` target. The published viewer does so by default. Among the
    Rust examples only `live_quality`, `link_probe` and `fb_probe` install a
    subscriber. **`stall_probe` does not**, so `DVV_TRACE_PROTOCOL=1 …
    stall_probe` prints no trace at all. Use `live_quality` when you want the
@@ -960,7 +963,7 @@ specific ways the older stats lied.
 
 `rtt_ms` alone is not interpretable, because three different instruments can
 produce it and they do not measure the same thing. `rtt_source` says which one
-did. Over the Tauri boundary it serialises kebab-case: `none`, `fence`,
+did. Its serialized values are `none`, `fence`,
 `idle-probe`, `update-pipeline`. In the Rust trace it prints as the enum name:
 `None`, `Fence`, `IdleProbe`, `UpdatePipeline`.
 

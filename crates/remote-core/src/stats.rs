@@ -35,6 +35,42 @@ pub enum RttSource {
     UpdatePipeline,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RfbRectTiming {
+    /// Mean time per data rectangle while the decoder future was being polled.
+    pub active_ms: f32,
+    /// Mean time per data rectangle between polls, including reads and task wakeup.
+    pub wait_ms: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RfbUpdateMode {
+    IncrementalRequests,
+    ContinuousUpdates,
+    SwitchingToRequests,
+    AwaitingFullRefresh,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RfbNegotiation {
+    pub security_type: u8,
+    pub apple_record_layer: bool,
+    pub updates: RfbUpdateMode,
+}
+
+/// Phase timings and bounding rectangle for the update after the longest gap.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RfbUpdateSample {
+    /// Time from the previous completed data update to this update's header.
+    pub before_header_ms: Option<f32>,
+    /// Time from this update's header through receipt and driver processing.
+    pub after_header_ms: f32,
+    pub rectangles: usize,
+    /// Bounding box of all damage, including any gaps between rectangles.
+    pub damage: crate::Rect,
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct SessionStats {
     /// Round trip in milliseconds, 0.0 until something has been measured.
@@ -68,6 +104,19 @@ pub struct SessionStats {
     pub throughput_up_bps: f64,
     pub fps: f32,
     pub decode_ms: f32,
+    /// Timing of data rectangles decoded during the last VNC statistics tick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfb_rect_timing: Option<RfbRectTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfb_negotiation: Option<RfbNegotiation>,
+    /// Longest interval between completed, nonempty RFB updates in this sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfb_max_update_gap_ms: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfb_longest_update: Option<RfbUpdateSample>,
+    /// Longest time spent delivering an RFB update to the consumer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfb_max_delivery_ms: Option<f32>,
     pub bytes_received: u64,
     /// Cumulative bytes written to the transport (plaintext side, same layer
     /// as `bytes_received`).

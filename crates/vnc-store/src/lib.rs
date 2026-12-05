@@ -32,6 +32,7 @@ mod rdpfile;
 mod ssh;
 mod store;
 mod thumbs;
+mod tunnel;
 
 pub use credprofile::{
     delete_credential_profile, effective_ssh_settings, linked_credential, resolve_host_credentials,
@@ -46,6 +47,7 @@ pub use rdp::RdpSettings;
 pub use rdpfile::{parse_rdp_file, RdpImport, MAX_RDP_FILE_BYTES, MAX_RDP_SETTINGS_BYTES};
 pub use ssh::SshSettings;
 pub use store::{normalize_address, Store};
+pub use tunnel::{TunnelAuth, TunnelSettings};
 
 /// The protocol identity types, re-exported so a caller that already depends
 /// on this crate needs no second dependency line to name the protocol a

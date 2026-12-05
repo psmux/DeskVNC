@@ -3,9 +3,10 @@
 use anyhow::{Context, Result, bail};
 use bench_stage::{Layout, Scene, StageState, clock_ms, render_rgba};
 use boundary_session::{Desktop, Frame, Input, Key};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::sync::mpsc;
@@ -112,10 +113,6 @@ impl OffscreenDesktop {
     }
 }
 
-fn same(a: &StageState, b: &StageState) -> bool {
-    (a.scene, a.scene_start, a.pointer, a.keys) == (b.scene, b.scene_start, b.pointer, b.keys)
-}
-
 impl Desktop for OffscreenDesktop {
     fn capture(&mut self) -> Result<Frame> {
         match self.capture_changed()? {
@@ -135,7 +132,7 @@ impl Desktop for OffscreenDesktop {
         let moving = matches!(state.scene, Scene::Scroll | Scene::Motion);
         if let Some((drawn, _)) = &self.last
             && !moving
-            && same(drawn, &state)
+            && drawn == &state
         {
             return Ok(None);
         }
@@ -152,6 +149,12 @@ impl Desktop for OffscreenDesktop {
         let (w, h) = (s.layout.width as f32, s.layout.height as f32);
         match input {
             Input::Move { x, y } => s.state.pointer = Some((x * (w - 1.0), y * (h - 1.0))),
+            Input::Button {
+                button: boundary_session::Button::Left,
+                down,
+            } => {
+                s.state.dragging = s.state.scene == Scene::Drag && down;
+            }
             Input::Key {
                 key: Key::Letter(_),
                 down: true,
@@ -164,7 +167,9 @@ impl Desktop for OffscreenDesktop {
         }
         Ok(())
     }
-    fn release(&mut self) {}
+    fn release(&mut self) {
+        self.stage.lock().unwrap().state.dragging = false;
+    }
     // The app's own desktops offer video, so the stage does too, or a run
     // would measure a moving screen sent as tiles, which no helper sees.
     fn video(&self) -> Option<boundary_session::video::VideoEncoders> {
@@ -181,34 +186,60 @@ pub struct Link {
     pub size: (u32, u32),
 }
 
+async fn read_stage_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<String>> {
+    let mut line = String::new();
+    let read = reader.take(256).read_line(&mut line).await?;
+    if read == 0 {
+        return Ok(None);
+    }
+    anyhow::ensure!(line.ends_with('\n'), "Invalid stage control message");
+    Ok(Some(line))
+}
+
 impl Link {
-    pub async fn listen(port: u16) -> Result<TcpListener> {
-        TcpListener::bind(("0.0.0.0", port))
+    pub async fn listen(port: u16, peers: &[IpAddr]) -> Result<TcpListener> {
+        let address = if peers.first().is_some_and(IpAddr::is_ipv6) {
+            "::"
+        } else {
+            "0.0.0.0"
+        };
+        TcpListener::bind((address, port))
             .await
             .with_context(|| format!("listen for the stage on port {port}"))
     }
 
     /// Wait for the stage to dial in.
-    pub async fn accept(listener: TcpListener, wait: Duration) -> Result<Link> {
+    pub async fn accept(listener: TcpListener, peers: &[IpAddr], wait: Duration) -> Result<Link> {
         eprintln!("waiting for the stage to dial {}", listener.local_addr()?);
-        let (stream, from) = tokio::time::timeout(wait, listener.accept())
-            .await
-            .context("the stage never dialled in")??;
+        let deadline = tokio::time::Instant::now() + wait;
+        let (stream, from) = tokio::time::timeout_at(deadline, async {
+            loop {
+                let (stream, from) = listener.accept().await?;
+                if peers.is_empty() || peers.contains(&from.ip().to_canonical()) {
+                    return Ok::<_, std::io::Error>((stream, from));
+                }
+            }
+        })
+        .await
+        .context("the stage never dialled in")??;
         stream.set_nodelay(true)?;
         eprintln!("stage connected from {from}");
         let (read, writer) = stream.into_split();
-        let mut lines = BufReader::new(read).lines();
-        let first = lines.next_line().await?.unwrap_or_default();
+        let mut reader = BufReader::new(read);
+        let first = tokio::time::timeout_at(deadline, read_stage_line(&mut reader))
+            .await
+            .context("the stage never said hello")??
+            .unwrap_or_default();
         let mut words = first.split_whitespace();
         let size = match (words.next(), words.next(), words.next()) {
             (Some("hello"), Some(w), Some(h)) => (w.parse()?, h.parse()?),
-            _ => bail!("the stage said {first:?} instead of hello"),
+            _ => bail!("the stage did not send a valid hello"),
         };
         let (pong_tx, pongs) = mpsc::channel(64);
         let samples = Arc::new(Mutex::new(Vec::new()));
         let kept = samples.clone();
         tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
+            while let Ok(Some(line)) = read_stage_line(&mut reader).await {
                 let words: Vec<&str> = line.split_whitespace().collect();
                 match words.as_slice() {
                     ["pong", sent, stage, ..] => {
@@ -343,7 +374,7 @@ impl Stage {
                 .lock()
                 .unwrap()
                 .last()
-                .is_some_and(|s| s.active),
+                .is_some_and(|s| s.active && s.at.elapsed() < Duration::from_secs(3)),
         }
     }
 }

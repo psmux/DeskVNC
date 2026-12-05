@@ -1,0 +1,275 @@
+use super::onboarding::Palette;
+use gpui::{div, prelude::*, px, rgb, rgba, AnyElement};
+use remote_core::{RfbUpdateMode, RttSource};
+use vnc_core::types::{encoding, SecurityType};
+
+use crate::viewer::Viewer;
+
+impl Viewer {
+    pub(super) fn stats_overlay(&self, palette: Palette, toolbar: bool) -> AnyElement {
+        let size = self.presentation.remote_size.map_or_else(
+            || "Waiting for desktop size".to_owned(),
+            |(w, h)| format!("{w} × {h}"),
+        );
+        let mut panel = div()
+            .id("connection-metrics")
+            .occlude()
+            .cursor_default()
+            .w_full()
+            .max_w(px(350.))
+            .max_h_full()
+            .overflow_x_hidden()
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(palette.outline))
+            .bg(rgba((palette.inset << 8) | 0xeb))
+            .text_color(rgb(palette.primary))
+            .text_size(px(11.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Connection metrics"),
+            )
+            .child(row(palette, "Remote desktop", size));
+        if let Some(sample) = self.presentation.metrics {
+            let wire = sample.wire;
+            let work = sample.work;
+            if let Some(rfb) = wire.rfb_negotiation {
+                let updates = match rfb.updates {
+                    RfbUpdateMode::IncrementalRequests => "Incremental requests",
+                    RfbUpdateMode::ContinuousUpdates => "Continuous updates",
+                    RfbUpdateMode::SwitchingToRequests => "Switching to requests",
+                    RfbUpdateMode::AwaitingFullRefresh => "Waiting for full refresh",
+                };
+                panel = panel
+                    .child(row(
+                        palette,
+                        "RFB transport",
+                        if rfb.apple_record_layer {
+                            "Apple encrypted RFB"
+                        } else {
+                            "RFB"
+                        },
+                    ))
+                    .child(row(
+                        palette,
+                        "Security · update delivery",
+                        format!("{} · {updates}", security_name(rfb.security_type)),
+                    ));
+            }
+            let (latency_label, latency) = match wire.rtt_source {
+                RttSource::Fence => ("RTT · Fence", Some(wire.rtt_ms)),
+                RttSource::IdleProbe => ("RTT estimate · idle probe", Some(wire.rtt_ms)),
+                RttSource::UpdatePipeline => ("Request → update · estimate", Some(wire.rtt_ms)),
+                RttSource::None => ("Network RTT", None),
+            };
+
+            panel = panel
+                .child(row(
+                    palette,
+                    "RFB encoding · last rectangle",
+                    encoding_name(wire.current_encoding),
+                ))
+                .child(row(palette, latency_label, ms(latency.map(f64::from))))
+                .child(row(
+                    palette,
+                    "Receive / send",
+                    format!(
+                        "{:.2} / {:.2} Mb/s",
+                        wire.throughput_bps / 1e6,
+                        wire.throughput_up_bps / 1e6
+                    ),
+                ))
+                .child(row(
+                    palette,
+                    "RFB update time share",
+                    format!("{:.0}%", wire.server_duty_cycle * 100.),
+                ))
+                .child(row(
+                    palette,
+                    "RFB updates · receive / change",
+                    format!("{:.1} / {:.1} per s", wire.fps, work.changed_hz),
+                ))
+                .child(row(
+                    palette,
+                    "Longest RFB update gap",
+                    ms(wire.rfb_max_update_gap_ms.map(f64::from)),
+                ))
+                .child(row(
+                    palette,
+                    "RFB → viewer delivery · max",
+                    ms(wire.rfb_max_delivery_ms.map(f64::from)),
+                ))
+                .child(row(
+                    palette,
+                    "Per rect · read / wake wait",
+                    ms(wire.rfb_rect_timing.map(|timing| f64::from(timing.wait_ms))),
+                ))
+                .child(row(
+                    palette,
+                    "Per rect · active processing",
+                    ms(wire
+                        .rfb_rect_timing
+                        .map(|timing| f64::from(timing.active_ms))),
+                ))
+                .child(row(
+                    palette,
+                    "Per update · JPEG / H.264 decode",
+                    ms(work.media_ms),
+                ))
+                .child(row(
+                    palette,
+                    "Per update · framebuffer apply",
+                    ms(work.compose_ms),
+                ))
+                .child(row(
+                    palette,
+                    "BGRA snapshot",
+                    format!(
+                        "{} · {:.1}/s · {:.1} MiB/s",
+                        ms(work.snapshot_ms),
+                        work.snapshot_hz,
+                        work.snapshot_mib_s
+                    ),
+                ));
+            if let Some(update) = wire.rfb_longest_update {
+                panel = panel
+                    .child(row(
+                        palette,
+                        "Slow update · before / after header",
+                        format!(
+                            "{} / {}",
+                            ms(update.before_header_ms.map(f64::from)),
+                            ms(Some(f64::from(update.after_header_ms)))
+                        ),
+                    ))
+                    .child(row(
+                        palette,
+                        "Slow update · damage bounds",
+                        format!(
+                            "{} rects · {} × {}",
+                            update.rectangles, update.damage.width, update.damage.height
+                        ),
+                    ));
+            }
+            if let Some(paint) = self.paint_sample {
+                panel = panel
+                    .child(row(
+                        palette,
+                        "New images painted",
+                        format!("{:.1}/s", paint.hz),
+                    ))
+                    .child(row(
+                        palette,
+                        "Snapshot ready → paint",
+                        ms(paint.ready_to_paint_ms),
+                    ))
+                    .child(row(palette, "GPUI paint submission", ms(paint.submit_ms)))
+                    .child(row(
+                        palette,
+                        "Longest gap between paints",
+                        ms(paint.max_gap_ms),
+                    ));
+            }
+        } else {
+            panel = panel.child(
+                div()
+                    .text_color(rgb(palette.secondary))
+                    .child("Waiting for session statistics"),
+            );
+        }
+        let top = if toolbar && !self.toolbar_bottom {
+            62.
+        } else {
+            12.
+        };
+        let bottom = if toolbar && self.toolbar_bottom {
+            62.
+        } else {
+            12.
+        };
+        div()
+            .absolute()
+            .top(px(top))
+            .bottom(px(bottom))
+            .left_3()
+            .right_3()
+            .flex()
+            .justify_end()
+            .items_start()
+            .child(
+                panel.child(
+                    div()
+                        .pt_1()
+                        .text_color(rgb(palette.secondary))
+                        .child("Last sample · F9 to hide"),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+fn row(
+    palette: Palette,
+    label: &'static str,
+    value: impl Into<gpui::SharedString>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_color(rgb(palette.secondary))
+                .child(label),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .max_w(px(174.))
+                .text_right()
+                .child(value.into()),
+        )
+}
+
+fn ms(value: Option<f64>) -> String {
+    value.map_or_else(|| "—".into(), |value| format!("{value:.2} ms"))
+}
+
+fn security_name(value: u8) -> String {
+    let name = match SecurityType::from_wire(value) {
+        SecurityType::None => "None",
+        SecurityType::VncAuth => "VNC Auth",
+        SecurityType::AppleDh => "Apple DH",
+        SecurityType::AppleRsaSrp => "Apple RSA/SRP",
+        SecurityType::AppleSrp => "Apple SRP",
+        SecurityType::VeNCrypt => "VeNCrypt",
+        SecurityType::Tight => "Tight",
+        security => return format!("{security:?} ({value})"),
+    };
+    format!("{name} ({value})")
+}
+
+pub(super) fn encoding_name(value: i32) -> String {
+    match value {
+        encoding::RAW => "Raw",
+        encoding::COPY_RECT => "CopyRect",
+        encoding::RRE => "RRE",
+        encoding::HEXTILE => "Hextile",
+        encoding::ZLIB => "Zlib",
+        encoding::ZRLE => "ZRLE",
+        encoding::TIGHT => "Tight",
+        encoding::OPEN_H264 => "Open H.264",
+        _ => return value.to_string(),
+    }
+    .into()
+}

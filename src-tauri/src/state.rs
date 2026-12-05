@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use parking_lot::Mutex;
+use remote_session::DriverRegistry;
 use vnc_core::{ProtocolDriver, ProtocolKind, SessionHandle, SessionState, VncDriver};
 
 use crate::agent::AgentPlane;
@@ -229,28 +230,29 @@ pub struct UsedCredential {
 /// rather than panicking.
 pub struct ProtocolRegistry {
     pub boundary: Arc<boundary_driver::BoundaryDriver>,
-    drivers: Vec<Arc<dyn ProtocolDriver>>,
+    drivers: DriverRegistry,
 }
 
 impl ProtocolRegistry {
     pub fn new(host_keys: Arc<Mutex<ssh_transport::HostKeyStore>>) -> Self {
         let boundary = Arc::new(boundary_driver::BoundaryDriver::default());
+        let drivers: [Arc<dyn ProtocolDriver>; 4] = [
+            boundary.clone(),
+            Arc::new(VncDriver::new()),
+            Arc::new(rdp_core::RdpDriver::new()),
+            // SSH is the only driver that needs anything from the shell
+            // to construct: its trust decision reads the shared pin
+            // store, so it cannot make its own.
+            Arc::new(ssh_core::SshDriver::new(host_keys)),
+        ];
         Self {
-            boundary: boundary.clone(),
-            drivers: vec![
-                boundary,
-                Arc::new(VncDriver::new()),
-                Arc::new(rdp_core::RdpDriver::new()),
-                // SSH is the only driver that needs anything from the shell
-                // to construct: its trust decision reads the shared pin
-                // store, so it cannot make its own.
-                Arc::new(ssh_core::SshDriver::new(host_keys)),
-            ],
+            boundary,
+            drivers: DriverRegistry::new(drivers),
         }
     }
 
     pub fn get(&self, kind: ProtocolKind) -> Option<&Arc<dyn ProtocolDriver>> {
-        self.drivers.iter().find(|d| d.kind() == kind)
+        self.drivers.get(kind)
     }
 }
 

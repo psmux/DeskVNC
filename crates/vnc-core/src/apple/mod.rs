@@ -24,6 +24,7 @@ pub mod record;
 pub mod select;
 pub mod wire;
 
+use remote_core::AppleEncodingPreference;
 use tokio::io::AsyncReadExt;
 use vnc_transport::BoxedStream;
 
@@ -155,14 +156,33 @@ pub fn session_encodings() -> Vec<i32> {
 /// display first thing, as this client did before it learned to share the
 /// real screens. Without it a separate session has nothing to show.
 pub fn opening_messages(width: u16, height: u16, virtual_display: bool) -> Vec<Vec<u8>> {
+    opening_messages_with_encoding(
+        width,
+        height,
+        virtual_display,
+        AppleEncodingPreference::default(),
+    )
+}
+
+/// Open the encrypted session with the selected encoding offer.
+pub fn opening_messages_with_encoding(
+    width: u16,
+    height: u16,
+    virtual_display: bool,
+    preference: AppleEncodingPreference,
+) -> Vec<Vec<u8>> {
     let full = Rect::new(0, 0, width, height);
     let mut out = Vec::with_capacity(5);
     if virtual_display {
         let (w, h) = virtual_display_size(width, height);
         out.push(wire::set_display_configuration(w, h, 0));
     }
+    let mut encodings = session_encodings();
+    if preference == AppleEncodingPreference::ZrleWithoutZlib {
+        encodings.retain(|encoding| *encoding != std_enc::ZLIB);
+    }
     out.extend([
-        crate::proto::messages::set_encodings(&session_encodings()),
+        crate::proto::messages::set_encodings(&encodings),
         crate::proto::messages::framebuffer_update_request(false, full).to_vec(),
         wire::auto_framebuffer_update(full).to_vec(),
         wire::auto_pasteboard(true).to_vec(),

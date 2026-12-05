@@ -663,3 +663,21 @@ pub static NAMED_KEYS: &[NamedKey] = &[
         scancode: 0x49,
     },
 ];
+
+/// Unicode codepoint -> keysym.
+///
+/// ASCII printable and Latin-1 high range map directly (keysym == codepoint);
+/// a handful of control characters map to their TTY keysyms; everything else
+/// uses the `0x01000000 + codepoint` rule (PRD/06 §2.1).
+pub fn char_to_keysym(c: char) -> u32 {
+    let cp = c as u32;
+    match cp {
+        0x20..=0x7e | 0xa0..=0xff => cp,
+        0x08 => 0xff08,
+        0x09 => 0xff09,
+        0x0a | 0x0d => 0xff0d,
+        0x1b => 0xff1b,
+        0x7f => 0xffff,
+        _ => 0x01000000 + cp,
+    }
+}

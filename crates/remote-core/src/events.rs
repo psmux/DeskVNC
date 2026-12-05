@@ -23,6 +23,11 @@ pub struct DecodedRect {
     pub payload: RectPayload,
 }
 
+/// Drop the H.264 decoder for the rectangle's context.
+pub const H264_RESET_CONTEXT: u32 = 1 << 0;
+/// Drop every H.264 decoder for the current connection.
+pub const H264_RESET_ALL_CONTEXTS: u32 = 1 << 1;
+
 #[derive(Debug, Clone)]
 pub enum RectPayload {
     /// Tightly packed RGBA8888, `rect.width * rect.height * 4` bytes.
@@ -34,7 +39,7 @@ pub enum RectPayload {
     Jpeg(Vec<u8>),
     /// Copy from elsewhere in the framebuffer.
     CopyRect { src_x: u16, src_y: u16 },
-    /// H.264 Annex-B data for the webview's `VideoDecoder` (PRD/02 §2.3).
+    /// H.264 Annex B data for the client's video decoder.
     ///
     /// `data` may be empty, a zero-length payload is a pure control message
     /// (apply `flags`, decode nothing).

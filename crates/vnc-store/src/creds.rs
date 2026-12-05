@@ -315,14 +315,17 @@ impl CredentialStore {
         let mut vault = vault;
         // Parked saves go in field by field over what the file already holds,
         // the same merge their callers would have done had the store been open.
-        let parked: Vec<(String, StoredCredentials)> = inner.parked.drain().collect();
-        let mut written = Vec::with_capacity(parked.len());
-        for (host_id, creds) in parked {
-            let merged = overlay(vault.entries.remove(&host_id), &creds);
+        let mut written = Vec::with_capacity(inner.parked.len());
+        for (host_id, creds) in &inner.parked {
+            let merged = overlay(vault.entries.remove(host_id), creds);
             vault.entries.insert(host_id.clone(), merged);
-            written.push(host_id);
+            written.push(host_id.clone());
         }
+        // A failed disk write must leave the pending saves available to retry.
         self.write_vault(&vault)?;
+        for (_, mut secret) in inner.parked.drain() {
+            secret.zeroize();
+        }
         inner.vault = Some(vault);
         written.sort();
         Ok(written)

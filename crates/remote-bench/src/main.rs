@@ -10,6 +10,7 @@
 //!
 //! # The measuring client. Start bench-stage on the host with
 //! # --control <this machine>:47800 first.
+//! remote-bench run --proto vnc --profile mac-mini
 //! remote-bench run --proto vnc --target 10.0.0.9:5900 [--password p]
 //! remote-bench run --proto rdp --target 10.0.0.9:3389 --user u --password p
 //! remote-bench run --proto boundary --target <invitation>|@host-output.log
@@ -25,6 +26,7 @@ mod fb;
 mod local;
 mod measure;
 mod negotiated;
+mod profile;
 mod stage;
 
 use anyhow::{Context, Result, bail};
@@ -96,8 +98,16 @@ where
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    negotiated::install();
+    if args.first().map(String::as_str) != Some("enroll") {
+        negotiated::install();
+    }
     match args.first().map(String::as_str) {
+        Some("enroll") => {
+            let name = arg(&args, "--profile").context("--profile requires a host name or ID")?;
+            let username = arg(&args, "--username-file").context("--username-file is required")?;
+            let password = arg(&args, "--password-file").context("--password-file is required")?;
+            profile::enroll_apple(&name, username.as_ref(), password.as_ref()).await
+        }
         Some("loopback") => {
             let (w, h) = size(&args);
             let offscreen = stage::Offscreen::new(w, h);
@@ -136,7 +146,7 @@ async fn main() -> Result<()> {
             // A local run reads a display, so it has nothing to dial.
             let mut target = match arg(&args, "--target") {
                 Some(t) => t,
-                None if arg(&args, "--proto").as_deref() == Some("local") => String::new(),
+                None if proto == "local" || flag(&args, "--profile") => String::new(),
                 None => anyhow::bail!("--target"),
             };
             // `@file` takes the invitation from a host's output, so a script
@@ -151,19 +161,20 @@ async fn main() -> Result<()> {
                     .to_owned();
             }
             let config = measure::Config::from_args(&args, &proto, target)?;
+            let peers = config.stage_peers().await?;
             let port: u16 = arg(&args, "--control")
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(47800);
             // Listen before connecting: over RDP to xrdp, the stage only
             // starts once the login the bench makes creates the desktop.
-            let listener = stage::Link::listen(port).await?;
+            let listener = stage::Link::listen(port, &peers).await?;
             let link = async move {
                 Ok(stage::Stage::Linked(
-                    stage::Link::accept(listener, Duration::from_secs(120)).await?,
+                    stage::Link::accept(listener, &peers, Duration::from_secs(120)).await?,
                 ))
             };
             measure::run(config, link).await
         }
-        _ => bail!("usage: remote-bench loopback | host | run (see the top of main.rs)"),
+        _ => bail!("usage: remote-bench enroll | loopback | host | run"),
     }
 }

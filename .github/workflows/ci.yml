@@ -34,8 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-            libssl-dev libdbus-1-dev pkg-config
+            libssl-dev libdbus-1-dev libfontconfig1-dev libx11-dev pkg-config
           # The DeskVNC Support app: xcb for X11 capture, PipeWire for Wayland
           # capture through the desktop portal, EGL and GBM for its GL window
           # and Wayland buffers, xkbcommon for input, and clang because
@@ -67,6 +66,8 @@ jobs:
         # break only surfaced during a release build.
         run: >
           cargo clippy
+          -p remote-session -p remote-input -p remote-terminal -p remote-video-decode -p remote-video-render -p remote-video-windows
+          -p deskvnc-contract-tests
           -p remote-core -p remote-pixel -p limb-core
           -p rdp-pdu -p rdp-codecs -p rdp-auth -p rdp-core
           -p vnc-core -p vnc-transport -p vnc-discovery
@@ -77,9 +78,21 @@ jobs:
           -p boundary-provision -p boundary-driver -p boundary -p app-update
           --all-targets -- -D warnings
 
+      - name: Check GPUI dependency boundaries
+        shell: bash
+        run: |
+          cargo tree --locked -p deskvnc-gpui --edges normal,build,dev --prefix none > "$RUNNER_TEMP/deskvnc-gpui-dependencies.txt"
+          if grep -Ei '^(tauri|wry|webkit|webview|javascriptcore|deskvncviewer|deskvnc-mobile)[a-z0-9_-]* ' "$RUNNER_TEMP/deskvnc-gpui-dependencies.txt"; then
+            exit 1
+          fi
+
+      - name: Check GPUI viewer
+        run: cargo check --locked -p deskvnc-gpui
+
       - name: Test
         run: >
           cargo test
+          -p deskvnc-contract-tests
           -p remote-core -p remote-pixel -p limb-core
           -p rdp-pdu -p rdp-codecs -p rdp-auth -p rdp-core
           -p vnc-core -p vnc-transport -p vnc-discovery
@@ -156,7 +169,7 @@ jobs:
         run: cargo clippy -p vnc-transport -p rdp-core --features vnc-transport/legacy-tls,rdp-core/legacy-tls --all-targets -- -D warnings
 
   frontend:
-    name: Frontend
+    name: Released viewer UI
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
