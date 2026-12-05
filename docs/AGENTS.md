@@ -60,8 +60,8 @@ DeskVNCViewer if it is closed.
 `dvv` starts the app only when an agent asks for something the app alone has:
 `dvv_hosts`, `dvv_open` or `dvv_group_open` (and `dvv hosts` and `dvv open` in
 a shell). It starts it minimised, without taking focus, at most once per `dvv`
-process. Starting `dvv mcp`, `initialize`, `tools/list`, `dvv_limbs` and every
-call on a limb never start it, so an MCP client that starts `dvv` with each
+process. Starting `dvv mcp`, `initialize`, `tools/list`, `dvv_connections` and every
+call on a connection never start it, so an MCP client that starts `dvv` with each
 session does not put a window on the screen, and a person who quits the app
 while an agent is connected sees it again only when that agent next asks for a
 machine. Set `DVV_NO_START=1` in the server's environment and `dvv` never
@@ -120,9 +120,9 @@ agent then runs `dvv open`, `dvv screen`, `dvv click` and the rest as shell
 commands. `dvv open` starts a small background holder so a machine stays open
 between commands, and `dvv screen` saves the picture to a file and prints its
 path (or writes it where `--out` says), which Pi's `read` tool opens as an
-image. A verb that names a limb already open in DeskVNCViewer starts the
-holder too, so `dvv limbs`, `dvv screen <limb>`, `dvv type <limb>` and
-`dvv key <limb>` work as separate commands with no `dvv open` at all. Each
+image. A verb that names a connection already open in DeskVNCViewer starts the
+holder too, so `dvv connections`, `dvv screen <connection>`, `dvv type <connection>` and
+`dvv key <connection>` work as separate commands with no `dvv open` at all. Each
 `dvv` binary has its own holder, so a `dvv` left running from before an
 upgrade never answers for the new one.
 
@@ -232,7 +232,7 @@ async with stdio_client(params) as (read, write):
     async with ClientSession(read, write) as session:
         await session.initialize()
         tools = await session.list_tools()
-        limbs = await session.call_tool("dvv_limbs", {})
+        connections = await session.call_tool("dvv_connections", {})
 ```
 
 With PydanticAI, the same two shapes are `MCPServerStdio(command, args=[...])`
@@ -257,10 +257,10 @@ holds the sessions, the keychain and the windows the agent drives.
 
 ### Several machines at once
 
-Every open machine is its own limb with its own lease, so an agent runs as
+Every open machine is its own connection with its own lease, so an agent runs as
 many loops as it has machines. For the same action across a set,
 `dvv_group_open` returns a `groupId`, `dvv_group_run` runs one action on every
-member concurrently and reports each outcome separately, and any single limb
+member concurrently and reports each outcome separately, and any single connection
 tool takes `groupId` plus `member` to address one of them. `dvv_group_close`
 ends the set.
 
@@ -282,12 +282,18 @@ Four calls. Open, take the wheel, look, act.
 
 ```jsonc
 dvv_hosts   {}
-dvv_open    {"hostId": "<id>", "perceive": true}   // -> limbId, size, state
-dvv_control {"limbId": "...", "action": "acquire"}
-dvv_screen  {"limbId": "...", "form": "full", "scale": 0.25}
-dvv_click   {"limbId": "...", "x": 700, "y": 400, "generation": 1}
-dvv_type    {"limbId": "...", "text": "notepad", "wpm": 3000}
+dvv_open    {"hostId": "<id>", "perceive": true}   // -> connectionId, size, state
+dvv_control {"connectionId": "...", "action": "acquire"}
+dvv_screen  {"connectionId": "...", "form": "full", "scale": 0.25}
+dvv_click   {"connectionId": "...", "x": 700, "y": 400, "generation": 1}
+dvv_type    {"connectionId": "...", "text": "notepad", "wpm": 3000}
 ```
+
+A connection used to be called a limb. The older names still work for now:
+`dvv_limbs` (and `dvv limbs` in a shell) answers though it is no longer
+listed, `limbId` is read wherever `connectionId` is, and results carry
+`limbId` and `limb_id` beside the new id fields. Move scripts to the new names;
+the old ones go away in a later release.
 
 Measured on a 1920x1080 Windows desktop over a LAN: attach 4 ms, acquire and
 `dvv_status` about 1 ms, a screenshot 25 ms at `scale: 0.25` and 70 ms at full
@@ -296,7 +302,7 @@ size, and one observe-then-act cycle 19 ms, which is about 52 actions a second.
 unless you need to read small text, and raise `wpm` when you want throughput
 rather than human-looking typing.
 
-Machines are independent. Each is its own limb with its own lease, so N
+Machines are independent. Each is its own connection with its own lease, so N
 machines are N concurrent loops from one agent. Input travels over the
 protocol to the remote, so the local mouse and keyboard are never involved and
 the viewer can be minimised while a person works on their own machine.
@@ -305,7 +311,7 @@ the viewer can be minimised while a person works on their own machine.
 
 1. **One long-lived peer, not one process per call.** An attachment belongs to
    the connection that made it. `dvv mcp --stdio` spawned per command attaches
-   and detaches each time, so the limb from the last call is gone by the next
+   and detaches each time, so the connection from the last call is gone by the next
    one. Hold one peer for the whole task.
 2. **Read the geometry generation and pass it back.** Anything carrying a
    coordinate is fenced. `dvv_screen` and `dvv_status` report
@@ -315,12 +321,12 @@ the viewer can be minimised while a person works on their own machine.
 3. **Look before you type, and you do not have to pass anything back.**
    `dvv_type` and `dvv_key` are refused with `SCREEN_CHANGED` when something
    window-sized has repainted since your last `dvv_screen`, and refused outright
-   on a limb you have never read at all. A keystroke carries no coordinate, so
+   on a connection you have never read at all. A keystroke carries no coordinate, so
    it lands wherever focus is, and focus moves when a dialog or an application
    appears: this is the fence that stops an agent typing into a text editor that
    came up holding somebody's file with all of it selected. One `dvv_screen`
    clears it, `dvv_status` does not (it reads no pixels), and there is no
-   override. Terminal limbs are not fenced, because a PTY echoes what it is sent
+   override. Terminal connections are not fenced, because a PTY echoes what it is sent
    into a stream you read back.
 
    "Window-sized" is measured in pixels that actually changed, in 64 pixel

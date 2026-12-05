@@ -10,6 +10,26 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Changed
+
+* Agents now see a "connection" where they used to see a "limb": one open,
+  live link from DeskVNCViewer to a machine. A saved machine is still a host.
+  The tool is `dvv_connections` and every tool takes `connectionId`. In a
+  shell the command is `dvv connections`. Tool descriptions, messages, hints
+  and the server's instructions say connection too.
+* The old names keep working for a couple of releases so scripts do not
+  break. `dvv_limbs` still answers but is no longer in the tool list, and
+  `dvv limbs` still runs. `limbId` is still accepted; a call that gives
+  `connectionId` and `limbId` naming different connections is refused.
+  Results carry `connectionId` (and `connection_id` in observations and
+  cards) beside the old `limbId` and `limb_id`, with the same value.
+  `dvv_limbs` still returns its list under `limbs`, and `dvv_open` still
+  returns its card under `limb`.
+* The error codes `LIMB_GONE` and `TOO_MANY_LIMBS` keep their names, since
+  clients match on them. Only their messages changed. The socket protocol
+  between `dvv` and the app is unchanged, so an older `dvv` and a newer app
+  (or the reverse) still work together.
+
 ## [0.36.13] (2026-12-05)
 
 ### Added
