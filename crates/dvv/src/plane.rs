@@ -2797,6 +2797,8 @@ fn encode_command(command: &ClientCommand) -> Option<serde_json::Value> {
         | ClientCommand::TrustCertificate { .. }
         | ClientCommand::ReconnectNow
         | ClientCommand::Disconnect => return None,
+        // Apple display, quality, and scroll commands belong to the viewer.
+        ClientCommand::Apple(_) => return None,
         // `00 R28`: an agent intent the driver serves natively. It does not go
         // on `limb.command` at all, because that method answers "delivered"
         // and an intent's answer is the whole point of sending it. [`relay`]
