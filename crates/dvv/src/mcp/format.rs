@@ -51,7 +51,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// happened in words, not restate the JSON. `structured` is the same object in
 /// both places, which is the specification's own recommendation and costs
 /// nothing.
-pub fn ok(summary: impl Into<String>, structured: Value) -> Value {
+pub fn ok(summary: impl Into<String>, mut structured: Value) -> Value {
+    alias_ids(&mut structured);
     let summary = summary.into();
     let trailer = serde_json::to_string_pretty(&structured).unwrap_or_else(|_| "{}".to_string());
     json!({
@@ -69,7 +70,7 @@ pub fn ok(summary: impl Into<String>, structured: Value) -> Value {
 /// function so that a call site names which one it is, and so a reviewer can
 /// grep for the tools that produce remote content: `dvv_screen`,
 /// `dvv_term_read`, `dvv_run`, `dvv_clipboard` with `get`, and `dvv_files` with
-/// `list`. It is deliberately not on `dvv_status` or `dvv_limbs`, whose fields
+/// `list`. It is deliberately not on `dvv_status` or `dvv_connections`, whose fields
 /// the plane produced.
 pub fn ok_remote(
     summary: impl Into<String>,
@@ -77,8 +78,9 @@ pub fn ok_remote(
     address: &str,
     protocol: &str,
     payload: &str,
-    structured: Value,
+    mut structured: Value,
 ) -> Value {
+    alias_ids(&mut structured);
     let summary = summary.into();
     let body = untrusted(origin, address, protocol, payload);
     let trailer = serde_json::to_string_pretty(&structured).unwrap_or_else(|_| "{}".to_string());
@@ -141,8 +143,9 @@ pub fn ok_remote_image(
     protocol: &str,
     note: &str,
     image: &RemoteImage,
-    structured: Value,
+    mut structured: Value,
 ) -> Value {
+    alias_ids(&mut structured);
     let summary = summary.into();
     let body = untrusted(origin, address, protocol, note);
     let trailer = serde_json::to_string_pretty(&structured).unwrap_or_else(|_| "{}".to_string());
@@ -160,6 +163,30 @@ pub fn ok_remote_image(
         ],
         "structuredContent": structured,
     })
+}
+
+/// Every connection id in a result, under its current name and its older one.
+///
+/// A connection used to be called a limb, and scripts parse `limbId` (and
+/// `limb_id` in the observation and the cards). So wherever one of those keys
+/// appears, `connectionId` (or `connection_id`) is added beside it with the same
+/// value. Only the id keys are doubled: nothing else in a result is renamed
+/// twice. Drop the old keys once the alias period is over.
+pub fn alias_ids(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (old, new) in [("limbId", "connectionId"), ("limb_id", "connection_id")] {
+                if let Some(id) = map.get(old).cloned() {
+                    map.entry(new.to_string()).or_insert(id);
+                }
+            }
+            for child in map.values_mut() {
+                alias_ids(child);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(alias_ids),
+        _ => {}
+    }
 }
 
 /// A tool execution error the model can self correct from.
@@ -257,11 +284,39 @@ mod tests {
 
     #[test]
     fn a_result_carries_the_json_twice_and_the_sentence_once() {
-        let result = ok("two limbs are attached", json!({ "limbs": 2 }));
+        let result = ok("two connections are open", json!({ "connections": 2 }));
         let text = result["content"][0]["text"].as_str().unwrap();
-        assert!(text.starts_with("two limbs are attached"));
+        assert!(text.starts_with("two connections are open"));
         assert!(text.contains("```dvv"));
-        assert_eq!(result["structuredContent"]["limbs"], 2);
+        assert_eq!(result["structuredContent"]["connections"], 2);
+    }
+
+    #[test]
+    fn every_connection_id_is_given_under_both_names() {
+        // Scripts written before the rename parse limbId and limb_id, so both
+        // stay beside the new names, at any depth, with the same value.
+        let result = ok(
+            "one connection",
+            json!({
+                "limbId": "lmb_vnc_0123456789ab_0",
+                "connections": [{ "limb_id": "lmb_ssh_0123456789ab_1", "host": "box" }],
+            }),
+        );
+        let structured = &result["structuredContent"];
+        assert_eq!(structured["connectionId"], "lmb_vnc_0123456789ab_0");
+        assert_eq!(structured["limbId"], "lmb_vnc_0123456789ab_0");
+        let card = &structured["connections"][0];
+        assert_eq!(card["connection_id"], "lmb_ssh_0123456789ab_1");
+        assert_eq!(card["limb_id"], "lmb_ssh_0123456789ab_1");
+        assert!(
+            card.get("connectionId").is_none(),
+            "only the matching spelling is added"
+        );
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("\"connectionId\""),
+            "the trailer carries it too"
+        );
     }
 
     #[test]

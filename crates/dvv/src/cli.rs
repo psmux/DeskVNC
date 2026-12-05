@@ -227,13 +227,13 @@ fn through_holder(tool: &str, arguments: &Value) -> Option<Result<Value, String>
     match crate::hold::spawn() {
         Ok(pid) => {
             eprintln!(
-                "started a dvv holder (pid {pid}) so this session outlives the command. Later dvv verbs go through it; it exits when the last limb is closed, or after {} minutes with no call.",
+                "started a dvv holder (pid {pid}) so this session outlives the command. Later dvv verbs go through it; it exits when the last connection is closed, or after {} minutes with no call.",
                 crate::hold::DEFAULT_IDLE.as_secs() / 60
             );
             crate::hold::call(tool, arguments)
         }
         Err(message) => {
-            eprintln!("{message}. Serving this open in process instead, so the limb ends when this command does.");
+            eprintln!("{message}. Serving this open in process instead, so the connection ends when this command does.");
             None
         }
     }
@@ -266,6 +266,8 @@ fn tool_call(args: &Args) -> Result<(String, Value), ToolError> {
             None => Value::Null,
         }
     };
+    // Sent as limbId, which every dvv accepts, so a holder started by an older
+    // dvv that is still running understands it.
     let with_limb = |mut object: Value, index: usize| -> Value {
         if let (Some(map), Value::String(id)) = (object.as_object_mut(), limb(index)) {
             map.insert("limbId".to_string(), json!(id));
@@ -278,6 +280,8 @@ fn tool_call(args: &Args) -> Result<(String, Value), ToolError> {
             "dvv_hosts".to_string(),
             json!({ "discovered": args.has("discovered") }),
         ),
+        "connections" => ("dvv_connections".to_string(), json!({})),
+        // The older name, kept working and left out of the usage text.
         "limbs" => ("dvv_limbs".to_string(), json!({})),
         "open" => {
             let target = args.at(0).ok_or_else(|| {
@@ -349,7 +353,7 @@ fn tool_call(args: &Args) -> Result<(String, Value), ToolError> {
         }
         "type" => {
             let text = args.at(1).ok_or_else(|| {
-                ToolError::bad_request("dvv type needs a limbId and the text to type")
+                ToolError::bad_request("dvv type needs a connectionId and the text to type")
             })?;
             let mut object = json!({ "text": text });
             if let Some(wpm) = args.flag("wpm").and_then(|w| w.parse::<u16>().ok()) {
@@ -359,7 +363,7 @@ fn tool_call(args: &Args) -> Result<(String, Value), ToolError> {
         }
         "key" => {
             let keys = args.at(1).ok_or_else(|| {
-                ToolError::bad_request("dvv key needs a limbId and a key name or chord")
+                ToolError::bad_request("dvv key needs a connectionId and a key name or chord")
             })?;
             ("dvv_key".to_string(), with_limb(json!({ "keys": keys }), 0))
         }
@@ -438,7 +442,7 @@ fn tool_call(args: &Args) -> Result<(String, Value), ToolError> {
             let command = args.positional[1..].join(" ");
             if command.is_empty() {
                 return Err(ToolError::bad_request(
-                    "dvv run needs a limbId and a command after --",
+                    "dvv run needs a connectionId and a command after --",
                 ));
             }
             let timeout = args
@@ -776,7 +780,7 @@ async fn selftest(args: &Args) -> i32 {
     let conversation = vec![
         json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": { "_meta": { "protocolVersion": crate::MCP_PROTOCOL_VERSION } } }),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "dvv_open", "arguments": { "hostId": "h_lab01", "perceive": true } } }),
-        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "dvv_limbs", "arguments": {} } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "dvv_connections", "arguments": {} } }),
     ];
 
     let expected = conversation.len();
@@ -851,7 +855,7 @@ async fn stop(args: &Args) -> i32 {
     let id = match args.at(0) {
         Some(id) => id,
         None => {
-            eprintln!("dvv stop needs a limbId. Run dvv limbs.");
+            eprintln!("dvv stop needs a connectionId. Run dvv connections.");
             return 2;
         }
     };
@@ -879,7 +883,7 @@ async fn stop(args: &Args) -> i32 {
         println!("{} is revoked. No grace window.", report.limb_id);
         println!("released, in order: {}", report.released.join(" then "));
         println!(
-            "{} intent(s) withdrawn. The limb itself is still open: stopping revokes the wheel, it does not close the machine.",
+            "{} intent(s) withdrawn. The connection itself is still open: stopping revokes the wheel, it does not close the machine.",
             report.cancelled.len()
         );
     }
@@ -922,7 +926,7 @@ async fn watch(args: &Args) -> i32 {
     }
     if !args.json {
         eprintln!(
-            "watching every limb on this plane. Nothing prints until something happens, which on an idle plane is correct rather than broken."
+            "watching every connection on this plane. Nothing prints until something happens, which on an idle plane is correct rather than broken."
         );
     }
     loop {
@@ -1028,7 +1032,7 @@ fn doctor(args: &Args) -> i32 {
         println!("Try the surface with no machine anywhere:");
         println!();
         println!("  {binary} selftest");
-        println!("  {binary} --fake limbs");
+        println!("  {binary} --fake connections");
     }
     if reachable {
         0
@@ -1210,42 +1214,43 @@ dvv, the agent plane for DeskVNCViewer.
   dvv version
 
   dvv hosts [--discovered]         saved machines, never a secret
-  dvv limbs                        every open limb
+  dvv connections                  every open connection, with the <id> that
+                                   the verbs below take
   dvv open <host|addr[:port]> [--protocol vnc|rdp|ssh] [--slot N] [--perceive]
-  dvv close <limbId>
-  dvv reconnect <limbId>           drop the connection and dial again
-  dvv status <limbId>              the full observation object
-  dvv signals <limbId>             which negotiated signals this session has
+  dvv close <id>
+  dvv reconnect <id>               drop the connection and dial again
+  dvv status <id>                  the full observation object
+  dvv signals <id>                 which negotiated signals this session has
 
-  dvv control acquire|release|status|yield|yield_status <limbId> [--reason ...] [--wait-ms 25000]
-  dvv stop <limbId>                revoke the wheel: keys released, no grace
+  dvv control acquire|release|status|yield|yield_status <id> [--reason ...] [--wait-ms 25000]
+  dvv stop <id>                    revoke the wheel: keys released, no grace
 
-  dvv click <limbId> <x> <y> [--action move|click|double|right|middle|drag|scroll]
-  dvv type <limbId> \"<text>\" [--wpm 3000]
-  dvv key <limbId> ctrl+alt+Delete
-  dvv screen <limbId> [--form full|region|damage-crop] [--scale 0.5] [--out file.png]
+  dvv click <id> <x> <y> [--action move|click|double|right|middle|drag|scroll]
+  dvv type <id> \"<text>\" [--wpm 3000]
+  dvv key <id> ctrl+alt+Delete
+  dvv screen <id> [--form full|region|damage-crop] [--scale 0.5] [--out file.png]
                                    saves the picture to a file and prints the path
-  dvv wait <limbId> --until screen-stable [--quiet 750] [--timeout 8000]
+  dvv wait <id> --until screen-stable [--quiet 750] [--timeout 8000]
 
-  dvv clip get|set <limbId> [\"<text>\"]
-  dvv term read <limbId>
-  dvv term send <limbId> \"<text>\" | --hex 03
-  dvv run <limbId> -- <command...>
+  dvv clip get|set <id> [\"<text>\"]
+  dvv term read <id>
+  dvv term send <id> \"<text>\" | --hex 03
+  dvv run <id> -- <command...>
 
   dvv group open <hostId...>       open several and address them together
   dvv group list|grow|shrink|close|run <groupId> ...
 
   dvv watch                        lease changes, intents and settlements, live
-  dvv hold [--idle 1800]           keep limbs open between commands. dvv open
-                                   starts one when none is running; it exits
-                                   when the last limb closes or after --idle
-                                   seconds with no call.
+  dvv hold [--idle 1800]           keep connections open between commands.
+                                   dvv open starts one when none is running;
+                                   it exits when the last one closes or after
+                                   --idle seconds with no call.
 
 Flags on everything:
   --json    the plane's own result object, unchanged. This is the contract;
             the human format is for humans and may change between releases.
-  --fake    run against a fake limb with no machine behind it, for seeing the
-            surface without the application.
+  --fake    run against a fake connection with no machine behind it, for
+            seeing the surface without the application.
 
 Exit codes: 0 success, 1 plane error, 2 bad usage, 3 policy denied,
 4 lease not held, 5 timed out with nothing settled. dvv wait NEVER exits non
@@ -1307,7 +1312,7 @@ mod tests {
         // which fails only when somebody runs that verb.
         let names = manifest::names();
         for argv in [
-            vec!["limbs"],
+            vec!["connections"],
             vec!["hosts"],
             vec!["status", "lmb_x"],
             vec!["signals", "lmb_x"],
@@ -1326,6 +1331,18 @@ mod tests {
             let (tool, _) = tool_call(&args).expect("the verb parses");
             assert!(names.contains(&tool), "{tool} is not in the manifest");
         }
+    }
+
+    #[test]
+    fn limbs_is_still_a_verb_and_not_in_the_usage() {
+        // The older name keeps a script working. It calls the older tool
+        // name, which the server answers and tools/list leaves out.
+        let args = parse(&["limbs".to_string()]);
+        let (tool, _) = tool_call(&args).expect("the old verb parses");
+        assert_eq!(tool, "dvv_limbs");
+        assert!(USAGE.contains("dvv connections"));
+        assert!(!USAGE.contains("dvv limbs"));
+        assert!(!USAGE.contains("limbId"));
     }
 
     #[test]

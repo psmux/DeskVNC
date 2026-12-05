@@ -139,7 +139,7 @@ plain Python agents are covered in
 [the integration notes](docs/AGENTS.md#other-clients).
 
 Registering `dvv` does not open DeskVNCViewer. Starting the MCP server,
-`initialize`, `tools/list` and `dvv_limbs` leave it closed. When an agent calls
+`initialize`, `tools/list` and `dvv_connections` leave it closed. When an agent calls
 `dvv_hosts`, `dvv_open` or `dvv_group_open` and the app is not running, `dvv`
 starts it once, minimised and without taking focus, and waits for it. If you
 quit it afterwards it stays closed until an agent asks for one of those again.
@@ -150,13 +150,13 @@ The loop is four calls. Open a machine, take the wheel, look, act.
 
 ```jsonc
 dvv_hosts   {}                                    // what there is to open
-dvv_open    {"hostId": "<id>", "perceive": true}  // -> limbId, size, state
-dvv_control {"limbId": "...", "action": "acquire"}
-dvv_screen  {"limbId": "...", "form": "full", "scale": 0.25}
-dvv_click   {"limbId": "...", "x": 700, "y": 400, "generation": 1}
-dvv_screen  {"limbId": "...", "form": "damage-crop"}  // look again
-dvv_type    {"limbId": "...", "text": "notepad", "wpm": 3000}
-dvv_key     {"limbId": "...", "keys": "meta+r"}
+dvv_open    {"hostId": "<id>", "perceive": true}  // -> connectionId, size, state
+dvv_control {"connectionId": "...", "action": "acquire"}
+dvv_screen  {"connectionId": "...", "form": "full", "scale": 0.25}
+dvv_click   {"connectionId": "...", "x": 700, "y": 400, "generation": 1}
+dvv_screen  {"connectionId": "...", "form": "damage-crop"}  // look again
+dvv_type    {"connectionId": "...", "text": "notepad", "wpm": 3000}
+dvv_key     {"connectionId": "...", "keys": "meta+r"}
 ```
 
 The rest has the same shape: `dvv_files` for transfers, `dvv_clipboard`,
@@ -192,7 +192,7 @@ Windows desktop on a LAN:
 | one observe then act cycle | **19 ms, about 52 actions per second** |
 | `dvv_type` throughput at `wpm: 12000` | 447 characters per second |
 
-Every machine is its own limb with its own lease, so ten machines are ten
+Every machine is its own connection with its own lease, so ten machines are ten
 independent loops. One agent holding two desktops and typing a different sum
 into a calculator on each finished both in 0.95 seconds. The local mouse and
 keyboard are never involved: input goes over the protocol, the window can be
@@ -200,8 +200,8 @@ minimised, and you carry on using your own computer.
 
 Four rules the plane enforces, worth reading once rather than debugging later:
 
-1. Attach before you act. A limb id belongs to the connection that opened it, so
-   use one long lived peer for a task rather than a new process per call.
+1. Attach before you act. A connection id belongs to the process that opened
+   it, so use one long lived peer for a task rather than a new process per call.
 2. Coordinates are fenced. Clicks carry a `generation` read from `dvv_screen`,
    and a click computed against a stale screen is refused instead of landing
    somewhere unintended.

@@ -62,7 +62,7 @@ pub const FORBIDDEN_FIELDS: &[&str] = &[
 /// suggest the fields differ when they do not: the plane is not handed the
 /// session event stream, so none of them can resolve yet.
 pub const NO_EVENT_STREAM: &str =
-    "the plane is not subscribed to this limb's session event stream in this build, so nothing has arrived; the shell owns that stream and a second subscriber would be a second opinion about the limb's state";
+    "the plane is not subscribed to this connection's session event stream in this build, so nothing has arrived; the shell owns that stream and a second subscriber would be a second opinion about the connection's state";
 
 /// A rectangle, in the one coordinate space this limb has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

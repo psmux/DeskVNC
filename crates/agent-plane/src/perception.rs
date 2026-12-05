@@ -356,7 +356,7 @@ impl Observatory {
         let Some(damage) = source.damage() else {
             return Err(Refusal::limb(
                 RefusalCode::NotReady,
-                "no damage has arrived on this limb yet, and an absence of damage is not evidence the screen is still: a server whose damage tracking cannot be trusted sends nothing either",
+                "no damage has arrived on this connection yet, and an absence of damage is not evidence the screen is still: a server whose damage tracking cannot be trusted sends nothing either",
             ));
         };
         Ok(Observation::Damage {
@@ -597,7 +597,7 @@ impl FrameSource for MirrorSource {
                         (f32::from(edge) * s).round().max(1.0) as u32
                     }
                     None => return Err(PerceptionUnavailable(
-                        "no mirror is attached to this limb, so there is no size for a scale to be relative to".to_string(),
+                        "no mirror is attached to this connection, so there is no size for a scale to be relative to".to_string(),
                     )),
                 };
                 agent_perception::ReadRequest {
@@ -634,7 +634,7 @@ impl FrameSource for MirrorSource {
         let mut log = crate::registry::lock(&self.damage);
         let Some(bounds) = slot.get().map(agent_perception::Mirror::bounds) else {
             return Err(PerceptionUnavailable(
-                "no mirror is attached to this limb, so there is nothing for a damage crop to be a crop of".to_string(),
+                "no mirror is attached to this connection, so there is nothing for a damage crop to be a crop of".to_string(),
             ));
         };
 

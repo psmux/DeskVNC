@@ -413,7 +413,7 @@ impl LimbRegistry {
         if !missing.is_empty() {
             return Err(PlaneError::MissingCapability {
                 grant: grant.id().to_string(),
-                operation: "attaching a limb",
+                operation: "attaching a connection",
                 missing: missing.iter().map(ToString::to_string).collect(),
             });
         }
@@ -514,7 +514,7 @@ impl LimbRegistry {
         if !missing.is_empty() {
             return Err(PlaneError::MissingCapability {
                 grant: grant.id().to_string(),
-                operation: "detaching a limb",
+                operation: "detaching a connection",
                 missing: missing.iter().map(ToString::to_string).collect(),
             });
         }
