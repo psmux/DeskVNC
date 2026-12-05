@@ -452,8 +452,10 @@ impl Viewer {
         Ok(())
     }
 
-    pub fn display_input(&self) -> Input {
-        Input::new(self.handle.clone())
+    pub fn remote_cursor(&self) -> Option<RemoteCursor> {
+        self.show_remote_cursor
+            .then(|| self.presentation.cursor.clone())
+            .flatten()
     }
 
     pub fn active_display(&self) -> Option<u32> {

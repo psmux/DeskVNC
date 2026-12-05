@@ -100,6 +100,48 @@ async fn a_vnc_peer_can_send_raw_and_copy_rect_when_h264_is_advertised() {
 }
 
 #[tokio::test]
+async fn resize_inside_an_update_discards_rectangles_for_the_previous_desktop() {
+    let (session, mut events, mut server) = fixture_session(QualityPreset::High);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let serve = async {
+            handshake(&mut server, (2, 1)).await;
+            server.write_all(&[0, 0, 0, 3]).await.unwrap();
+            write_rect(&mut server, Rect::new(0, 0, 1, 1), encoding::RAW).await;
+            server.write_all(&[7, 5, 3, 0]).await.unwrap();
+            write_rect(
+                &mut server,
+                Rect::new(0, 0, 4, 1),
+                encoding::PSEUDO_DESKTOP_SIZE,
+            )
+            .await;
+            write_rect(&mut server, Rect::new(3, 0, 1, 1), encoding::RAW).await;
+            server.write_all(&[2, 4, 6, 0]).await.unwrap();
+        };
+        let consume = async {
+            let mut size = (0, 0);
+            loop {
+                match events.recv().await.expect("resized framebuffer") {
+                    SessionEvent::DesktopResize { width, height } => size = (width, height),
+                    SessionEvent::FramebufferUpdate { rects, damage } => {
+                        assert_eq!(size, (4, 1));
+                        assert_eq!(damage, Rect::new(3, 0, 1, 1));
+                        assert_eq!(rects.len(), 1);
+                        assert_eq!(rects[0].rect, damage);
+                        break;
+                    }
+                    SessionEvent::Error(message) => panic!("VNC error: {message}"),
+                    _ => {}
+                }
+            }
+        };
+        tokio::join!(serve, consume);
+    })
+    .await
+    .expect("mock VNC resize timed out");
+    session.shutdown();
+}
+
+#[tokio::test]
 async fn adaptive_copy_tiles_reach_the_framebuffer_in_wire_order() {
     use super::vnc_apple_codecs_contract::{mvs_full, mvs_tables, wire_body};
 

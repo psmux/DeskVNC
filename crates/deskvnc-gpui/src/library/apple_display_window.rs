@@ -78,7 +78,7 @@ impl Library {
                 let _ = handle.update(cx, |_, window, _| crate::activate_existing_window(window));
                 continue;
             }
-            let input = self.tabs.sessions[&session].viewer.display_input();
+            let input = self.tabs.sessions[&session].viewer.input.new_view();
             let title = format!("{name} · Display {}", index + 1);
             let owner = owner.clone();
             let handle = cx.open_window(
@@ -193,7 +193,7 @@ impl Render for DisplayWindow {
             Some((
                 frame,
                 display,
-                viewer.presentation.cursor.clone(),
+                viewer.remote_cursor(),
                 viewer.presentation.cursor_position,
                 viewer.can_enable_input(),
                 viewer.presentation.input_epoch,

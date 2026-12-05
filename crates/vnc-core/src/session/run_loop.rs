@@ -961,7 +961,10 @@ impl RunLoop {
                     self.send(&crate::apple::encoding_message(preference))
                         .await?;
                     // The Mac keeps its codec streams and sends a fresh display
-                    // announcement. Rearm after that announcement as well.
+                    // announcement, even when the size is unchanged.
+                    if let Some(session) = &mut self.apple {
+                        session.rearmed_after_announce = false;
+                    }
                     self.arm_apple_updates().await?;
                     settings.apple_encoding = preference;
                     emit(
@@ -1380,7 +1383,30 @@ impl RunLoop {
                 let parsed =
                     pseudo::read_pseudo_rect(&mut read.reader, rect, enc, &pf, &mut read.decoder)
                         .await?;
+                let previous_size = (self.fb_width, self.fb_height);
+                let requests_full_picture = matches!(
+                    &parsed,
+                    PseudoRect::DesktopSize { .. } | PseudoRect::AppleLayout(_)
+                );
+                let selection_changed = match &parsed {
+                    PseudoRect::AppleLayout(layout) => self
+                        .apple
+                        .as_ref()
+                        .and_then(|apple| apple.layout.as_ref())
+                        .is_some_and(|previous| {
+                            previous.selected_display() != layout.selected_display()
+                        }),
+                    _ => false,
+                };
                 let last_rect = self.handle_pseudo(parsed, settings, events).await?;
+                if selection_changed
+                    || requests_full_picture && previous_size != (self.fb_width, self.fb_height)
+                {
+                    // The viewer already received the new geometry. Earlier
+                    // rectangles in this message belong to the previous view.
+                    rects.clear();
+                    damage = Rect::new(0, 0, 0, 0);
+                }
                 // Service input here too, not only after a data rect below.
                 // An update made entirely of pseudo rects (a cursor shape
                 // followed by LastRect is the common one, and a server that
@@ -1666,7 +1692,7 @@ impl RunLoop {
                     .map(|a| !std::mem::replace(&mut a.rearmed_after_announce, true))
                     .unwrap_or(false);
                 if apple_first || (self.apple.is_some() && changed) {
-                    // A Mac answers the SetEncodings that opens the session
+                    // A Mac answers the SetEncodings for the active view
                     // with this size announcement and marks a full update as
                     // due, but its screen capture for the display is not set
                     // up yet. The full request sent with the opening is then

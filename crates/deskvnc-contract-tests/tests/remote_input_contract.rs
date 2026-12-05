@@ -122,6 +122,45 @@ fn key_up_uses_the_keysym_sent_on_press() {
 }
 
 #[test]
+fn another_view_inherits_the_keyboard_mode_without_held_input() {
+    let (mut original, mut commands, _) = channel(8);
+    original.set_physical_keys(true);
+    original.enable().unwrap();
+    original.key("a", Some('a'), true).unwrap();
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        ClientCommand::SetViewOnly(false)
+    ));
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        ClientCommand::Key {
+            keycode: Some(0x1e),
+            down: true,
+            ..
+        }
+    ));
+
+    let mut other = original.new_view();
+    assert!(!other.active());
+    other.enable().unwrap();
+    other.key("a", Some('a'), false).unwrap();
+    other.key("a", Some('a'), true).unwrap();
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        ClientCommand::SetViewOnly(false)
+    ));
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        ClientCommand::Key {
+            keycode: Some(0x1e),
+            down: true,
+            ..
+        }
+    ));
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
 fn input_can_resume_after_focus_loss_without_replaying_held_keys() {
     let (mut input, mut commands, cancel) = channel(8);
     input.enable().unwrap();

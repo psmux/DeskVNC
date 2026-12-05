@@ -198,10 +198,7 @@ impl Library {
                     && u32::from(screen.y) + u32::from(screen.height) <= u32::from(height)
             })
         });
-        let cursor = viewer
-            .show_remote_cursor
-            .then(|| viewer.presentation.cursor.clone())
-            .flatten();
+        let cursor = viewer.remote_cursor();
         let position_from_server = viewer.presentation.cursor_position;
         let track_local = interactive && viewer.can_enable_input();
         let local_cursor = if interactive {

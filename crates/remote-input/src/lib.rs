@@ -284,6 +284,13 @@ impl Input {
         }
     }
 
+    /// Create an input controller for another view of this session.
+    pub fn new_view(&self) -> Self {
+        let mut input = Self::new(self.session.clone());
+        input.set_physical_keys(self.physical_keys);
+        input
+    }
+
     pub fn active(&self) -> bool {
         self.held.is_some()
     }

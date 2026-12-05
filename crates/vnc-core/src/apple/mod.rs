@@ -346,6 +346,14 @@ impl AppleSession {
     }
 
     pub(crate) fn receive_layout(&mut self, layout: wire::DisplayLayout) {
+        if self.layout.as_ref().is_some_and(|previous| {
+            previous.selected_display() != layout.selected_display()
+                || previous.sizes() != layout.sizes()
+                || previous.confirmed_scale() != layout.confirmed_scale()
+        }) {
+            // A new display or geometry may have reset the scale on the Mac.
+            self.last_scale = None;
+        }
         if self.pending_layout.is_some_and(|(change, _)| match change {
             LayoutChange::Display(id) => {
                 layout.selection.is_some() && layout.selected_display() == id
