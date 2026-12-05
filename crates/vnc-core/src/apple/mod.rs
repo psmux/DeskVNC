@@ -4,10 +4,9 @@
 //! the client sends a short cleartext prelude, the server answers it with a
 //! rekey that carries the session's AES key, and from then on every message
 //! in both directions travels inside the record layer in [`record`]. Inside
-//! it the client picks encodings, asks for the whole picture and then pulls
-//! changes with ordinary incremental update requests (see
-//! [`AppleSession::full_request_pending`] for why it does not rely on server
-//! pushed updates), and the server sends Apple's metadata rectangles and
+//! it the client picks encodings, asks for the whole picture, then receives
+//! changes through Apple pushes or ordinary incremental requests. The server
+//! sends Apple's metadata rectangles and
 //! messages, parsed in [`wire`], alongside ordinary RFB.
 //!
 //! ```text
@@ -24,7 +23,7 @@ pub mod record;
 pub mod select;
 pub mod wire;
 
-use remote_core::AppleEncodingPreference;
+use remote_core::{AppleEncodingPreference, AppleUpdateMode, VncOptions};
 use tokio::io::AsyncReadExt;
 use vnc_transport::BoxedStream;
 
@@ -142,8 +141,8 @@ pub fn session_encodings() -> Vec<i32> {
 }
 
 /// The messages that open the record layer: for a separate session its
-/// display configuration, then encodings, a full update request, the switch
-/// to server pushed updates, and clipboard sync. Each element is one message.
+/// display configuration, then encodings, a full update request, update
+/// delivery mode, and clipboard sync. Each element is one message.
 ///
 /// No SetDisplayConfiguration when sharing the Mac's own screen. A macOS 26
 /// Mac answers one by adding a virtual display for the session (its log:
@@ -171,23 +170,60 @@ pub fn opening_messages_with_encoding(
     virtual_display: bool,
     preference: AppleEncodingPreference,
 ) -> Vec<Vec<u8>> {
+    opening_messages_with_options(
+        width,
+        height,
+        virtual_display,
+        &VncOptions {
+            apple_encoding: preference,
+            ..VncOptions::default()
+        },
+    )
+}
+
+/// Open the encrypted session with its encoding offer and delivery mode.
+pub fn opening_messages_with_options(
+    width: u16,
+    height: u16,
+    virtual_display: bool,
+    options: &VncOptions,
+) -> Vec<Vec<u8>> {
     let full = Rect::new(0, 0, width, height);
     let mut out = Vec::with_capacity(5);
     if virtual_display {
         let (w, h) = virtual_display_size(width, height);
         out.push(wire::set_display_configuration(w, h, 0));
     }
-    let mut encodings = session_encodings();
-    if preference == AppleEncodingPreference::ZrleWithoutZlib {
-        encodings.retain(|encoding| *encoding != std_enc::ZLIB);
-    }
     out.extend([
-        crate::proto::messages::set_encodings(&encodings),
+        encoding_message(options.apple_encoding),
         crate::proto::messages::framebuffer_update_request(false, full).to_vec(),
-        wire::auto_framebuffer_update(full).to_vec(),
+        update_delivery_message(full, options.apple_update_mode).to_vec(),
         wire::auto_pasteboard(true).to_vec(),
     ]);
     out
+}
+
+/// Apple SetEncodings used both when opening and switching quality.
+pub fn encoding_message(preference: AppleEncodingPreference) -> Vec<u8> {
+    let mut encodings = session_encodings();
+    match preference {
+        AppleEncodingPreference::ZlibFirst => {}
+        AppleEncodingPreference::ZrleWithoutZlib => {
+            encodings.retain(|encoding| *encoding != std_enc::ZLIB);
+        }
+        AppleEncodingPreference::Thousands => encodings.insert(0, std_enc::APPLE_THOUSANDS),
+        AppleEncodingPreference::Auto => {
+            encodings.splice(0..0, [std_enc::APPLE_MVS, std_enc::APPLE_THOUSANDS]);
+        }
+    }
+    crate::proto::messages::set_encodings(&encodings)
+}
+
+pub(crate) fn update_delivery_message(rect: Rect, mode: AppleUpdateMode) -> [u8; 16] {
+    match mode {
+        AppleUpdateMode::Requests => wire::auto_framebuffer_update(rect),
+        AppleUpdateMode::Push => wire::auto_framebuffer_update_with_interval(rect, 0),
+    }
 }
 
 /// The size to ask for a separate session's display: the size the Mac gave
@@ -208,12 +244,21 @@ pub fn virtual_display_size(width: u16, height: u16) -> (u16, u16) {
 pub struct AppleStart {
     pub rekey: RekeyHandle,
     pub virtual_display: bool,
+    pub(crate) commands: Option<[u8; 16]>,
 }
 
 /// What the run loop keeps for an Apple session.
 #[derive(Debug, Clone)]
 pub struct AppleSession {
     pub rekey: RekeyHandle,
+    pub(crate) update_mode: AppleUpdateMode,
+    pub(crate) commands: Option<[u8; 16]>,
+    pub(crate) virtual_display: bool,
+    pub(crate) layout: Option<wire::DisplayLayout>,
+    pub(crate) viewer_density: f32,
+    pub(crate) desired_display: Option<Option<u32>>,
+    pending_layout: Option<(LayoutChange, std::time::Instant)>,
+    last_scale: Option<(Option<u32>, f32)>,
     /// Whether the full picture has been asked for again after the Mac
     /// announced its desktop. See the run loop's DesktopSize handling.
     pub rearmed_after_announce: bool,
@@ -226,13 +271,9 @@ pub struct AppleSession {
     /// A Mac keeps one update request, the last one it was sent, rather than
     /// the union of all of them: an incremental request sent behind a full
     /// one cancels the full picture, and a one pixel request narrows every
-    /// later update to that pixel. Nor does it push changes on its own after
-    /// AutoFrameBufferUpdate when the viewer shares its real displays (no
-    /// SetDisplayConfiguration): a macOS 26 Mac sent nothing after the first
-    /// picture for minutes while its clock and windows changed. So the
-    /// session pulls with ordinary incremental requests, one at a time, and
-    /// holds them back while a full request waits for its picture. Starts
-    /// true because the opening sends one.
+    /// later update to that pixel. Request mode holds back incremental requests
+    /// until this is cleared. Starts true because the opening asks for a full
+    /// picture in both modes.
     pub full_request_pending: bool,
     /// When the pending full request went out. A full request still
     /// unanswered after [`FULL_REQUEST_PATIENCE`] stops holding back the
@@ -248,6 +289,14 @@ impl AppleSession {
     pub fn new(rekey: RekeyHandle) -> Self {
         Self {
             rekey,
+            update_mode: AppleUpdateMode::Requests,
+            commands: None,
+            virtual_display: false,
+            layout: None,
+            viewer_density: 0.,
+            desired_display: None,
+            pending_layout: None,
+            last_scale: None,
             rearmed_after_announce: false,
             logical: None,
             full_request_pending: true,
@@ -257,6 +306,17 @@ impl AppleSession {
 
     /// Map a framebuffer position to the logical one the Mac expects.
     pub fn map_pointer(&self, x: u16, y: u16, fb: (u16, u16)) -> (u16, u16) {
+        if let Some(scale) = self
+            .layout
+            .as_ref()
+            .and_then(wire::DisplayLayout::confirmed_scale)
+            .filter(|scale| *scale < 1.)
+        {
+            return (
+                (f32::from(x) / scale).round() as u16,
+                (f32::from(y) / scale).round() as u16,
+            );
+        }
         match self.logical {
             Some((lw, lh)) if fb.0 > 0 && fb.1 > 0 && (lw, lh) != fb => (
                 ((x as u32 * lw as u32) / fb.0 as u32).min(lw.saturating_sub(1) as u32) as u16,
@@ -265,6 +325,83 @@ impl AppleSession {
             _ => (x, y),
         }
     }
+
+    fn supports(&self, message: u8) -> Option<bool> {
+        self.commands
+            .map(|commands| commands[usize::from(message / 8)] & (0x80 >> (message % 8)) != 0)
+    }
+
+    pub(crate) fn precise_scroll(&self) -> bool {
+        self.update_mode == AppleUpdateMode::Push && self.supports(0x17) == Some(true)
+    }
+
+    pub(crate) fn can_select(&self) -> bool {
+        self.update_mode == AppleUpdateMode::Push
+            && !self.virtual_display
+            && self.supports(0x0d) != Some(false)
+            && self
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.selection.is_some())
+    }
+
+    pub(crate) fn receive_layout(&mut self, layout: wire::DisplayLayout) {
+        if self.pending_layout.is_some_and(|(change, _)| match change {
+            LayoutChange::Display(id) => {
+                layout.selection.is_some() && layout.selected_display() == id
+            }
+            LayoutChange::Scale(wanted) => layout
+                .confirmed_scale()
+                .is_some_and(|scale| (scale - wanted).abs() < 0.001),
+        }) {
+            self.pending_layout = None;
+        }
+        self.layout = Some(layout);
+    }
+
+    pub(crate) fn next_layout_message(&mut self) -> Option<Vec<u8>> {
+        if self.update_mode != AppleUpdateMode::Push || self.virtual_display {
+            return None;
+        }
+        if self
+            .pending_layout
+            .is_some_and(|(_, sent)| sent.elapsed() < FULL_REQUEST_PATIENCE)
+        {
+            return None;
+        }
+        self.pending_layout = None;
+        let layout = self.layout.as_ref()?;
+        if self.can_select() {
+            if let Some(id) = self.desired_display.take() {
+                if layout.selected_display() != id
+                    && id.is_none_or(|id| layout.displays.iter().any(|d| d.id == id))
+                {
+                    self.pending_layout =
+                        Some((LayoutChange::Display(id), std::time::Instant::now()));
+                    return Some(wire::set_display(id).to_vec());
+                }
+            }
+        }
+        if self.supports(0x08) == Some(false) {
+            return None;
+        }
+        let scale = layout.viewer_scale(self.viewer_density)?;
+        let confirmed = layout.confirmed_scale()?;
+        let request = (layout.selected_display(), scale);
+        if (confirmed - scale).abs() < 0.001 || self.last_scale == Some(request) {
+            return None;
+        }
+        let message = wire::set_server_scaling(scale)?;
+        self.last_scale = Some(request);
+        self.pending_layout = Some((LayoutChange::Scale(scale), std::time::Instant::now()));
+        Some(message.to_vec())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LayoutChange {
+    Display(Option<u32>),
+    Scale(f32),
 }
 
 #[cfg(test)]

@@ -25,6 +25,32 @@ fn apply_and_read_back() {
 }
 
 #[test]
+fn bgra_snapshot_copies_full_width_or_cropped_rows() {
+    let mut framebuffer = Framebuffer::new(3, 3);
+    let pixels: Vec<_> = (0..9).flat_map(|i| [i, 42, 100 + i, 255]).collect();
+    framebuffer
+        .apply(&DecodedRect {
+            rect: Rect::new(0, 0, 3, 3),
+            payload: RectPayload::Rgba(pixels),
+        })
+        .unwrap();
+    let bgra = |indices: &[u8]| {
+        indices
+            .iter()
+            .flat_map(|&i| [100 + i, 42, i, 255])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        framebuffer.copy_bgra(Rect::new(0, 1, 3, 2)).unwrap(),
+        bgra(&[3, 4, 5, 6, 7, 8])
+    );
+    assert_eq!(
+        framebuffer.copy_bgra(Rect::new(1, 0, 1, 3)).unwrap(),
+        bgra(&[1, 4, 7])
+    );
+}
+
+#[test]
 fn apply_clips_out_of_bounds() {
     let mut fb = Framebuffer::new(4, 4);
     // Rect extends past the framebuffer on both axes, must not panic.
@@ -176,4 +202,46 @@ fn software_desktop_keeps_h264_contexts_independent_and_honors_both_resets() {
             .changed
     );
     assert_eq!(&desktop.framebuffer().as_rgba()[..4], &[0, 0, 0, 255]);
+}
+#[test]
+fn software_desktop_tiles_wide_frames_without_losing_cross_tile_pixels() {
+    use remote_core::{DecodedRect, Rect, RectPayload};
+    use remote_video_render::SoftwareDesktop;
+
+    let mut desktop = SoftwareDesktop::new(true);
+    for (width, height) in [(5120, 1440), (5120, 2880), (6016, 3384), (7680, 2160)] {
+        desktop.resize(width, height).unwrap();
+        let tiles = desktop.framebuffer().surface_tiles(1024);
+        assert_eq!(
+            tiles.iter().map(|tile| tile.visible.area()).sum::<usize>(),
+            usize::from(width) * usize::from(height)
+        );
+        assert!(tiles
+            .iter()
+            .all(|tile| tile.source.width <= 1024 && tile.source.height <= 1024));
+    }
+    assert!(desktop.resize(16384, 4096).is_err());
+    assert_eq!(
+        (
+            desktop.framebuffer().width(),
+            desktop.framebuffer().height()
+        ),
+        (7680, 2160)
+    );
+    let update = [
+        DecodedRect {
+            rect: Rect::new(0, 0, 2, 1),
+            payload: RectPayload::Rgba(vec![10, 20, 30, 255, 40, 50, 60, 255]),
+        },
+        DecodedRect {
+            rect: Rect::new(1021, 0, 2, 1),
+            payload: RectPayload::CopyRect { src_x: 0, src_y: 0 },
+        },
+    ];
+    assert!(desktop.apply(&update).changed);
+    let framebuffer = desktop.framebuffer();
+    let tiles = framebuffer.surface_tiles(1024);
+    let seam = [30, 20, 10, 255, 60, 50, 40, 255];
+    assert!(framebuffer.copy_bgra(tiles[0].source).unwrap()[1021 * 4..1023 * 4] == seam);
+    assert!(framebuffer.copy_bgra(tiles[1].source).unwrap()[..8] == seam);
 }

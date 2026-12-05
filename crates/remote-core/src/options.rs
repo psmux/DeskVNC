@@ -219,6 +219,9 @@ pub struct VncOptions {
     /// Encodings to offer when opening the Apple encrypted session.
     #[serde(skip)]
     pub apple_encoding: AppleEncodingPreference,
+    /// Delivery mode for encrypted Apple Screen Sharing sessions.
+    #[serde(skip)]
+    pub apple_update_mode: AppleUpdateMode,
 }
 
 impl Default for VncOptions {
@@ -230,15 +233,39 @@ impl Default for VncOptions {
             allow_insecure: false,
             mac_session: MacSessionChoice::Ask,
             apple_encoding: AppleEncodingPreference::default(),
+            apple_update_mode: AppleUpdateMode::default(),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppleUpdateMode {
+    #[default]
+    Requests,
+    Push,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum AppleEncodingPreference {
     #[default]
     ZlibFirst,
     ZrleWithoutZlib,
+    Thousands,
+    /// Ask the server for the first supported codec in the preferred order.
+    Auto,
+}
+
+impl AppleEncodingPreference {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "zlib" => Some(Self::ZlibFirst),
+            "zrle" => Some(Self::ZrleWithoutZlib),
+            "thousands" => Some(Self::Thousands),
+            "auto" | "adaptive" => Some(Self::Auto),
+            _ => None,
+        }
+    }
 }
 
 /// What to do when a Mac offers the choice between the screen of the person

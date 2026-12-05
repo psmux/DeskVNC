@@ -26,6 +26,9 @@ use super::{emit, emit_state};
 #[derive(Debug, Clone)]
 pub(crate) struct SessionSettings {
     pub quality: QualityPreset,
+    pub apple_encoding: remote_core::AppleEncodingPreference,
+    pub apple_display: Option<Option<u32>>,
+    pub apple_viewer_density: f32,
     pub view_only: bool,
     /// Repaint lossily-compressed regions at full quality once the screen
     /// stops changing (PRD/09 §3.2). Costs a little bandwidth after motion;
@@ -48,6 +51,12 @@ impl SessionSettings {
     pub fn from_options(options: &ConnectOptions) -> Self {
         Self {
             quality: options.quality,
+            apple_encoding: options
+                .vnc_options()
+                .map(|options| options.apple_encoding)
+                .unwrap_or_default(),
+            apple_display: None,
+            apple_viewer_density: 0.,
             view_only: options.view_only,
             lossless_refresh: options
                 .vnc_options()
@@ -410,8 +419,10 @@ async fn establish_once(
     // encrypted session starts. A Mac whose console belongs to the account
     // that logged in sends a plain name and no choice.
     let mut virtual_display = false;
+    let mut apple_commands = None;
     if apple_key.is_some() {
         if let Some(ext) = crate::apple::select::parse_extended_name(&server_init.name_bytes) {
+            apple_commands = Some(ext.capabilities);
             tracing::info!(
                 flags = format_args!("{:#x}", ext.flags),
                 "the Mac sent an extended ServerInit"
@@ -437,6 +448,7 @@ async fn establish_once(
         rekey = Some(crate::apple::AppleStart {
             rekey: handle,
             virtual_display,
+            commands: apple_commands,
         });
     }
 
@@ -1007,6 +1019,7 @@ pub(crate) async fn run_once(
     if let Some(crate::apple::AppleStart {
         rekey,
         virtual_display,
+        commands: apple_commands,
     }) = apple_rekey
     {
         // Inside Apple's record layer every write is one record, so each
@@ -1020,15 +1033,13 @@ pub(crate) async fn run_once(
             wire_format(quality_settings.pixel_format, settings.quality, &caps)
         };
         caps.pixel_format = Some(pf);
-        let preference = options
-            .vnc_options()
-            .map(|options| options.apple_encoding)
-            .unwrap_or_default();
-        let opening = crate::apple::opening_messages_with_encoding(
+        let mut vnc_options = options.vnc_options().cloned().unwrap_or_default();
+        vnc_options.apple_encoding = settings.apple_encoding;
+        let opening = crate::apple::opening_messages_with_options(
             server_init.width,
             server_init.height,
             virtual_display,
-            preference,
+            &vnc_options,
         );
         for msg in opening {
             write_half
@@ -1046,6 +1057,13 @@ pub(crate) async fn run_once(
         }
         write_half.flush().await.map_err(messages::map_eof)?;
         emit_state(events, SessionState::Connected).await?;
+        emit(
+            events,
+            SessionEvent::Protocol(remote_core::ProtocolEvent::AppleEncoding(
+                settings.apple_encoding,
+            )),
+        )
+        .await?;
         *connected_at = Some(Instant::now());
         let mut run_loop = RunLoop::new(
             reader,
@@ -1057,7 +1075,13 @@ pub(crate) async fn run_once(
             sent_counter,
             link_peak,
         );
-        run_loop.set_apple_session(crate::apple::AppleSession::new(rekey));
+        let mut apple_session = crate::apple::AppleSession::new(rekey);
+        apple_session.update_mode = vnc_options.apple_update_mode;
+        apple_session.virtual_display = virtual_display;
+        apple_session.commands = apple_commands;
+        apple_session.desired_display = settings.apple_display;
+        apple_session.viewer_density = settings.apple_viewer_density;
+        run_loop.set_apple_session(apple_session);
         let outcome = run_loop.run(settings, events, commands, cancel).await;
         remember_trust(options, run_loop.take_trusted());
         return outcome;

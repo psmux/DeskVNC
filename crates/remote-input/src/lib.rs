@@ -146,6 +146,13 @@ impl Viewport {
         }
     }
 
+    pub fn contains_remote(self, (x, y): (u16, u16)) -> bool {
+        x >= self.region_origin.0
+            && y >= self.region_origin.1
+            && x - self.region_origin.0 < self.region_size.0
+            && y - self.region_origin.1 < self.region_size.1
+    }
+
     pub fn frame_bounds(self) -> ((f32, f32), (f32, f32)) {
         self.remote_rect((0., 0.), self.desktop)
     }
@@ -171,6 +178,82 @@ impl Viewport {
             ),
             (f32::from(size.0) * x, f32::from(size.1) * y),
         )
+    }
+
+    /// Pan oversized axes based on the pointer's position in the viewport.
+    pub fn pan_to(mut self, origin: (f32, f32), size: (f32, f32), pointer: (f32, f32)) -> Self {
+        let axis = |start: f32, avail: f32, drawn: f32, point: f32, centered: f32| {
+            if drawn <= avail || !point.is_finite() || avail <= 0. {
+                return centered;
+            }
+            let fraction = ((point - start) / avail).clamp(0., 1.);
+            start - (drawn - avail) * fraction
+        };
+        self.origin.0 = axis(origin.0, size.0, self.size.0, pointer.0, self.origin.0);
+        self.origin.1 = axis(origin.1, size.1, self.size.1, pointer.1, self.origin.1);
+        self
+    }
+
+    /// Place a framebuffer region in a pane whose geometry was already resolved.
+    pub fn place_display(
+        origin: (f32, f32),
+        size: (f32, f32),
+        desktop: (u16, u16),
+        display: remote_core::AppleDisplayInfo,
+        fit: FrameFit,
+        display_scale: f32,
+    ) -> Option<Self> {
+        let r = display.backing;
+        Self::place_region(
+            origin,
+            size,
+            desktop,
+            Some(remote_core::ScreenInfo {
+                id: display.id,
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+                flags: 0,
+                primary: display.primary,
+            }),
+            fit,
+            display_scale,
+        )
+    }
+
+    /// Compose different-density displays in their logical desktop layout.
+    /// Each resulting viewport projects back into its own backing region.
+    pub fn mixed_density(
+        origin: (f32, f32),
+        size: (f32, f32),
+        desktop: (u16, u16),
+        displays: &[remote_core::AppleDisplayInfo],
+        fit: FrameFit,
+        zoom: f32,
+        pan: Option<(f32, f32)>,
+    ) -> Option<Vec<Self>> {
+        if !displays.iter().any(|d| d.density == 1.) || !displays.iter().any(|d| d.density > 1.) {
+            return None;
+        }
+        let points = displays
+            .iter()
+            .fold(remote_core::Rect::new(0, 0, 0, 0), |bounds, display| {
+                bounds.union(&display.points)
+            });
+        let overall = Self::place(origin, size, (points.width, points.height), fit, 1.)?.zoom(zoom);
+        let overall = pan.map_or(overall, |point| overall.pan_to(origin, size, point));
+        displays
+            .iter()
+            .map(|display| {
+                let d = display.points;
+                let (origin, size) = overall.remote_rect(
+                    (f32::from(d.x - points.x), f32::from(d.y - points.y)),
+                    (d.width, d.height),
+                );
+                Self::place_display(origin, size, desktop, *display, FrameFit::Fill, 1.)
+            })
+            .collect()
     }
 }
 
@@ -425,6 +508,23 @@ impl Input {
                     held.pointer = Some(point);
                 }
             }
+        }
+        Ok(())
+    }
+
+    pub fn apple_scroll(
+        &mut self,
+        (x, y): (u16, u16),
+        dx: f32,
+        dy: f32,
+    ) -> Result<(), TrySendFailed> {
+        if self.held.is_some() && dx.is_finite() && dy.is_finite() && (dx != 0. || dy != 0.) {
+            self.try_optional(ClientCommand::Apple(remote_core::AppleCommand::Scroll {
+                x,
+                y,
+                dx,
+                dy,
+            }))?;
         }
         Ok(())
     }

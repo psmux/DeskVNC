@@ -1,0 +1,162 @@
+use std::sync::Arc;
+
+use gpui::{px, Bounds, ContentMask, Pixels, RenderImage, Window};
+use image::{Frame, ImageBuffer};
+use remote_core::Rect;
+use remote_input::Viewport;
+use remote_video_render::{Framebuffer, SurfaceTile};
+
+// GPUI 0.2 has no portable per-window texture limit API. Keep each upload
+// within the common desktop texture budget and tile larger framebuffers.
+const MAX_TEXTURE_SIDE: u16 = 4096;
+const WIDE_DESKTOP_TILE_SIDE: u16 = 1024;
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ImageTile {
+    pub geometry: SurfaceTile,
+    pub image: Arc<RenderImage>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct FrameImage {
+    pub width: u16,
+    pub height: u16,
+    pub tiles: Vec<ImageTile>,
+}
+
+impl FrameImage {
+    pub fn from_framebuffer(
+        framebuffer: &Framebuffer,
+        previous: Option<&Self>,
+        damage: Rect,
+    ) -> (Self, usize) {
+        let (width, height) = (framebuffer.width(), framebuffer.height());
+        let edge = if width.max(height) <= MAX_TEXTURE_SIDE {
+            MAX_TEXTURE_SIDE
+        } else {
+            WIDE_DESKTOP_TILE_SIDE
+        };
+        let previous = previous.filter(|frame| frame.width == width && frame.height == height);
+        let mut copied = 0;
+        let tiles = framebuffer
+            .surface_tiles(edge)
+            .into_iter()
+            .enumerate()
+            .map(|(index, geometry)| {
+                if let Some(tile) =
+                    previous
+                        .and_then(|frame| frame.tiles.get(index))
+                        .filter(|tile| {
+                            damage.area() != 0
+                                && tile.geometry == geometry
+                                && geometry.source.intersect(&damage).area() == 0
+                        })
+                {
+                    return ImageTile {
+                        geometry,
+                        image: tile.image.clone(),
+                    };
+                }
+                let source = geometry.source;
+                let pixels = framebuffer.copy_bgra(source).expect("bounded surface tile");
+                copied += pixels.len();
+                let buffer = ImageBuffer::from_raw(
+                    u32::from(source.width),
+                    u32::from(source.height),
+                    pixels,
+                )
+                .expect("matching surface geometry");
+                ImageTile {
+                    geometry,
+                    image: Arc::new(RenderImage::new([Frame::new(buffer)])),
+                }
+            })
+            .collect();
+        (
+            Self {
+                width,
+                height,
+                tiles,
+            },
+            copied,
+        )
+    }
+
+    pub fn drop_images(&self, window: &mut Window) {
+        self.drop_replaced(None, window);
+    }
+
+    pub fn drop_replaced(&self, current: Option<&Self>, window: &mut Window) {
+        for (index, tile) in self.tiles.iter().enumerate() {
+            if current
+                .and_then(|frame| frame.tiles.get(index))
+                .is_none_or(|next| next.image != tile.image)
+            {
+                let _ = window.drop_image(tile.image.clone());
+            }
+        }
+    }
+
+    pub fn rgba(&self) -> anyhow::Result<Vec<u8>> {
+        let stride = usize::from(self.width) * 4;
+        let mut pixels = vec![0; stride * usize::from(self.height)];
+        for tile in &self.tiles {
+            let SurfaceTile { visible, source } = tile.geometry;
+            let src_stride = usize::from(source.width) * 4;
+            let data = tile
+                .image
+                .as_bytes(0)
+                .ok_or_else(|| anyhow::anyhow!("No image is available"))?;
+            let src_x = usize::from(visible.x - source.x) * 4;
+            let dst_x = usize::from(visible.x) * 4;
+            let count = usize::from(visible.width) * 4;
+            for y in visible.y..visible.y + visible.height {
+                let src = usize::from(y - source.y) * src_stride + src_x;
+                let dst = usize::from(y) * stride + dst_x;
+                pixels[dst..dst + count].copy_from_slice(&data[src..src + count]);
+            }
+        }
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        Ok(pixels)
+    }
+
+    pub fn paint(&self, viewport: Viewport, pane: Bounds<Pixels>, window: &mut Window) -> bool {
+        let clip_bounds = pane.intersect(&image_bounds(viewport.bounds()));
+        let mut painted = false;
+        for tile in &self.tiles {
+            let bounds_for = |rect: Rect| {
+                image_bounds(viewport.remote_rect(
+                    (f32::from(rect.x), f32::from(rect.y)),
+                    (rect.width, rect.height),
+                ))
+            };
+            let visible = bounds_for(tile.geometry.visible);
+            if !visible.intersects(&clip_bounds) {
+                continue;
+            }
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: clip_bounds.intersect(&visible),
+                }),
+                |window| {
+                    painted |= window
+                        .paint_image(
+                            bounds_for(tile.geometry.source),
+                            Default::default(),
+                            tile.image.clone(),
+                            0,
+                            false,
+                        )
+                        .is_ok();
+                },
+            );
+        }
+        painted
+    }
+}
+
+fn image_bounds(((x, y), (width, height)): ((f32, f32), (f32, f32))) -> Bounds<Pixels> {
+    Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(width), px(height)))
+}

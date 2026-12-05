@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gpui::RenderImage;
@@ -17,10 +17,15 @@ use remote_core::{
 use remote_input::{FrameFit, Input};
 use remote_session::{credentials::CredentialPrompt, facts::SessionFacts};
 use remote_terminal::{Frame as TerminalFrame, Terminal};
-use remote_video_render::{DesktopUpdate, Framebuffer, SoftwareDesktop};
+use remote_video_render::{DesktopUpdate, SoftwareDesktop};
 use tokio::{runtime::Runtime, sync::watch};
 
+use crate::frame_image::FrameImage;
 use crate::metrics::{ConnectionSample, PaintMeter, PaintSample, WorkMeter};
+
+// Apple Standard often pushes the strips of one capture as separate RFB
+// updates a few milliseconds apart. Bound the wait from the first update.
+const APPLE_PUSH_BATCH_WAIT: Duration = Duration::from_millis(4);
 
 #[derive(Clone)]
 pub struct TrustPrompt {
@@ -62,9 +67,11 @@ pub struct Presentation {
     pub state_since: Instant,
     pub desktop_name: Option<String>,
     pub status: String,
-    pub frame: Option<Arc<RenderImage>>,
+    pub frame: Option<Arc<FrameImage>>,
     pub terminal: Option<Arc<TerminalFrame>>,
     pub screens: Arc<[ScreenInfo]>,
+    pub apple_displays: Option<remote_core::AppleDisplayState>,
+    pub apple_encoding: Option<remote_core::AppleEncodingPreference>,
     pub cursor: Option<RemoteCursor>,
     pub cursor_position: Option<(u16, u16)>,
     pub boundary_route: Option<bool>,
@@ -93,6 +100,8 @@ impl Default for Presentation {
             frame: None,
             terminal: None,
             screens: Arc::from([]),
+            apple_displays: None,
+            apple_encoding: None,
             cursor: None,
             cursor_position: None,
             boundary_route: None,
@@ -143,6 +152,9 @@ pub struct Viewer {
     pub fit: FrameFit,
     pub zoom: f32,
     pub display: Option<u32>,
+    pub pan_edges: bool,
+    pub pan_pointer: Rc<Cell<Option<(f32, f32)>>>,
+    pub apple_viewer_density: Option<f32>,
     pub show_remote_cursor: bool,
     pub local_cursor: LocalCursor,
     pub toolbar_collapsed: bool,
@@ -183,6 +195,9 @@ impl Viewer {
             .is_some_and(|options| options.resolution.follows_window());
         let view_only = options.view_only;
         let kind = driver.kind();
+        let apple_push = options
+            .vnc_options()
+            .is_some_and(|options| options.apple_update_mode == remote_core::AppleUpdateMode::Push);
         let login_domain = options
             .credentials
             .domain
@@ -266,39 +281,40 @@ impl Viewer {
                     }
                 };
                 let Some(event) = event else { break };
-                let result = if let SessionEvent::FramebufferUpdate { rects, .. } = event {
+                let result = if let SessionEvent::FramebufferUpdate { rects, mut damage } = event {
                     let mut update = apply_measured(&mut desktop, &rects, &mut work);
-                    // Coalesce only contiguous updates. Resize and control
-                    // events are barriers. A count bound lets cancellation run
-                    // even if the driver keeps supplying frames.
-                    for _ in 1..16 {
-                        match events.try_recv() {
-                            Ok(SessionEvent::FramebufferUpdate { rects, .. }) => {
-                                let DesktopUpdate {
-                                    changed,
-                                    h264_painted,
-                                    h264_disabled,
-                                    ..
-                                } = apply_measured(&mut desktop, &rects, &mut work);
-                                update.changed |= changed;
-                                update.h264_painted |= h264_painted;
-                                update.h264_disabled |= h264_disabled;
-                            }
-                            Ok(event) => {
-                                pending = Some(event);
-                                break;
-                            }
-                            Err(_) => break,
-                        }
-                    }
+                    let wait = if apple_push
+                        && view.apple_encoding.is_some()
+                        && view.frame.as_ref().is_some_and(|frame| {
+                            damage.area() < usize::from(frame.width) * usize::from(frame.height)
+                        })
+                        && update.changed
+                    {
+                        APPLE_PUSH_BATCH_WAIT
+                    } else {
+                        Duration::ZERO
+                    };
+                    pending = remote_session::extend_frame_batch(
+                        &mut events,
+                        15,
+                        wait,
+                        |rects, next_damage| {
+                            damage = damage.union(&next_damage);
+                            let next = apply_measured(&mut desktop, rects, &mut work);
+                            update.changed |= next.changed;
+                            update.h264_painted |= next.h264_painted;
+                            update.h264_disabled |= next.h264_disabled;
+                        },
+                    ).await;
                     if update.changed {
                         let started = Instant::now();
-                        view.frame = Some(snapshot(desktop.framebuffer()));
+                        let (frame, copied) = FrameImage::from_framebuffer(desktop.framebuffer(), view.frame.as_deref(), damage);
+                        view.frame = Some(Arc::new(frame));
                         let ready = Instant::now();
                         view.frame_ready = Some(ready);
                         work.snapshot(
                             ready.duration_since(started),
-                            desktop.framebuffer().as_rgba().len(),
+                            copied,
                         );
                     }
                     if update.h264_disabled {
@@ -393,6 +409,9 @@ impl Viewer {
                 fit: FrameFit::default(),
                 zoom: 1.,
                 display: None,
+                pan_edges: false,
+                pan_pointer: Rc::new(Cell::new(None)),
+                apple_viewer_density: None,
                 show_remote_cursor: true,
                 local_cursor: LocalCursor::default(),
                 toolbar_collapsed: false,
@@ -430,6 +449,49 @@ impl Viewer {
 
     pub fn command(&self, command: ClientCommand) -> anyhow::Result<()> {
         self.handle.try_send(command)?;
+        Ok(())
+    }
+
+    pub fn display_input(&self) -> Input {
+        Input::new(self.handle.clone())
+    }
+
+    pub fn active_display(&self) -> Option<u32> {
+        match &self.presentation.apple_displays {
+            Some(layout) if layout.can_select => layout.selected,
+            _ => self.display,
+        }
+    }
+
+    pub fn display_choices(&self) -> Vec<(u32, u16, u16)> {
+        match self
+            .presentation
+            .apple_displays
+            .as_ref()
+            .filter(|layout| layout.can_select)
+        {
+            Some(layout) => layout
+                .displays
+                .iter()
+                .map(|display| (display.id, display.backing.width, display.backing.height))
+                .collect(),
+            None => self
+                .presentation
+                .screens
+                .iter()
+                .map(|screen| (screen.id, screen.width, screen.height))
+                .collect(),
+        }
+    }
+
+    pub fn update_apple_density(&mut self, density: f32) -> anyhow::Result<()> {
+        if self.presentation.apple_displays.is_some() && self.apple_viewer_density != Some(density)
+        {
+            self.command(ClientCommand::Apple(
+                remote_core::AppleCommand::SetViewerDensity(density),
+            ))?;
+            self.apple_viewer_density = Some(density);
+        }
         Ok(())
     }
 
@@ -600,6 +662,24 @@ fn apply_event(
             view.input_epoch = view.input_epoch.wrapping_add(1);
         }
         SessionEvent::ScreenLayout { screens } => view.screens = screens.into(),
+        SessionEvent::Protocol(ProtocolEvent::AppleDisplays(layout)) => {
+            if view
+                .apple_displays
+                .as_ref()
+                .is_some_and(|previous| previous.selected != layout.selected)
+            {
+                desktop.reset_connection();
+                if let Some((width, height)) = view.facts.size {
+                    desktop.resize(width, height)?;
+                }
+                view.frame = None;
+                view.input_epoch = view.input_epoch.wrapping_add(1);
+            }
+            view.apple_displays = Some(layout);
+        }
+        SessionEvent::Protocol(ProtocolEvent::AppleEncoding(mode)) => {
+            view.apple_encoding = Some(mode)
+        }
         SessionEvent::DesktopName(name) => view.desktop_name = Some(name),
         SessionEvent::CursorUpdate(shape) => view.cursor = RemoteCursor::new(shape),
         SessionEvent::CursorPosition { x, y } => view.cursor_position = Some((x, y)),
@@ -617,6 +697,8 @@ fn apply_event(
                     view.credentials_accepted = false;
                     view.nla = false;
                     view.screens = Arc::from([]);
+                    view.apple_displays = None;
+                    view.apple_encoding = None;
                     view.cursor = None;
                     view.cursor_position = None;
                     view.boundary_route = None;
@@ -654,6 +736,8 @@ fn apply_event(
                     // established. Surface an initial failure for correction.
                     anyhow::ensure!(view.connected, "{reason}");
                     desktop.reset_connection();
+                    view.apple_displays = None;
+                    view.apple_encoding = None;
                     view.metrics = None;
                     format!("{reason}. Retrying in {} s", next_retry_ms.div_ceil(1000))
                 }
@@ -745,18 +829,4 @@ fn apply_measured(
     let update = desktop.apply(rects);
     work.applied(update.changed, started.elapsed(), update.media_decode);
     update
-}
-
-fn snapshot(framebuffer: &Framebuffer) -> Arc<RenderImage> {
-    let mut pixels = framebuffer.as_rgba().to_vec();
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let buffer = ImageBuffer::from_raw(
-        u32::from(framebuffer.width()),
-        u32::from(framebuffer.height()),
-        pixels,
-    )
-    .expect("framebuffer dimensions match its backing store");
-    Arc::new(RenderImage::new([Frame::new(buffer)]))
 }

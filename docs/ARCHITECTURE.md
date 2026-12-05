@@ -230,14 +230,133 @@ flowchart LR
     Wire["RFB"] --> Driver["vnc-core / driver"]
     Driver -->|RGBA, JPEG, H.264, CopyRect| Framebuffer["remote-video-render / CPU framebuffer"]
     Framebuffer <-->|JPEG and H.264 to RGBA| Decode["remote-video-decode"]
-    Framebuffer -->|Full BGRA snapshot| Adapter["deskvnc-gpui / latest completed image"]
-    Adapter -->|Texture upload| View["GPUI / window"]
+    Framebuffer -->|BGRA snapshot of changed tiles| Adapter["deskvnc-gpui / latest completed image"]
+    Adapter -->|Upload changed textures| View["GPUI / window"]
 ```
 
-All server rectangles are applied in order. The window can skip completed
-snapshots when presentation lags. This baseline converts and uploads a full
-frame when the framebuffer changes and accepts frames up to 4096 pixels per
-axis. Audio output remains a separate migration step.
+All server rectangles are applied in order in one software framebuffer capped
+at 32 Mi pixels (128 MiB at four bytes per pixel). The window can skip
+completed snapshots when presentation lags. GPUI uses one image for desktops
+up to 4096 pixels per side. Larger desktops use 1024-pixel tiles with a
+one-pixel overlap for filtering. Only tiles that intersect damage are rebuilt.
+The cap on the size of one GPUI image is independent of the desktop size.
+
+### Apple Screen Sharing Standard encodings
+
+Preferences → Connections selects the encoding offer for new encrypted Apple
+Screen Sharing sessions. The desktop defaults to Auto, which offers 1011,
+1002, Zlib, ZRLE, CopyRect and Raw in that order. The server chooses from
+this list. Full offers Zlib first and Thousands offers 1002 first for
+explicit comparisons. See the [wire format measurements][apple-rfb].
+
+The GPUI viewer uses Apple's push delivery for encrypted sessions. It arms the
+whole desktop with `AutoFrameBufferUpdate` at interval zero on connect and
+after display announcements. It leaves the cadence of dirty regions and
+Adaptive refinements to the Mac. Full refresh remains available. The shared
+driver also supports request delivery for existing callers.
+
+On an established Apple push view, the desktop waits up to 4 ms for adjacent
+partial updates before taking a snapshot. A single Mac capture can arrive
+as several RFB updates with no shared frame marker. The short wait groups
+nearby strips without changing wire pacing. Other protocols still drain only
+updates already queued, and a control event ends either batch.
+
+The VNC driver owns negotiation and length-prefixed RFB framing. Thousands
+inflates RGB555 in its own connection-scoped zlib stream. The 1011 adapter
+passes Adaptive bodies to `remote-video-decode::apple_mvs`, which keeps the
+quantization tables, tile coefficients and cache for that connection. It
+emits ordered RGBA bands and copies to the same framebuffer used by other
+VNC encodings. A copy reads the shared framebuffer, including earlier
+rectangles in the same update. A decode error terminates the current
+connection so its partial codec state cannot carry into a reconnect.
+
+[apple-rfb]: https://github.com/andrewtheguy/zdesk/blob/1bfdb3ea6b82ef3fbd45ba90580962fd57f10ddb/docs/apple-vnc-889.md#apples-own-framebuffer-encodings
+
+#### Standard viewer parity
+
+This compares the current GPUI desktop with the documented and measured
+behavior of the macOS Standard client. Dynamic virtual-display resolution,
+system audio and HDR belong to [High Performance][apple-modes]. Test and
+source coverage establish each DeskVNC path. A matched live comparison is
+still required for perceptual equivalence.
+
+| Behavior | Native Screen Sharing Standard | DeskVNC desktop | Difference and reason |
+| --- | --- | --- | --- |
+| Physical desktop and repaint cadence | Shares the physical desktop and arms Apple push with interval zero. | Same delivery request in encrypted Apple sessions. The viewer applies strips in wire order and groups nearby partial updates before presentation. | The renderer still uploads a CPU snapshot. A matched workload is required to compare cadence, transients during a drag and input-to-paint latency. |
+| Full quality | Offers lossless Zlib first. | `Full (Zlib)` offers the same first encoding. | Compare actual-size pixels against the native client. Identical encoding alone does not establish identical presentation. |
+| Adaptive quality | Offers MVS and Thousands ahead of standard RFB encodings. Sends coarse tiles followed by refinements. | `Auto` offers those codecs. Contract tests exercise pixel reconstruction, refinements and tile copies. | Compare the sharpness reached after motion settles on the same display. |
+| Quality switch during a session | View menu switches Adaptive and Full in the active session. | Session and the floating toolbar offer Adaptive and Full. The driver sends the encoding list and rearms Apple push at an update boundary. Connection-scoped decoders keep their state. | Native-server checks for a switch in both directions during motion are pending. |
+| Display geometry | A counted v5 layout reports the transmitted framebuffer size, even if it is different from the main screen. | The parser uses those dimensions when the v5 header and count agree, with the older record-based interpretation for legacy layouts. | Covered with selected and combined display fixtures. Live comparison is pending. |
+| Physical monitor selection | `SetDisplay` selects one physical display or the combined desktop. The replying layout confirms the selection. | The display picker sends `SetDisplay` on supported Apple layouts, then follows the selection reported by the server and rearms push. | Display switching, hotplug and reconnect still need a native multi-display run. |
+| Combined and separate display views | The native client can show the combined desktop or place the physical displays in separate windows. | View → Displays opens separate windows backed by one Apple connection and one framebuffer. Each uses its display region. | Separate windows share the session's scale and zoom settings and can enter fullscreen independently. |
+| Retina and DPI | `SetServerScaling` scales on the Mac before encoding. For mixed densities the native client can compose display regions at their point sizes. | Supported layouts negotiate server scale from the GPUI window density. Combined views project logical regions back to their own backing pixels. | Verify mixed-density coordinate mapping and live monitor DPI changes against the native client. |
+| Large physical displays | Full may carry the native 5K or 6K framebuffer. | A pixel budget allows 5K, 6K and ultrawide desktops. GPUI uploads damaged tiles for surfaces wider or taller than 4096 pixels. | GPUI uses a conservative tile size. The backend's device-specific texture limits are not available through the current public GPUI API. |
+| Fit, actual size, zoom, fullscreen | Provides fit, full-size view, zoom and fullscreen. | Equivalent local controls exist. | Pixel mapping and interpolation still need a matched DPI comparison. |
+| Scrolling a larger viewport | The pointer can pan a larger remote screen in the modes offered by Display preferences. | Pointer-edge panning shares its viewport with drawing and input. | Compare pan speed and cursor alignment during movement in Actual Size and at higher zoom. |
+| Keyboard, pointer and wheel | Includes normal input, Mac key mapping and Apple's precise scrolling where supported. | Focus-gated keyboard and pointer input, remote cursor rendering, Apple precise scroll when advertised and RFB wheel events otherwise. | Live gesture, shortcut and modifier comparisons are pending. |
+| Observe and Request Control | Can observe without controlling, highlight the pointer location, and ask the remote user to grant control. | View Only suppresses local input. Login can separately ask to share an occupied Mac session. | Local input gating and initial session selection do not implement a mid-session control request or observe highlight. |
+| Text clipboard | Shared clipboard and manual copy/paste. | Manual send and receive, with per-host opt-in for local text synchronization. | The explicit opt-in is a privacy decision. The Apple session carries plain text through the shared clipboard contract. |
+| Images, rich pasteboard and dragging selections | Can share text and images or drag content across the screen sharing window. | Apple clipboard delivery extracts plain text. | Rich formats and drag/drop need typed clipboard data and the corresponding Apple transport and UI. |
+| Drag-and-drop files and folders | Can send items in either direction by dropping them into or out of the session window. | File Transfer is a separate SFTP flow. | It requires SSH access and does not implement Apple's in-session file transport. |
+| Direct connections and authentication | Network discovery, hostnames or addresses, and Mac credentials. | Nearby discovers `_rfb._tcp`. Quick Connect and saved hosts support direct VNC. The driver supports a Mac user account for sign-in and server-key verification for encrypted RFB. | The credential store and host trust prompts have platform-specific presentation. Direct connectivity is the equivalent workflow. |
+| Share the occupied screen | A user may grant a request to share or control their screen. | The Apple driver surfaces the occupied-session choice and waits for sharing to be granted where the server offers it. | Address-based session selection is covered by the Apple harness. Apple Account invitations and mid-session control requests are separate flows. |
+| Apple Account invitations and blocking | Can connect using an Apple Account and manage who may send sharing requests. | Direct address-based connections and the DeskVNC support workflow. | Apple Account routing, contact policy and invitations require Apple service integration outside direct Apple RFB. |
+| Saved connections, groups, tabs and toolbar | Remembers connections, supports connection groups, tabs, connection info and toolbar customization. | Library profiles and groups, tabs or windows, connection info and toolbar visibility. | The GPUI library and toolbar have their own presentation. The native toolbar editor and exact grouping behavior are separate UI parity work. |
+
+Validate Standard with the same Mac, physical display, route, quality and
+pixel mapping. Compare Full at actual size to establish a lossless reference.
+Compare Adaptive during a drag and after the screen settles. Replay identical
+decoded rectangles to compare framebuffer pixels independently of window
+scaling. The published layout descriptions disagree on some field offsets and
+rectangle semantics. The counted v5 form and legacy form are distinguished
+before interpreting geometry. Display selection and server scaling use the
+counted form and only apply confirmed geometry.
+
+#### Standard visual parity ledger
+
+This ledger tracks the move from Apple's Standard viewer to DeskVNC desktop.
+It covers image delivery, presentation and the controls that affect what the
+user sees. Request Control, shared clipboard improvements and file transfer
+are deferred. Apple Account integration is out of scope. High Performance
+remains separate from Standard.
+
+| Item | Work | Acceptance |
+| --- | --- | --- |
+| 1. Repeatable comparison | Use the same Mac, physical display, network route, quality and effective pixel mapping. Run the existing benchmark with the same Apple push delivery as GPUI. Compare each viewer in its own run so two viewers do not compete for the same host. | Retain a repeatable workload with a static text pattern, scrolling, fast window dragging and an idle settle period. Record source and displayed dimensions, update cadence, long gaps and input-to-visible latency for Full and Adaptive. Pair screenshots or recordings at the same effective scale. |
+| 2. Wide and high-resolution desktops | Replace the fixed 4096 desktop side limit in [`SoftwareDesktop`](../crates/remote-video-render/src/desktop.rs) with a checked pixel and memory budget. Choose texture sizes from the presentation backend's actual capabilities. Split the presentation surface when one texture cannot fit. Keep framebuffer coordinates and ordered copies across texture edges. | Present 5120 × 1440, 5120 × 2880, 6016 × 3384 and 7680 × 2160 at their received resolution on supported hardware. Verify updates and copies across texture boundaries. Decline unsupported sizes with a clear error while keeping allocation and queued frame memory bounded. |
+| 3. Physical display selection | Complete the `SetDisplay` path using the confirmed display ID and framebuffer size from Apple layouts. Populate the display menu from the Mac's display list and rearm push after a confirmed change. The counted v5 geometry parser and contract fixtures are already in place. | Switch between two physical displays and the combined desktop. The menu and pointer coordinates follow the confirmed layout. Reconnect and hotplug converge on an available display. |
+| 4. Retina and mixed densities | Add `SetServerScaling` for the supported physical display layouts. Apply the scale reported in the layout to both presentation and input. Compose mixed-density regions with the same point geometry as the native viewer. | Test 1× and 2× remote displays, mixed-density layouts and moving the local window between displays with different DPI. Text remains sharp at the intended scale and clicks land correctly at the edges of every region. |
+| 5. Full and Adaptive in an open session | Replace the generic Apple quality controls with a native Full / Adaptive transition. Preserve decoder state across the transition and keep push armed. | Switch both ways during movement and after the screen settles. Full converges to the lossless reference. Adaptive resumes refinements and cached tile copies. The session keeps updating and accepts input. |
+| 6. Viewport and display views | Align Fit, Actual Size, zoom, fullscreen and pointer-edge panning. Use the same transformed viewport for painting and hit-testing. Support combined and separate display views backed by the same Apple session. | At Actual Size, a source pixel maps to one physical output pixel. The user can reach every edge of a remote image larger than the window. Cursor, clicks and zoom remain aligned in windowed, fullscreen and separate-display views. |
+| 7. Scrolling and cursor feedback | Compare Mac pointer coordinates, cursor updates and scroll behavior with the native viewer. Route Apple's precise scrolling on supported servers and keep classic RFB wheel events for other servers. | Cursor shape and position stay aligned during motion, zoom and display changes. Slow and fast scrolling, including horizontal scrolling, produce the same direction and comparable movement as the native client. |
+| 8. Visual regression and final comparison | Compare Full framebuffer output at 1:1, then compare Adaptive while moving and after refinement. Use the presentation and timing evidence from item 1 to isolate remaining decoder, scaling or frame delivery differences. Exercise resize, display change, lock, wake and reconnect. | Full reproduces the reference framebuffer pixels on the test fixture. Adaptive settles to comparable detail on the same display. Compare p95 and p99 input-to-visible latency and update gaps against the spread of repeated native runs. Look for additional stale strips, partial presentation and blank desktops after transitions. Record the platform and display configurations exercised. |
+
+The contract suite checks Apple input messages, decoded rectangles, wide
+surfaces and copies across tile edges, and pointer projection through a panned
+or mixed-density viewport. A Windows GPUI loopback run displayed 5120 × 1440,
+5120 × 2880, 6016 × 3384 and 7680 × 2160 with both initial content and an
+incremental right-edge update. The controlled native reference run is pending.
+The delegated MacBook Pro test process lacked Accessibility and screen
+capture permission, so it opened no Screen Sharing session and captured no
+motion. Display switching, Retina, quality transitions and motion parity
+therefore still need matched live measurements.
+
+The [Standard follow-up][apple-standard-follow-up] records the live symptoms,
+the native comparison and the remaining acceptance checks. F9 and the
+benchmark record MVS decode time after the payload is in memory. Compare it
+with the gap before the next update header, snapshot cost and presentation
+timings when profiling a reproducible drag. Track High Performance separately
+from this Standard work.
+
+[apple-standard-follow-up]: https://github.com/iXab3r/DeskVNC/issues/4
+
+See [Apple's viewer guide][apple-viewer], the [measured display and scaling
+behavior][apple-displays], and the [independent layout fixture][apple-layout-fixture].
+
+[apple-viewer]: https://support.apple.com/en-sg/guide/mac-help/mh14066/mac
+[apple-modes]: https://support.apple.com/en-ie/guide/mac-help/mchl1883115d/27/mac/27
+[apple-displays]: https://github.com/andrewtheguy/zdesk/blob/1bfdb3ea6b82ef3fbd45ba90580962fd57f10ddb/docs/apple-vnc-889.md#displays
+[apple-layout-fixture]: https://github.com/kitknox/rootshell-vnc/blob/93d900fdebafef20239df732f0a72cb071b29796/Tests/RFBTransportTests/Support/AppleDisplayInfo2TestPayload.swift
 
 ### Live VNC H.264 compatibility path
 
@@ -420,9 +539,6 @@ be dual licensed as above, without any additional terms or conditions.
 
 ### Deferred after desktop parity
 
-- [ ] Apple Screen Sharing. Compare Apple Standard and DeskVNC with the same
-  host, route, display geometry, and workload. Confirm the encoding Apple
-  actually negotiates. Implement Standard's adaptive DCT/MVS (1011) and
-  compressed 16-bit color (1002) with bounded decoding and lossless RFB
-  fallback. Evaluate High Performance separately as a UDP media path using
-  the shared video, audio, and input subsystems.
+- [ ] Complete the [Apple Screen Sharing Standard visual parity ledger](#standard-visual-parity-ledger).
+- [ ] Evaluate Apple High Performance as a UDP media path using the shared
+  video, audio, and input subsystems.

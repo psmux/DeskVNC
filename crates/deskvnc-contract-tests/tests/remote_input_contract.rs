@@ -383,3 +383,56 @@ fn rdp_routes_named_keys_and_chords_as_scancodes_but_plain_text_as_unicode() {
         );
     }
 }
+#[test]
+fn native_size_pan_keeps_every_edge_addressable() {
+    use remote_input::{FrameFit, Viewport};
+    let viewport =
+        Viewport::place((0., 0.), (100., 100.), (200, 150), FrameFit::ActualSize, 1.).unwrap();
+    assert_eq!(
+        viewport
+            .pan_to((0., 0.), (100., 100.), (0., 0.))
+            .project((0., 0.)),
+        Some((0, 0))
+    );
+    assert_eq!(
+        viewport
+            .pan_to((0., 0.), (100., 100.), (100., 100.))
+            .project((99., 99.)),
+        Some((199, 149))
+    );
+}
+
+#[test]
+fn mixed_density_layout_projects_each_visible_region_to_backing_pixels() {
+    use remote_core::{AppleDisplayInfo, Rect};
+    use remote_input::{FrameFit, Viewport};
+    let displays = [
+        AppleDisplayInfo {
+            id: 1,
+            backing: Rect::new(0, 0, 100, 100),
+            points: Rect::new(0, 0, 100, 100),
+            density: 1.,
+            primary: true,
+        },
+        AppleDisplayInfo {
+            id: 2,
+            backing: Rect::new(100, 0, 200, 200),
+            points: Rect::new(100, 0, 100, 100),
+            density: 2.,
+            primary: false,
+        },
+    ];
+    let views = Viewport::mixed_density(
+        (0., 0.),
+        (200., 100.),
+        (300, 200),
+        &displays,
+        FrameFit::AspectFit,
+        1.,
+        None,
+    )
+    .unwrap();
+    assert_eq!(views[0].project((50., 50.)), Some((50, 50)));
+    assert_eq!(views[1].project((150., 50.)), Some((200, 100)));
+    assert_eq!(views[0].project((150., 50.)), None);
+}

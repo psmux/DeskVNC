@@ -36,6 +36,11 @@ impl WindowMode {
 pub(super) struct SessionWindows {
     open: Vec<SessionWindow>,
     pub library: Option<WindowHandle<Library>>,
+    pub(super) apple_displays: Vec<(
+        super::tabs::Id,
+        u32,
+        WindowHandle<super::apple_display_window::DisplayWindow>,
+    )>,
 }
 
 struct SessionWindow {
@@ -80,8 +85,12 @@ impl Library {
                 && viewer.presentation.input_ready
                 && viewer.endpoint.1 == host.port
                 && viewer.endpoint.0.eq_ignore_ascii_case(&host.address))
-            .then(|| viewer.presentation.frame.clone())
+            .then_some(viewer.presentation.frame.as_ref())
             .flatten()
+            .and_then(|frame| match frame.tiles.as_slice() {
+                [tile] => Some(tile.image.clone()),
+                _ => None,
+            })
         };
         self.tabs
             .sessions
@@ -98,13 +107,13 @@ impl Library {
 
     pub(super) fn update_library_preview(
         &self,
-        previous: Option<std::sync::Arc<gpui::RenderImage>>,
+        previous: Option<std::sync::Arc<crate::frame_image::FrameImage>>,
         cx: &mut Context<Self>,
     ) {
         if let Some(library) = self.session_windows.library {
             let _ = library.update(cx, |library, window, cx| {
                 if let Some(image) = previous {
-                    let _ = window.drop_image(image);
+                    image.drop_images(window);
                 }
                 if library.catalog.live_previews && library.tabs.active().is_none() {
                     cx.notify();
@@ -200,7 +209,7 @@ impl Library {
                             .and_then(|viewer| viewer.presentation.frame.clone());
                         let _ = library.update(app, |_, window, cx| {
                             if let Some(image) = previous {
-                                let _ = window.drop_image(image);
+                                image.drop_images(window);
                             }
                             cx.notify();
                         });

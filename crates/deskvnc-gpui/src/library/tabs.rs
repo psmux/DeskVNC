@@ -289,7 +289,7 @@ impl Library {
     pub(super) fn drop_session(&mut self, id: Id, window: &mut Window) {
         if let Some(mut slot) = self.tabs.sessions.remove(&id) {
             if let Some(image) = slot.viewer.presentation.frame.take() {
-                let _ = window.drop_image(image);
+                image.drop_images(window);
             }
             if let Some(cursor) = slot.viewer.presentation.cursor.take() {
                 let _ = window.drop_image(cursor.image);

@@ -77,6 +77,13 @@ impl Config {
         } else {
             None
         };
+        if let Some(options) = profile.as_mut() {
+            let vnc = options.vnc_mut();
+            if vnc.security_pref.as_deref() == Some("apple-srp-rsa") {
+                vnc.apple_update_mode = remote_core::AppleUpdateMode::Push;
+                vnc.apple_encoding = AppleEncodingPreference::Auto;
+            }
+        }
         let apple_encoding_preference = if flag(args, "--apple-encoding") {
             let options = profile
                 .as_mut()
@@ -86,17 +93,17 @@ impl Config {
                 vnc.security_pref.as_deref() == Some("apple-srp-rsa"),
                 "--apple-encoding requires Apple RSA/SRP"
             );
-            let requested =
-                arg(args, "--apple-encoding").context("--apple-encoding requires zlib or zrle")?;
-            let preference = match requested.as_str() {
-                "zlib" => AppleEncodingPreference::ZlibFirst,
-                "zrle" => AppleEncodingPreference::ZrleWithoutZlib,
-                _ => bail!("--apple-encoding requires zlib or zrle"),
-            };
+            let choices = "--apple-encoding requires auto, zlib, zrle or thousands";
+            let requested = arg(args, "--apple-encoding").context(choices)?;
+            let preference = AppleEncodingPreference::parse(&requested).context(choices)?;
             vnc.apple_encoding = preference;
             Some(requested)
         } else {
-            None
+            profile
+                .as_ref()
+                .and_then(|options| options.vnc_options())
+                .filter(|options| options.apple_update_mode == remote_core::AppleUpdateMode::Push)
+                .map(|_| "auto".to_owned())
         };
         let saved = profile.is_some();
         let rdp_size = arg(args, "--rdp-size")

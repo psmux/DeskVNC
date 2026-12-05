@@ -6,7 +6,7 @@
 //! has to be decided rather than a silently dropped message.
 
 use crate::intent::AgentIntent;
-use crate::options::QualityPreset;
+use crate::options::{AppleEncodingPreference, QualityPreset};
 use crate::pins::PinScheme;
 
 #[derive(Debug, Clone)]
@@ -28,6 +28,7 @@ pub enum ClientCommand {
         formats: u32,
     },
     SetQuality(QualityPreset),
+    Apple(AppleCommand),
     RequestResize {
         width: u16,
         height: u16,
@@ -119,4 +120,18 @@ pub enum ClientCommand {
     /// A driver that will not serve one must say so with
     /// [`AgentIntent::refuse`], never by ignoring it.
     Agent(AgentIntent),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum AppleCommand {
+    SelectDisplay(Option<u32>),
+    SetViewerDensity(f32),
+    SetEncoding(AppleEncodingPreference),
+    /// Point deltas in the same directions as RFB horizontal and vertical wheel input.
+    Scroll {
+        x: u16,
+        y: u16,
+        dx: f32,
+        dy: f32,
+    },
 }

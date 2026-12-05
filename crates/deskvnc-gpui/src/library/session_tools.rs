@@ -161,9 +161,8 @@ impl Library {
             let result = async_cx
                 .background_executor()
                 .spawn(async move {
-                    let size = frame.size(0);
-                    let rgba = rgba_bytes(&frame)?;
-                    store.save_thumbnail(&id, &rgba, size.width.into(), size.height.into())?;
+                    let rgba = frame.rgba()?;
+                    store.save_thumbnail(&id, &rgba, frame.width.into(), frame.height.into())?;
                     Ok::<_, anyhow::Error>(())
                 })
                 .await;
@@ -185,21 +184,19 @@ impl Library {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         viewer.presentation.frame.as_ref()?;
-        let screens = &viewer.presentation.screens;
+        let screens = viewer.display_choices();
         let palette = self.palette;
         let open = self.catalog.menu == Some(Menu::Displays);
         let displays = std::iter::once((None, "All Displays".to_owned())).chain(
-            screens.iter().enumerate().map(|(index, screen)| {
-                (
-                    Some(screen.id),
-                    format!(
-                        "Display {} · {} × {}",
-                        index + 1,
-                        screen.width,
-                        screen.height
-                    ),
-                )
-            }),
+            screens
+                .into_iter()
+                .enumerate()
+                .map(|(index, (id, width, height))| {
+                    (
+                        Some(id),
+                        format!("Display {} · {} × {}", index + 1, width, height),
+                    )
+                }),
         );
         let options = open.then(|| {
             deferred(
@@ -211,7 +208,7 @@ impl Library {
                             .id(("display", id.map_or(0, |id| u64::from(id) + 1)))
                             .p_2()
                             .cursor_pointer()
-                            .when(viewer.display == id, |item| {
+                            .when(viewer.active_display() == id, |item| {
                                 item.bg(gpui::rgb(palette.selected))
                             })
                             .child(label)
@@ -240,7 +237,22 @@ impl Library {
     pub(super) fn select_session_display(&mut self, id: Option<u32>, cx: &mut Context<Self>) {
         self.release_viewer_input(cx);
         if let Some(viewer) = self.viewer_mut() {
+            if viewer
+                .presentation
+                .apple_displays
+                .as_ref()
+                .is_some_and(|layout| layout.can_select)
+            {
+                let result = viewer.command(remote_core::ClientCommand::Apple(
+                    remote_core::AppleCommand::SelectDisplay(id),
+                ));
+                if result.is_err() {
+                    self.set_result(result, cx);
+                    return;
+                }
+            }
             viewer.display = id;
+            viewer.pan_pointer.set(None);
             let result = self.update_session_view(|settings| settings.set_display(id));
             self.set_result(result, cx);
         }
@@ -294,13 +306,12 @@ impl Library {
             let result = async_cx
                 .background_executor()
                 .spawn(async move {
-                    let size = frame.size(0);
-                    let pixels = rgba_bytes(&frame)?;
+                    let pixels = frame.rgba()?;
                     image::save_buffer_with_format(
                         file,
                         &pixels,
-                        u32::from(size.width),
-                        u32::from(size.height),
+                        u32::from(frame.width),
+                        u32::from(frame.height),
                         image::ColorType::Rgba8,
                         image::ImageFormat::Png,
                     )?;
@@ -321,15 +332,4 @@ impl Library {
         })
         .detach();
     }
-}
-
-fn rgba_bytes(frame: &gpui::RenderImage) -> anyhow::Result<Vec<u8>> {
-    let mut pixels = frame
-        .as_bytes(0)
-        .ok_or_else(|| anyhow::anyhow!("No image is available"))?
-        .to_vec();
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    Ok(pixels)
 }

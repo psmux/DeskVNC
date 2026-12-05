@@ -1,7 +1,7 @@
 #[cfg(not(target_os = "macos"))]
 use gpui::{div, prelude::*, px, rgb, Div};
 use gpui::{Context, Keystroke, Window};
-use remote_core::{ClientCommand, QualityPreset};
+use remote_core::{AppleCommand, AppleEncodingPreference, ClientCommand, QualityPreset};
 
 #[cfg(not(target_os = "macos"))]
 use super::catalog_view::menu_panel;
@@ -26,8 +26,10 @@ pub(super) enum Command {
     Fullscreen,
     Scale(remote_input::FrameFit),
     Zoom(i8),
+    PanEdges,
     Display(Option<u32>),
     NextDisplay,
+    SeparateDisplays,
     ResizeDesktop(u16, u16),
     FollowWindow,
     RemotePointer,
@@ -39,6 +41,7 @@ pub(super) enum Command {
     Screenshot,
     ConnectionInfo,
     Quality(QualityPreset),
+    AppleQuality(AppleEncodingPreference),
     AlwaysRefresh,
     Toolbar,
     ViewOnly,
@@ -159,13 +162,14 @@ const MENUS: &[(Menu, &str, &[Item])] = &[
             Action("Zoom Out", Zoom(-1), "Primary+-"),
             Action("Zoom to 100%", Zoom(0), "Primary+0"),
             Disabled("Lock Zoom (Ignore Pinch)"),
-            Disabled("Pan by Moving to Edges"),
+            Action("Pan with Pointer", PanEdges, ""),
             Separator,
             Submenu(
                 "Displays",
                 &[
                     Action("All Displays", Display(None), ""),
                     Action("Next Display", NextDisplay, ""),
+                    Action("Separate Display Windows", SeparateDisplays, ""),
                 ],
             ),
             Submenu(
@@ -216,6 +220,16 @@ const MENUS: &[(Menu, &str, &[Item])] = &[
         &[
             Action("Connection Info…", ConnectionInfo, ""),
             Separator,
+            Action(
+                "Apple Adaptive Quality",
+                AppleQuality(AppleEncodingPreference::Auto),
+                "",
+            ),
+            Action(
+                "Apple Full Quality",
+                AppleQuality(AppleEncodingPreference::ZlibFirst),
+                "",
+            ),
             Submenu(
                 "Quality",
                 &[
@@ -401,7 +415,7 @@ impl Library {
                 )
             }),
             Reconnect => self.viewer().is_some_and(crate::viewer::Viewer::can_retry),
-            Scale(_) | Zoom(_) | ClipboardSend => self
+            Scale(_) | Zoom(_) | PanEdges | ClipboardSend => self
                 .viewer()
                 .is_some_and(|viewer| viewer.presentation.input_ready),
             Display(_) | NextDisplay | RemotePointer | LocalPointer(_) | HideToolbar => {
@@ -412,13 +426,26 @@ impl Library {
             ResizeDesktop(_, _) | FollowWindow => self.viewer().is_some_and(|viewer| {
                 viewer.presentation.input_ready && viewer.kind() == remote_core::ProtocolKind::Rdp
             }),
+            SeparateDisplays => self.viewer().is_some_and(|viewer| {
+                viewer
+                    .presentation
+                    .apple_displays
+                    .as_ref()
+                    .is_some_and(|layout| layout.can_select && layout.displays.len() > 1)
+            }),
             Screenshot => self
                 .viewer()
                 .is_some_and(|viewer| viewer.presentation.frame.is_some()),
             ClipboardReceive => self.viewer().is_some_and(|viewer| {
                 viewer.presentation.input_ready && viewer.presentation.clipboard().is_some()
             }),
-            ConnectionInfo | Quality(_) | AlwaysRefresh | Refresh | ReleaseKeys => self
+            AppleQuality(_) => self.viewer().is_some_and(|viewer| {
+                viewer.presentation.input_ready && viewer.presentation.apple_encoding.is_some()
+            }),
+            Quality(_) => self.viewer().is_some_and(|viewer| {
+                viewer.presentation.input_ready && viewer.presentation.apple_encoding.is_none()
+            }),
+            ConnectionInfo | AlwaysRefresh | Refresh | ReleaseKeys => self
                 .viewer()
                 .is_some_and(|viewer| viewer.presentation.input_ready),
             ShowLibrary | CloseTab => {
@@ -444,9 +471,11 @@ impl Library {
         let viewer = self.viewer()?;
         match command {
             Quality(preset) => Some(viewer.quality == preset),
+            AppleQuality(mode) => Some(viewer.presentation.apple_encoding == Some(mode)),
             AlwaysRefresh => Some(viewer.always_refresh),
             Scale(fit) => Some(viewer.fit == fit),
-            Display(id) => Some(viewer.display == id),
+            Display(id) => Some(viewer.active_display() == id),
+            PanEdges => Some(viewer.pan_edges),
             FollowWindow => Some(viewer.follow_window),
             RemotePointer => Some(viewer.show_remote_cursor),
             LocalPointer(mode) => Some(viewer.local_cursor == mode),
@@ -539,6 +568,7 @@ impl Library {
                 if let Some(viewer) = self.viewer_mut() {
                     viewer.fit = fit;
                     viewer.zoom = 1.;
+                    viewer.pan_pointer.set(None);
                     let result = self.update_session_view(|settings| settings.set_fit(fit));
                     self.set_result(result, cx);
                 }
@@ -553,10 +583,21 @@ impl Library {
                             (viewer.zoom * 1.15_f32.powi(i32::from(delta))).clamp(0.25, 8.);
                     }
                     let (fit, zoom) = (viewer.fit, viewer.zoom);
+                    viewer.pan_pointer.set(None);
                     let result = self.update_session_view(|settings| {
                         settings.set_fit(fit);
                         settings.set_zoom(zoom);
                     });
+                    self.set_result(result, cx);
+                }
+            }
+            PanEdges => {
+                if let Some(viewer) = self.viewer_mut() {
+                    viewer.pan_edges = !viewer.pan_edges;
+                    viewer.pan_pointer.set(None);
+                    let enabled = viewer.pan_edges;
+                    let result =
+                        self.update_session_view(|settings| settings.set_pan_edges(enabled));
                     self.set_result(result, cx);
                 }
             }
@@ -581,17 +622,21 @@ impl Library {
             }
             Fullscreen => window.toggle_fullscreen(),
             Display(id) => self.select_session_display(id, cx),
+            SeparateDisplays => {
+                let result = self.open_apple_display_windows(window, cx);
+                self.set_result(result, cx);
+            }
             NextDisplay => {
                 if let Some(viewer) = self.viewer() {
-                    let screens = &viewer.presentation.screens;
-                    let next = match viewer.display {
+                    let screens = viewer.display_choices();
+                    let next = match viewer.active_display() {
                         None => screens.first(),
                         Some(id) => screens
                             .iter()
-                            .position(|screen| screen.id == id)
+                            .position(|screen| screen.0 == id)
                             .and_then(|index| screens.get(index + 1)),
                     }
-                    .map(|screen| screen.id);
+                    .map(|screen| screen.0);
                     self.select_session_display(next, cx);
                 }
             }
@@ -634,6 +679,16 @@ impl Library {
                     let result = viewer.set_quality(preset).and_then(|()| {
                         self.update_session_view(|settings| settings.set_quality(preset))
                     });
+                    self.set_result(result, cx);
+                }
+            }
+            AppleQuality(mode) => {
+                if let Some(viewer) = self.viewer() {
+                    let result = viewer
+                        .command(ClientCommand::Apple(AppleCommand::SetEncoding(mode)))
+                        .and_then(|()| {
+                            self.update_session_view(|settings| settings.set_apple_encoding(mode))
+                        });
                     self.set_result(result, cx);
                 }
             }
