@@ -622,7 +622,7 @@ impl RemoteCursor {
         if pixels.len() != len {
             return None;
         }
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let buffer = ImageBuffer::from_raw(u32::from(width), u32::from(height), pixels)?;

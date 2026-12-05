@@ -392,7 +392,11 @@ async fn password_protected_vnc_paints_h264_then_recovers_on_the_same_connection
                             1 => {
                                 assert!(update.h264_painted);
                                 assert!(!update.h264_disabled);
-                                assert!(pixels.chunks_exact(4).all(|p| p[0] > 200 && p[2] < 30));
+                                assert!(pixels
+                                    .as_chunks::<4>()
+                                    .0
+                                    .iter()
+                                    .all(|p| p[0] > 200 && p[2] < 30));
                             }
                             2 => {
                                 assert!(!update.h264_painted);
@@ -404,7 +408,11 @@ async fn password_protected_vnc_paints_h264_then_recovers_on_the_same_connection
                             }
                             3 => {
                                 assert!(!update.h264_disabled);
-                                assert!(pixels.chunks_exact(4).all(|p| p == [0, 255, 0, 255]));
+                                assert!(pixels
+                                    .as_chunks::<4>()
+                                    .0
+                                    .iter()
+                                    .all(|p| *p == [0, 255, 0, 255]));
                                 break;
                             }
                             _ => unreachable!(),

@@ -61,11 +61,15 @@ fn h264_cpu_decodes_a_cropped_annex_b_sequence_into_ordered_rgba_frames() {
     assert!(decoder.decode(&idr, &mut rgba).unwrap());
     assert_eq!(rgba.len(), 32 * 18 * 4);
     assert!(rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .all(|p| p[0] > 200 && p[2] < 30 && p[3] == 255));
     assert!(decoder.decode(&delta, &mut rgba).unwrap());
     assert!(rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .all(|p| p[2] > 200 && p[0] < 30 && p[3] == 255));
 }
 
