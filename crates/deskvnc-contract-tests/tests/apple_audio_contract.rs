@@ -37,7 +37,7 @@ fn eld_stereo_preserves_frequency_channels_and_sample_count() {
     let energy = |channel: usize, f: f64| {
         let mut re = 0.0;
         let mut im = 0.0;
-        for (i, p) in samples[1920..].chunks_exact(2).enumerate() {
+        for (i, p) in samples[1920..].as_chunks::<2>().0.iter().enumerate() {
             let angle = std::f64::consts::TAU * f * i as f64 / 48000.;
             re += f64::from(p[channel]) * angle.cos();
             im += f64::from(p[channel]) * angle.sin();
