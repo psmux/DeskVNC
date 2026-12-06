@@ -18,7 +18,9 @@ use super::{
 };
 
 pub(super) struct DisplayWindow {
-    owner: WeakEntity<Library>,
+    owner: Option<WeakEntity<Library>>,
+    #[cfg(target_os = "macos")]
+    parent: gpui::WindowHandle<Library>,
     session: Id,
     display: u32,
     input: Input,
@@ -31,6 +33,31 @@ pub(super) struct DisplayWindow {
 }
 
 impl Library {
+    pub(super) fn has_display_windows(&self, cx: &Context<Self>) -> bool {
+        let session = self.tabs.active_session_id();
+        self.session_windows
+            .apple_displays
+            .iter()
+            .any(|(id, _, handle)| Some(*id) == session && handle.read(cx).is_ok())
+    }
+
+    pub(super) fn close_display_windows(&mut self, cx: &mut Context<Self>) {
+        let session = self.tabs.active_session_id();
+        self.session_windows
+            .apple_displays
+            .retain(|(id, _, handle)| {
+                if Some(*id) == session {
+                    let _ = handle.update(cx, |view, window, _| {
+                        view.release();
+                        window.remove_window();
+                    });
+                    false
+                } else {
+                    handle.read(cx).is_ok()
+                }
+            });
+    }
+
     pub(super) fn open_apple_display_windows(
         &mut self,
         parent: &Window,
@@ -50,7 +77,7 @@ impl Library {
         else {
             return Ok(());
         };
-        if layout.selected.is_some() {
+        if layout.selected.is_some() || viewer.display.is_some() {
             viewer.command(ClientCommand::Apple(AppleCommand::SelectDisplay(None)))?;
         }
         let displays = layout.displays.clone();
@@ -68,6 +95,11 @@ impl Library {
         self.session_windows
             .apple_displays
             .retain(|(_, _, entry)| entry.read(cx).is_ok());
+        #[cfg(target_os = "macos")]
+        let parent = parent
+            .window_handle()
+            .downcast::<Library>()
+            .expect("session window");
         for (index, display) in displays.into_iter().enumerate() {
             if let Some((_, _, handle)) = self
                 .session_windows
@@ -89,7 +121,7 @@ impl Library {
                 },
                 move |window, cx| {
                     window.set_window_title(&title);
-                    cx.new(move |cx| {
+                    let view = cx.new(|cx| {
                         let focus = cx.focus_handle();
                         focus.focus(window);
                         cx.observe(&owner, |_, _, cx| cx.notify()).detach();
@@ -109,7 +141,9 @@ impl Library {
                         cx.on_release(|view: &mut DisplayWindow, _| view.release())
                             .detach();
                         DisplayWindow {
-                            owner: owner.downgrade(),
+                            owner: None,
+                            #[cfg(target_os = "macos")]
+                            parent,
                             session,
                             display: display.id,
                             input,
@@ -120,7 +154,17 @@ impl Library {
                             ready: false,
                             error: None,
                         }
-                    })
+                    });
+                    // GPUI draws the new window before releasing the parent view.
+                    let owner = owner.downgrade();
+                    let weak_view = view.downgrade();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak_view.update(cx, |view, cx| {
+                            view.owner = Some(owner);
+                            cx.notify();
+                        });
+                    });
+                    view
                 },
             )?;
             self.session_windows
@@ -162,10 +206,22 @@ impl DisplayWindow {
 
 impl Render for DisplayWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let owner = self.owner.upgrade();
+        let Some(owner) = &self.owner else {
+            return div().size_full().bg(rgb(0x08090c)).into_any_element();
+        };
+        let owner = owner.upgrade();
         if owner
             .as_ref()
-            .is_none_or(|owner| !owner.read(cx).tabs.sessions.contains_key(&self.session))
+            .and_then(|owner| owner.read(cx).tabs.sessions.get(&self.session))
+            .and_then(|slot| slot.viewer.presentation.apple_displays.as_ref())
+            .is_none_or(|layout| {
+                !layout.can_select
+                    || layout.displays.len() < 2
+                    || !layout
+                        .displays
+                        .iter()
+                        .any(|display| display.id == self.display)
+            })
         {
             self.release();
             window.remove_window();
@@ -355,6 +411,28 @@ impl Render for DisplayWindow {
                 .absolute()
                 .inset_0(),
             );
+        #[cfg(target_os = "macos")]
+        {
+            use super::app_menu::{AppMenuAction, Command};
+            root = root.on_action(cx.listener(|view, action: &AppMenuAction, _, cx| {
+                if action.0 != Command::JoinDisplays {
+                    cx.propagate();
+                    return;
+                }
+                let session = view.session;
+                let parent = view.parent;
+                // Close this window after GPUI finishes dispatching its menu action.
+                gpui::App::defer(cx, move |app| {
+                    let _ = parent.update(app, |library, window, cx| {
+                        if let Some(target) = library.tabs.target_of(session) {
+                            library.focus_pane(target, window, cx);
+                            library.run_menu(Command::JoinDisplays, window, cx);
+                            crate::activate_existing_window(window);
+                        }
+                    });
+                });
+            }));
+        }
         for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
             let remote = mouse_button(button).expect("standard button");
             root = root
@@ -372,6 +450,6 @@ impl Render for DisplayWindow {
                     }),
                 );
         }
-        root
+        root.into_any_element()
     }
 }

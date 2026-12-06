@@ -183,40 +183,85 @@ impl Library {
         viewer: &crate::viewer::Viewer,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        viewer.presentation.frame.as_ref()?;
+        use super::app_menu::Command;
         let screens = viewer.display_choices();
+        if screens.len() < 2 {
+            return None;
+        }
         let palette = self.palette;
         let open = self.catalog.menu == Some(Menu::Displays);
-        let displays = std::iter::once((None, "All Displays".to_owned())).chain(
-            screens
-                .into_iter()
-                .enumerate()
-                .map(|(index, (id, width, height))| {
+        let options = open.then(|| {
+            let separate = viewer
+                .presentation
+                .apple_displays
+                .as_ref()
+                .is_some_and(|layout| layout.can_select);
+            let split = self.has_display_windows(cx);
+            let displays = std::iter::once((None, "All Displays".to_owned(), String::new())).chain(
+                screens.into_iter().enumerate().map(|(index, (id, w, h))| {
                     (
                         Some(id),
-                        format!("Display {} · {} × {}", index + 1, width, height),
+                        format!("Display {}", index + 1),
+                        format!("{w} × {h}"),
                     )
                 }),
-        );
-        let options = open.then(|| {
+            );
+            let row = || {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .whitespace_nowrap()
+            };
             deferred(
                 self.session_popup()
                     .right_0()
                     .w(px(224.))
-                    .children(displays.map(|(id, label)| {
-                        div()
+                    .children(displays.map(|(id, label, size)| {
+                        row()
                             .id(("display", id.map_or(0, |id| u64::from(id) + 1)))
-                            .p_2()
                             .cursor_pointer()
-                            .when(viewer.active_display() == id, |item| {
-                                item.bg(gpui::rgb(palette.selected))
-                            })
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.catalog.menu = None;
-                                this.select_session_display(id, cx);
+                            .hover(|style| style.bg(gpui::rgb(palette.selected)))
+                            .child(div().w(px(12.)).child(if viewer.active_display() == id {
+                                "✓"
+                            } else {
+                                ""
                             }))
-                    })),
+                            .child(div().flex_1().child(label))
+                            .child(div().text_color(gpui::rgb(palette.secondary)).child(size))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_menu(Command::Display(id), window, cx);
+                            }))
+                    }))
+                    .when(separate || split, |menu| {
+                        menu.child(div().my_1().h(px(1.)).bg(gpui::rgb(palette.outline)))
+                            .child(
+                                row()
+                                    .id("display-windows")
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(gpui::rgb(palette.selected)))
+                                    .child(div().w(px(12.)))
+                                    .child(if split {
+                                        "Join Windows"
+                                    } else {
+                                        "Separate Windows"
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.run_menu(
+                                            if split {
+                                                Command::JoinDisplays
+                                            } else {
+                                                Command::SeparateDisplays
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                    }),
             )
             .with_priority(2)
         });
@@ -236,21 +281,22 @@ impl Library {
 
     pub(super) fn select_session_display(&mut self, id: Option<u32>, cx: &mut Context<Self>) {
         self.release_viewer_input(cx);
-        if let Some(viewer) = self.viewer_mut() {
-            if viewer
-                .presentation
-                .apple_displays
-                .as_ref()
-                .is_some_and(|layout| layout.can_select)
-            {
-                let result = viewer.command(remote_core::ClientCommand::Apple(
-                    remote_core::AppleCommand::SelectDisplay(id),
-                ));
-                if result.is_err() {
-                    self.set_result(result, cx);
-                    return;
-                }
+        let Some(viewer) = self.viewer() else { return };
+        if viewer
+            .presentation
+            .apple_displays
+            .as_ref()
+            .is_some_and(|layout| layout.can_select)
+        {
+            if let Err(error) = viewer.command(remote_core::ClientCommand::Apple(
+                remote_core::AppleCommand::SelectDisplay(id),
+            )) {
+                self.set_result(Err(error), cx);
+                return;
             }
+        }
+        self.close_display_windows(cx);
+        if let Some(viewer) = self.viewer_mut() {
             viewer.display = id;
             viewer.pan_pointer.set(None);
             let result = self.update_session_view(|settings| settings.set_display(id));

@@ -30,6 +30,7 @@ pub(super) enum Command {
     Display(Option<u32>),
     NextDisplay,
     SeparateDisplays,
+    JoinDisplays,
     ResizeDesktop(u16, u16),
     FollowWindow,
     RemotePointer,
@@ -169,7 +170,8 @@ const MENUS: &[(Menu, &str, &[Item])] = &[
                 &[
                     Action("All Displays", Display(None), ""),
                     Action("Next Display", NextDisplay, ""),
-                    Action("Separate Display Windows", SeparateDisplays, ""),
+                    Action("Separate Windows", SeparateDisplays, ""),
+                    Action("Join Windows", JoinDisplays, ""),
                 ],
             ),
             Submenu(
@@ -383,7 +385,7 @@ impl Library {
             })
     }
 
-    fn menu_enabled(&self, command: Command) -> bool {
+    fn menu_enabled(&self, command: Command, cx: &Context<Self>) -> bool {
         match command {
             NewHost | ImportRdp | QuickConnect | Connect => self.onboarding.is_none(),
             Wake => self
@@ -418,21 +420,26 @@ impl Library {
             Scale(_) | Zoom(_) | PanEdges | ClipboardSend => self
                 .viewer()
                 .is_some_and(|viewer| viewer.presentation.input_ready),
-            Display(_) | NextDisplay | RemotePointer | LocalPointer(_) | HideToolbar => {
-                self.viewer().is_some_and(|viewer| {
-                    viewer.presentation.input_ready && viewer.presentation.frame.is_some()
-                })
-            }
+            Display(_) | NextDisplay => self.viewer().is_some_and(|viewer| {
+                viewer.presentation.input_ready && viewer.display_choices().len() > 1
+            }),
+            RemotePointer | LocalPointer(_) | HideToolbar => self.viewer().is_some_and(|viewer| {
+                viewer.presentation.input_ready && viewer.presentation.frame.is_some()
+            }),
             ResizeDesktop(_, _) | FollowWindow => self.viewer().is_some_and(|viewer| {
                 viewer.presentation.input_ready && viewer.kind() == remote_core::ProtocolKind::Rdp
             }),
-            SeparateDisplays => self.viewer().is_some_and(|viewer| {
-                viewer
-                    .presentation
-                    .apple_displays
-                    .as_ref()
-                    .is_some_and(|layout| layout.can_select && layout.displays.len() > 1)
-            }),
+            JoinDisplays => self.has_display_windows(cx),
+            SeparateDisplays => {
+                !self.has_display_windows(cx)
+                    && self.viewer().is_some_and(|viewer| {
+                        viewer
+                            .presentation
+                            .apple_displays
+                            .as_ref()
+                            .is_some_and(|layout| layout.can_select && layout.displays.len() > 1)
+                    })
+            }
             Screenshot => self
                 .viewer()
                 .is_some_and(|viewer| viewer.presentation.frame.is_some()),
@@ -520,7 +527,7 @@ impl Library {
         {
             return;
         }
-        if !self.menu_enabled(command) {
+        if !self.menu_enabled(command, cx) {
             return;
         }
         match command {
@@ -625,6 +632,10 @@ impl Library {
             SeparateDisplays => {
                 let result = self.open_apple_display_windows(window, cx);
                 self.set_result(result, cx);
+            }
+            JoinDisplays => {
+                self.close_display_windows(cx);
+                self.focus.focus(window);
             }
             NextDisplay => {
                 if let Some(viewer) = self.viewer() {
@@ -815,7 +826,7 @@ impl Library {
                         .bg(rgb(palette.outline))
                         .into_any_element(),
                     Action(label, command, shortcut) => {
-                        let enabled = self.menu_enabled(command);
+                        let enabled = self.menu_enabled(command, cx);
                         let check = self.menu_checked(command);
                         menu_row(label, check, shortcut.replace("Primary", PRIMARY))
                             .id(label)
@@ -911,7 +922,7 @@ fn menu_row(label: &'static str, check: Option<bool>, hint: String) -> Div {
 #[cfg(target_os = "macos")]
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(no_json)]
-pub(super) struct AppMenuAction(Command);
+pub(super) struct AppMenuAction(pub(super) Command);
 
 #[cfg(target_os = "macos")]
 impl Library {

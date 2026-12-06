@@ -885,24 +885,35 @@ impl Library {
                 .map(|_| viewer.paint_meter.borrow_mut().sample());
         }
         let previous = mem::replace(&mut viewer.presentation, latest);
-        if viewer.presentation.apple_displays.is_none() {
-            viewer.apple_viewer_density = None;
-        } else if previous.apple_displays.is_none() {
-            let layout = viewer
-                .presentation
-                .apple_displays
-                .as_ref()
-                .expect("Apple display state");
-            if layout.can_select && viewer.display.is_some() && viewer.display != layout.selected {
-                if let Err(error) = viewer.command(remote_core::ClientCommand::Apple(
-                    remote_core::AppleCommand::SelectDisplay(viewer.display),
-                )) {
+        if let Some(layout) = &viewer.presentation.apple_displays {
+            if layout.can_select && previous.apple_displays.as_ref() != Some(layout) {
+                let absent = |id| !layout.displays.iter().any(|d| d.id == id);
+                let removed = viewer.display.is_some_and(absent)
+                    || layout.selected.is_some_and(absent)
+                    || previous
+                        .apple_displays
+                        .as_ref()
+                        .and_then(|old| old.selected)
+                        .is_some_and(absent);
+                if removed {
+                    viewer.display = None;
+                }
+                let restore = previous.apple_displays.is_none() && viewer.display.is_some();
+                if (removed || restore) && viewer.display != layout.selected {
+                    if let Err(error) = viewer.command(remote_core::ClientCommand::Apple(
+                        remote_core::AppleCommand::SelectDisplay(viewer.display),
+                    )) {
+                        slot.error = Some(error.to_string());
+                    }
+                }
+            }
+            if previous.apple_displays.is_none() {
+                if let Err(error) = viewer.update_apple_density(window.scale_factor()) {
                     slot.error = Some(error.to_string());
                 }
             }
-            if let Err(error) = viewer.update_apple_density(window.scale_factor()) {
-                slot.error = Some(error.to_string());
-            }
+        } else {
+            viewer.apple_viewer_density = None;
         }
         let reconnect_changed = previous.retrying != viewer.presentation.retrying
             || viewer.presentation.retrying
@@ -954,6 +965,13 @@ impl Library {
                 .is_some_and(catalog::Menu::in_session_toolbar)
         {
             self.catalog.menu = None;
+        }
+        if self.catalog.menu == Some(catalog::Menu::Displays)
+            && self.tabs.active_session_id() == Some(id)
+            && self.viewer().is_some_and(|v| v.display_choices().len() < 2)
+        {
+            self.catalog.menu = None;
+            self.arm_toolbar(window, cx);
         }
         if let Some(host) = updated_host {
             self.publish_host(host, cx);
