@@ -474,4 +474,24 @@ fn mixed_density_layout_projects_each_visible_region_to_backing_pixels() {
     assert_eq!(views[0].project((50., 50.)), Some((50, 50)));
     assert_eq!(views[1].project((150., 50.)), Some((200, 100)));
     assert_eq!(views[0].project((150., 50.)), None);
+    let retina = displays[1];
+    let separate = Viewport::place_display(
+        (0., 0.),
+        (100., 100.),
+        (300, 200),
+        retina,
+        FrameFit::AspectFit,
+        2.,
+    )
+    .unwrap();
+    let selected =
+        Viewport::place((0., 0.), (100., 100.), (200, 200), FrameFit::AspectFit, 2.).unwrap();
+    for (x, y) in [(0., 0.), (34.5, 70.), (99.5, 99.5)] {
+        let combined = views[1].project((100. + x, y)).unwrap();
+        assert_eq!(separate.project((x, y)), Some(combined));
+        assert_eq!(
+            selected.project((x, y)),
+            Some((combined.0 - retina.backing.x, combined.1))
+        );
+    }
 }
