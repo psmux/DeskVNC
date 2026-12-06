@@ -138,6 +138,10 @@ impl gamestream_core::PairingStore for Memory {
         Ok(self.0.lock().unwrap().clone())
     }
     fn save(&self, _: &str, identity: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            identity.encode_utf16().count() * 2 <= 2560,
+            "GameStream identity exceeds the Windows Credential Manager limit"
+        );
         *self.0.lock().unwrap() = Some(zeroize::Zeroizing::new(identity.to_owned()));
         Ok(())
     }
@@ -184,19 +188,22 @@ mod peer {
         socket.read_exact(&mut data).await.unwrap();
         (first, fields, data)
     }
-    async fn xml(socket: &mut (impl AsyncWrite + Unpin), fields: &str) {
+    async fn xml(socket: &mut (impl AsyncWrite + Unpin), fields: &str, close: bool) {
         let body = format!("<root status_code=\"200\">{fields}</root>");
+        let connection = if close { "Connection: close\r\n" } else { "" };
         socket
             .write_all(
                 format!(
-                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\n{connection}Content-Length: {}\r\n\r\n{body}",
                     body.len()
                 )
                 .as_bytes(),
             )
             .await
             .unwrap();
-        socket.shutdown().await.unwrap();
+        if close {
+            socket.shutdown().await.unwrap();
+        }
     }
     fn target(line: &str) -> reqwest::Url {
         reqwest::Url::parse(&format!(
@@ -222,15 +229,18 @@ mod peer {
         rtsp: TcpListener,
         cert: rcgen::CertifiedKey,
         pin: oneshot::Receiver<String>,
+        paired_client: Option<Vec<u8>>,
     }
     impl Host {
         async fn run(self, wrong_proof: bool, active: u32) {
             let mut pin = Some(self.pin);
             let mut pin_key_bytes = [0; 16];
-            let mut client_cert = Vec::new();
+            let prepaired = self.paired_client.is_some();
+            let mut client_cert = self.paired_client.unwrap_or_default();
             let server_secret = [0x35; 16];
             let server_challenge = [0x61; 16];
-            for stage in 0..5 {
+            let mut discovery_socket = None;
+            for stage in 0..if prepaired { 1 } else { 5 } {
                 let (mut sock, _) = self.http.accept().await.unwrap();
                 let (line, _, _) = request(&mut sock).await;
                 let url = target(&line);
@@ -264,11 +274,18 @@ mod peer {
                     }
                     _=>{assert!(hex::decode(&param(&url,"clientpairingsecret")).unwrap().len()>16);"<paired>1</paired>".into()}
                 };
-                xml(&mut sock, &body).await;
+                let keep_discovery = stage == 0 && !prepaired;
+                xml(&mut sock, &body, !keep_discovery).await;
+                if keep_discovery {
+                    // The client must use a new connection before it can
+                    // observe Sunshine closing the discovery socket.
+                    discovery_socket = Some(sock);
+                }
                 if wrong_proof && stage == 3 {
                     return;
                 }
             }
+            drop(discovery_socket);
             use rustls_pki_types::{pem::PemObject, CertificateDer, PrivatePkcs8KeyDer};
             let mut trusted = rustls::RootCertStore::empty();
             trusted
@@ -294,7 +311,8 @@ mod peer {
             let mut session_key = Vec::new();
             let mut key_id = 0u32;
             let action = if active == 0 { "/launch" } else { "/resume" };
-            for path in ["/pair", "/serverinfo", "/applist", action] {
+            let paths = ["/pair", "/serverinfo", "/applist", action];
+            for &path in &paths[usize::from(prepaired)..] {
                 let (stream, _) = self.https.accept().await.unwrap();
                 let mut sock = tls.accept(stream).await.unwrap();
                 let url = target(&request(&mut sock).await.0);
@@ -324,7 +342,7 @@ mod peer {
                         )
                     }
                 };
-                xml(&mut sock, &fields).await;
+                xml(&mut sock, &fields, true).await;
                 if path == "/applist" && active == 99 {
                     return;
                 }
@@ -612,16 +630,33 @@ mod peer {
     async fn connect(wrong_proof: bool, active: u32) {
         let (pin_tx, pin) = oneshot::channel();
         let mut pin_tx = Some(pin_tx);
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let store = Arc::new(Memory::default());
+        let paired_client = if active == 99 {
+            // Exercise a credential written by the previous viewer. The host
+            // accepts only this client certificate and never offers a PIN.
+            let identity = starfire_core::pairing::ClientIdentity::generate("DeskVNC").unwrap();
+            let legacy = serde_json::json!({
+                "uid": identity.unique_id,
+                "cert": identity.cert_pem,
+                "key": identity.key_pem,
+                "host_cert": cert.cert.der().as_ref(),
+            });
+            *store.0.lock().unwrap() = Some(zeroize::Zeroizing::new(legacy.to_string()));
+            Some(identity.cert_pem.into_bytes())
+        } else {
+            None
+        };
         let host = Host {
             http: listener().await,
             https: listener().await,
             rtsp: listener().await,
-            cert: rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap(),
+            cert,
             pin,
+            paired_client,
         };
         let port = host.http.local_addr().unwrap().port();
         let server = tokio::spawn(host.run(wrong_proof, active));
-        let store = Arc::new(Memory::default());
         let driver = gamestream_core::GameStreamDriver::new(store.clone());
         let (events, mut rx) = tokio::sync::mpsc::channel(16);
         let mut options = ConnectOptions::gamestream("127.0.0.1", port);
@@ -642,6 +677,7 @@ mod peer {
         loop {
             match rx.recv().await.unwrap() {
                 SessionEvent::Protocol(ProtocolEvent::GameStreamPairingPin(pin)) => {
+                    assert_ne!(active, 99, "a saved identity should not request a new PIN");
                     assert!(!format!("{pin:?}").contains(&pin.0));
                     pin_tx.take().unwrap().send(pin.0).unwrap();
                 }

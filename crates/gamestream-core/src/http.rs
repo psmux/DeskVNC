@@ -18,8 +18,26 @@ pub(crate) struct Pair {
     uid: String,
     cert: String,
     key: String,
-    host_cert: Vec<u8>,
+    #[serde(flatten)]
+    host: StoredHost,
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredHost {
+    Pin { host_sha256: [u8; 32] },
+    Legacy { host_cert: Vec<u8> },
+}
+
+impl StoredHost {
+    fn fingerprint(&self) -> [u8; 32] {
+        match self {
+            Self::Pin { host_sha256 } => *host_sha256,
+            Self::Legacy { host_cert } => sha256(&[host_cert]),
+        }
+    }
+}
+
 impl Drop for Pair {
     fn drop(&mut self) {
         use zeroize::Zeroize;
@@ -43,6 +61,8 @@ fn builder() -> reqwest::ClientBuilder {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        // Sunshine closes these connections without a Connection header.
+        .pool_max_idle_per_host(0)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
 }
@@ -85,7 +105,7 @@ impl Endpoint {
             .map_err(|_| anyhow::anyhow!("Invalid HTTPS endpoint"))?;
         base.set_port(Some(port))
             .map_err(|_| anyhow::anyhow!("Invalid HTTPS port"))?;
-        let config = tls::config(&pair.cert, &pair.key, &pair.host_cert)?;
+        let config = tls::config(&pair.cert, &pair.key, pair.host.fingerprint())?;
         Ok(Self {
             base,
             client: builder().tls_backend_preconfigured(config).build()?,
@@ -260,7 +280,11 @@ impl Endpoint {
             uid: id.unique_id,
             cert: id.cert_pem,
             key: std::mem::take(&mut id.key_pem),
-            host_cert: der,
+            // Storing the entire certificate as a JSON byte array can exceed
+            // the Windows Credential Manager limit even for a normal host.
+            host: StoredHost::Pin {
+                host_sha256: sha256(&[&der]),
+            },
         };
         self.authenticated(port, &pair)?
             .pair_field(&pair.uid, &[("phrase", "pairchallenge")], "")
