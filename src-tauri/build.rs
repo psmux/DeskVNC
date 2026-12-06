@@ -157,6 +157,12 @@ fn main() {
             "credential_backend",
             "unlock_credentials",
             "credential_status",
+            // password managers (state, unlock and search; the login itself
+            // is fetched in Rust at connect time and never returned)
+            "secret_providers",
+            "unlock_secret_provider",
+            "lock_secret_provider",
+            "search_secret_provider",
             // discovery
             "start_discovery",
             "stop_discovery",

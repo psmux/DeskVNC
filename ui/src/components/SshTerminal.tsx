@@ -32,6 +32,7 @@ import {
 import type { SshHostKeyPromptState } from "../hooks/useSession";
 import { SshHostKeyPrompt } from "./SshHostKeyPrompt";
 import { usePaneVisible } from "./Pane";
+import { usePanelEscape } from "./primitives";
 import { useToasts } from "../state/ToastContext";
 import { classNames } from "../lib/util";
 import { IconAlert, IconX } from "./icons";
@@ -473,15 +474,9 @@ export function SshTerminal({
 
   // Esc closes the panel, same convention as `FilePanel`; not while this
   // pane is in the background, or it would answer a keystroke meant for
-  // whichever session is actually on screen.
-  useEffect(() => {
-    if (!owns) return;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") onCloseRef.current();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [owns]);
+  // whichever session is actually on screen. Not an Escape meant for a
+  // dialog open over this panel.
+  usePanelEscape(owns, () => onCloseRef.current());
 
   const status = statusPill(phase);
   const shellState = phase.kind === "shell" ? phase.state : null;

@@ -426,7 +426,7 @@ impl CredentialStore {
 
 /// `top` written over `base` field by field: a field `top` leaves empty keeps
 /// what `base` holds.
-fn overlay(base: Option<StoredCredentials>, top: &StoredCredentials) -> StoredCredentials {
+pub fn overlay(base: Option<StoredCredentials>, top: &StoredCredentials) -> StoredCredentials {
     let mut out = base.unwrap_or_default();
     let pick = |dst: &mut Option<String>, src: &Option<String>| {
         if src.is_some() {

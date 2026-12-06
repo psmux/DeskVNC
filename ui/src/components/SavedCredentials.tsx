@@ -11,6 +11,7 @@ import {
   deleteSummary,
   describeCredential,
   hostsUsing,
+  isInVault,
   type SavedCredential,
 } from "../lib/savedCredentials";
 import { SavedCredentialDialog } from "./HostDialog";
@@ -104,12 +105,15 @@ export function SavedCredentialsSection(): ReactNode {
             </button>
             {using.length > 0 ? (
               <>
-                <button type="button" className="btn-secondary" onClick={() => void remove(deleting, false)}>
+                <button type="button" className={isInVault(deleting) ? "btn-danger" : "btn-secondary"} onClick={() => void remove(deleting, false)}>
                   {t("Delete, hosts will ask")}
                 </button>
-                <button type="button" className="btn-danger" onClick={() => void remove(deleting, true)}>
-                  {t("Delete, keep a copy on each host")}
-                </button>
+                {/* A password manager item is never copied onto its hosts. */}
+                {isInVault(deleting) ? null : (
+                  <button type="button" className="btn-danger" onClick={() => void remove(deleting, true)}>
+                    {t("Delete, keep a copy on each host")}
+                  </button>
+                )}
               </>
             ) : (
               <button type="button" className="btn-danger" onClick={() => void remove(deleting, false)}>

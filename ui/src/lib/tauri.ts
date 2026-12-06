@@ -61,6 +61,31 @@ export async function safeListen<T>(
   }
 }
 
+/**
+ * listen() for an event the shell sends to THIS window with `emit_to(label)`,
+ * and to nobody else.
+ *
+ * `safeListen` cannot do that. A plain `listen()` registers with the target
+ * `Any`, and Tauri hands an event emitted to one window's label to every
+ * `Any` listener in every window as well, so an event "for the window that
+ * asked" arrived in all of them. The other label-targeted events get away
+ * with it because their payload carries a session id to filter on. This one
+ * registers on the current webview window, which is what the label matches.
+ */
+export async function safeListenHere<T>(
+  event: string,
+  handler: (payload: T) => void,
+): Promise<UnlistenFn> {
+  if (!inTauri()) return () => undefined;
+  try {
+    const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+    return await getCurrentWebviewWindow().listen<T>(event, (e) => handler(e.payload));
+  } catch (err) {
+    console.warn(`[tauri] listen "${event}" failed:`, err);
+    return () => undefined;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // OS clipboard
 // ---------------------------------------------------------------------------
