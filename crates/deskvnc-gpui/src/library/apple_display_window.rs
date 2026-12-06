@@ -18,7 +18,7 @@ use super::{
 };
 
 pub(super) struct DisplayWindow {
-    owner: WeakEntity<Library>,
+    owner: Option<WeakEntity<Library>>,
     #[cfg(target_os = "macos")]
     parent: gpui::WindowHandle<Library>,
     session: Id,
@@ -121,7 +121,7 @@ impl Library {
                 },
                 move |window, cx| {
                     window.set_window_title(&title);
-                    cx.new(move |cx| {
+                    let view = cx.new(|cx| {
                         let focus = cx.focus_handle();
                         focus.focus(window);
                         cx.observe(&owner, |_, _, cx| cx.notify()).detach();
@@ -141,7 +141,7 @@ impl Library {
                         cx.on_release(|view: &mut DisplayWindow, _| view.release())
                             .detach();
                         DisplayWindow {
-                            owner: owner.downgrade(),
+                            owner: None,
                             #[cfg(target_os = "macos")]
                             parent,
                             session,
@@ -154,7 +154,17 @@ impl Library {
                             ready: false,
                             error: None,
                         }
-                    })
+                    });
+                    // GPUI draws the new window before releasing the parent view.
+                    let owner = owner.downgrade();
+                    let weak_view = view.downgrade();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak_view.update(cx, |view, cx| {
+                            view.owner = Some(owner);
+                            cx.notify();
+                        });
+                    });
+                    view
                 },
             )?;
             self.session_windows
@@ -196,7 +206,10 @@ impl DisplayWindow {
 
 impl Render for DisplayWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let owner = self.owner.upgrade();
+        let Some(owner) = &self.owner else {
+            return div().size_full().bg(rgb(0x08090c)).into_any_element();
+        };
+        let owner = owner.upgrade();
         if owner
             .as_ref()
             .and_then(|owner| owner.read(cx).tabs.sessions.get(&self.session))
@@ -437,6 +450,6 @@ impl Render for DisplayWindow {
                     }),
                 );
         }
-        root
+        root.into_any_element()
     }
 }
