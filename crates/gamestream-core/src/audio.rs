@@ -104,8 +104,10 @@ impl Audio {
         let seq = u16::from_be_bytes([header[2], header[3]]);
         let timestamp = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
         let payload = if let Some((key, base)) = self.crypto {
-            let mut iv = [0; 16];
-            iv[..4].copy_from_slice(&base.wrapping_add(u32::from(seq)).to_be_bytes());
+            // Sunshine puts the per-packet counter in the first four bytes of the
+            // CBC IV in network order. The remaining twelve bytes are zero.
+            let counter = base.wrapping_add(u32::from(seq));
+            let iv = (u128::from(counter) << 96).to_be_bytes();
             let Ok(clear) = cbc::Decryptor::<aes::Aes128>::new(&key.into(), &iv.into())
                 .decrypt_padded_mut::<Pkcs7>(payload)
             else {
