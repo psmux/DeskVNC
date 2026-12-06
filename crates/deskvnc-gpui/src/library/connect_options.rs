@@ -15,6 +15,9 @@ pub(super) fn host_options(
     store: &Store,
 ) -> anyhow::Result<ConnectOptions> {
     let mut options = match profile.protocol_kind() {
+        Some(ProtocolKind::GameStream) => {
+            gamestream_options(&profile.address, profile.port, window)
+        }
         Some(ProtocolKind::Vnc) => {
             let mut options = ConnectOptions::vnc(&profile.address, profile.port);
             let vnc = options.vnc_mut();
@@ -61,6 +64,18 @@ pub(super) fn host_options(
     };
     options.view_only = profile.view_only;
     Ok(options)
+}
+
+pub(super) fn gamestream_options(address: &str, port: u16, window: &Window) -> ConnectOptions {
+    let size = window.viewport_size();
+    let scale = window.scale_factor();
+    let mut options = ConnectOptions::gamestream(address, port);
+    if f32::from(size.width) * scale > 1280. && f32::from(size.height) * scale > 720. {
+        options.protocol = remote_core::options::ProtocolOptions::GameStream(
+            remote_core::options::GameStreamResolution::FullHd,
+        );
+    }
+    options
 }
 
 pub(super) fn prepare_rdp(options: &mut ConnectOptions, window: &Window, store: &Store) {

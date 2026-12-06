@@ -36,6 +36,8 @@ pub enum ProtocolKind {
     Ssh,
     /// Attended support through a Boundary invitation.
     Boundary,
+    #[serde(rename = "gamestream")]
+    GameStream,
 }
 
 impl ProtocolKind {
@@ -47,6 +49,7 @@ impl ProtocolKind {
         ProtocolKind::Rdp,
         ProtocolKind::Ssh,
         ProtocolKind::Boundary,
+        ProtocolKind::GameStream,
     ];
 
     /// The stored spelling. Matches the serde representation and the
@@ -56,6 +59,7 @@ impl ProtocolKind {
             ProtocolKind::Vnc => "vnc",
             ProtocolKind::Rdp => "rdp",
             ProtocolKind::Ssh => "ssh",
+            ProtocolKind::GameStream => "gamestream",
             ProtocolKind::Boundary => "boundary",
         }
     }
@@ -68,6 +72,7 @@ impl ProtocolKind {
             "vnc" => Some(ProtocolKind::Vnc),
             "rdp" => Some(ProtocolKind::Rdp),
             "ssh" => Some(ProtocolKind::Ssh),
+            "gamestream" => Some(ProtocolKind::GameStream),
             "boundary" => Some(ProtocolKind::Boundary),
             _ => None,
         }
@@ -82,6 +87,7 @@ impl ProtocolKind {
             ProtocolKind::Rdp => 3389,
             // RFC 4253 §4: the SSH transport runs on TCP 22.
             ProtocolKind::Ssh => 22,
+            ProtocolKind::GameStream => 47989,
             ProtocolKind::Boundary => 0,
         }
     }

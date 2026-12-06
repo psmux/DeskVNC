@@ -1,6 +1,7 @@
-//! Native AAC-ELD decode and PCM playback for the 48 kHz stereo stream.
+//! PCM playout and native macOS AAC-ELD support.
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod playout;
 #[cfg(target_os = "macos")]
 pub use macos::{EldDecoder, StereoOutput};
 

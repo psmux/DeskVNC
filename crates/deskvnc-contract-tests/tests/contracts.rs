@@ -10,6 +10,7 @@ mod desktop_store_contract;
 mod h264_fixture;
 mod hevc_contract;
 mod rdp_defaults_contract;
+mod remote_audio_contract;
 mod remote_core_contract;
 mod remote_frame_ipc_contract;
 mod remote_input_contract;
@@ -26,6 +27,7 @@ mod vnc_presentation_contract;
 #[cfg(windows)]
 mod windows_video_contract;
 
+mod gamestream_contract;
 mod tunnel_settings_contract;
 
 #[cfg(target_os = "macos")]

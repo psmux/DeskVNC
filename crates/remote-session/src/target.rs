@@ -142,7 +142,7 @@ impl ConnectTarget<'_> {
 pub enum ConnectTargetError {
     #[error("Enter an address.")]
     Address,
-    #[error("Use a VNC, RDP, SSH, or Boundary address.")]
+    #[error("Use a VNC, RDP, SSH, GameStream, or Boundary address.")]
     Scheme,
     #[error("Enter a user name without a password in the address.")]
     UserInfo,
@@ -168,6 +168,7 @@ pub fn parse_connect_target(
                 "vnc" | "vncs" | "rfb" => ProtocolKind::Vnc,
                 "rdp" | "rdps" => ProtocolKind::Rdp,
                 "ssh" => ProtocolKind::Ssh,
+                "gamestream" => ProtocolKind::GameStream,
                 "boundary" => ProtocolKind::Boundary,
                 _ => return Err(ConnectTargetError::Scheme),
             };
@@ -249,6 +250,7 @@ fn parse_boundary(raw: &str) -> Result<ConnectTarget<'_>, ConnectTargetError> {
 /// Inference for unnamed targets whose address didn't match a saved profile.
 pub fn preset_protocol(port: u16) -> ProtocolKind {
     match port {
+        47989 => ProtocolKind::GameStream,
         3389 => ProtocolKind::Rdp,
         22 => ProtocolKind::Ssh,
         _ => ProtocolKind::Vnc,

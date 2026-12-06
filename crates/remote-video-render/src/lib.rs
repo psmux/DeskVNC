@@ -286,3 +286,6 @@ impl Framebuffer {
         }
     }
 }
+
+#[cfg(feature = "streaming")]
+pub mod stream;

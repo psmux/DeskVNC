@@ -131,6 +131,9 @@ impl Library {
         let address = target.address.to_string();
         let port = target.port_for(protocol);
         let mut options = match protocol {
+            ProtocolKind::GameStream => {
+                super::connect_options::gamestream_options(&address, port, window)
+            }
             ProtocolKind::Vnc => super::connect_options::quick_vnc(&address, port),
             ProtocolKind::Rdp => ConnectOptions::rdp(&address, port),
             ProtocolKind::Ssh => ConnectOptions::ssh(&address, port),
@@ -576,6 +579,7 @@ impl Library {
                                 ProtocolKind::Vnc => ProtocolKind::Rdp,
                                 ProtocolKind::Rdp => ProtocolKind::Ssh,
                                 ProtocolKind::Ssh => ProtocolKind::Boundary,
+                                ProtocolKind::Boundary => ProtocolKind::GameStream,
                                 _ => ProtocolKind::Vnc,
                             });
                             this.quick.selected = None;
@@ -624,6 +628,7 @@ fn protocol_label(protocol: ProtocolKind) -> &'static str {
         ProtocolKind::Vnc => "VNC",
         ProtocolKind::Rdp => "RDP",
         ProtocolKind::Ssh => "SSH",
+        ProtocolKind::GameStream => "GameStream",
         ProtocolKind::Boundary => "Boundary",
         other => other.as_str(),
     }

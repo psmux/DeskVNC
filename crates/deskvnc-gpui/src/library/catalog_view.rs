@@ -830,7 +830,7 @@ pub(super) fn protocol_label(protocol: &str) -> &'static str {
         Some(ProtocolKind::Rdp) => "RDP",
         Some(ProtocolKind::Ssh) => "SSH",
         Some(ProtocolKind::Boundary) => "Boundary",
-        _ if protocol.eq_ignore_ascii_case("gamestream") => "GameStream",
+        Some(ProtocolKind::GameStream) => "GameStream",
         _ => "Remote",
     }
 }

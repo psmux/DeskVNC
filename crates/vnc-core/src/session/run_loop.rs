@@ -3194,6 +3194,7 @@ impl RunLoop {
         let (rtt_ms, rtt_source) = self.reported_rtt();
 
         let stats = SessionStats {
+            gamestream_audio: None,
             rtt_ms,
             rtt_source,
             server_duty_cycle: duty,

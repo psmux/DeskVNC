@@ -244,6 +244,11 @@ impl Viewer {
             .as_ref()
             .map_or(13., |value| f32::from(value.font_size.clamp(8, 32)));
         let (terminal_scroll, mut scroll_updates) = tokio::sync::mpsc::channel(16);
+        let gamestream_audio =
+            (kind == ProtocolKind::GameStream).then(remote_audio::playout::Playback::start);
+        options.gamestream_audio_output = gamestream_audio
+            .as_ref()
+            .map(|output| output.sender.clone());
         #[cfg(target_os = "macos")]
         let audio = may_use_media.then(|| {
             let device = Arc::new(remote_audio::MacAudioOutput::default());
@@ -274,6 +279,8 @@ impl Viewer {
         runtime.spawn(async move {
             let mut view = initial_view;
             let mut desktop = SoftwareDesktop::new(h264);
+            let prefer_hardware = std::env::var_os("DESKVNC_GAMESTREAM_DECODER").is_none_or(|value|value!="software");
+            let mut stream = remote_video_render::stream::StreamDecoder::new(prefer_hardware);
             #[cfg(windows)]
             let mut gpu = None;
             let mut pending = None;
@@ -334,6 +341,17 @@ impl Viewer {
                 }
                 let high_performance = matches!(view.screen_mode, Some(remote_core::VncScreenMode::HighPerformance));
                 let result = if let SessionEvent::FramebufferUpdate { rects, mut damage } = event {
+                    if kind == ProtocolKind::GameStream {
+                        let decoded = decode_stream_frame(&mut stream, rects, &mut view, &mut work, &session);
+                        if let Err(error) = decoded {
+                            view.status = error.to_string();
+                            view.closed = true;
+                            session.shutdown();
+                            break;
+                        }
+                        sender.send_replace(view.clone());
+                        continue;
+                    }
                     #[cfg(windows)]
                     let mut rects = rects;
                     #[cfg(windows)]
@@ -474,6 +492,7 @@ impl Viewer {
                     view.metrics = Some(ConnectionSample {
                         wire,
                         work: work.sample(elapsed),
+                        playback: gamestream_audio.as_ref().map(remote_audio::playout::Playback::sample),
                         tick,
                     });
                     Ok(true)
@@ -766,7 +785,9 @@ fn apply_event(
     view: &mut Presentation,
 ) -> anyhow::Result<bool> {
     if let SessionEvent::DesktopResize { width, height } = &event {
-        desktop.resize(*width, *height)?;
+        if kind != ProtocolKind::GameStream {
+            desktop.resize(*width, *height)?;
+        }
     }
     let had_boundary_control = view.boundary_control();
     let now = Instant::now();
@@ -797,6 +818,9 @@ fn apply_event(
         }
         SessionEvent::Protocol(ProtocolEvent::AppleEncoding(mode)) => {
             view.apple_encoding = Some(mode)
+        }
+        SessionEvent::Protocol(ProtocolEvent::GameStreamPairingPin(pin)) => {
+            view.status = format!("Enter {} in Sunshine’s PIN page", pin.0);
         }
         SessionEvent::Protocol(ProtocolEvent::VncScreenMode(mode)) => view.screen_mode = Some(mode),
         SessionEvent::DesktopName(name) => view.desktop_name = Some(name),
@@ -959,4 +983,54 @@ fn apply_measured(
     let update = desktop.apply(rects);
     work.applied(update.changed, started.elapsed(), update.media_decode);
     update
+}
+
+fn decode_stream_frame(
+    decoder: &mut remote_video_render::stream::StreamDecoder,
+    rects: Vec<remote_core::DecodedRect>,
+    view: &mut Presentation,
+    work: &mut WorkMeter,
+    session: &remote_core::SessionHandle,
+) -> anyhow::Result<()> {
+    for frame in rects {
+        let size = (frame.rect.width, frame.rect.height);
+        anyhow::ensure!(
+            frame.rect.x == 0 && frame.rect.y == 0 && Some(size) == view.facts.size,
+            "Unexpected GameStream picture size"
+        );
+        let remote_core::RectPayload::H264 { data, .. } = frame.payload else {
+            anyhow::bail!("Unexpected GameStream frame format");
+        };
+        let started = Instant::now();
+        let picture = match decoder.decode(&data, size) {
+            Ok(picture) => picture,
+            Err(_) => {
+                // A missing reference affects later P pictures too. Wait for
+                // the independent picture requested on the control channel.
+                decoder.await_keyframe();
+                view.status = "Waiting for a GameStream keyframe".into();
+                None
+            }
+        };
+        if let Some(picture) = picture {
+            let (backend, copied) = match &picture {
+                #[cfg(target_os = "macos")]
+                remote_video_render::stream::Picture::Surface(_) => ("VideoToolbox", 0),
+                remote_video_render::stream::Picture::Rgba(rgba) => ("OpenH264 CPU", rgba.len()),
+            };
+            let decoded = Instant::now();
+            view.frame = Some(Arc::new(FrameImage::from_picture(size.0, size.1, picture)));
+            view.frame_ready = Some(Instant::now());
+            view.status = format!("Connected · H.264 · {backend}");
+            work.snapshot(decoded.elapsed(), copied);
+            work.applied(
+                true,
+                decoded.duration_since(started),
+                decoded.duration_since(started),
+            );
+        } else {
+            let _ = session.try_send(remote_core::ClientCommand::Refresh);
+        }
+    }
+    Ok(())
 }

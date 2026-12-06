@@ -66,227 +66,304 @@ impl Viewer {
                         format!("{} · {updates}", security_name(rfb.security_type)),
                     ));
             }
-            let (latency_label, latency) = match wire.rtt_source {
-                RttSource::Fence => ("RTT · Fence", Some(wire.rtt_ms)),
-                RttSource::IdleProbe => ("RTT estimate · idle probe", Some(wire.rtt_ms)),
-                RttSource::UpdatePipeline => ("Request → update · estimate", Some(wire.rtt_ms)),
-                RttSource::None => ("Network RTT", None),
-            };
-            let gpu = self
-                .presentation
-                .frame
-                .as_ref()
-                .is_some_and(|frame| frame.gpu);
-            let (decode_label, decode_value) = if let Some(hevc) =
-                wire.apple_media.filter(|m| m.hevc)
-            {
-                (
-                    "Hardware HEVC decode · max strip",
-                    ms(Some(f64::from(hevc.hevc_decode_max_ms))),
-                )
-            } else if wire.rfb_mvs_decode.is_some() || wire.current_encoding == encoding::APPLE_MVS
-            {
-                let value = wire.rfb_mvs_decode.map_or_else(
-                    || ms(None),
-                    |timing| {
-                        let mean_ms = timing.total_ms / timing.rectangles as f32;
-                        format!("{mean_ms:.2} / {:.2} ms", timing.max_ms)
-                    },
-                );
-                ("MVS decode · rect avg / max", value)
-            } else {
-                (
-                    if gpu {
-                        "DXVA decode + GPU conversion"
-                    } else {
-                        "Per update · JPEG / H.264 decode"
-                    },
-                    ms(work.media_ms),
-                )
-            };
-
-            panel = panel
-                .child(row(
+            if let Some(audio) = wire.gamestream_audio {
+                panel = panel
+                    .child(row(
+                        palette,
+                        "H.264 video",
+                        format!(
+                            "{:.1} fps · {:.2} Mb/s",
+                            wire.fps,
+                            wire.throughput_bps / 1e6
+                        ),
+                    ))
+                    .child(row(palette, "Video decode", ms(work.media_ms)))
+                    .child(row(
+                        palette,
+                        "Opus stereo · 48 kHz",
+                        format!("{:.0} kb/s", audio.payload_kbps),
+                    ))
+                    .child(row(
+                        palette,
+                        "Audio packets · received / decoded",
+                        format!("{} / {}", audio.data_packets, audio.decoded_packets),
+                    ))
+                    .child(row(
+                        palette,
+                        "Missing / concealed",
+                        format!("{} / {}", audio.missing_packets, audio.concealed_packets),
+                    ))
+                    .child(row(
+                        palette,
+                        "Invalid / delivery drops",
+                        format!("{} / {}", audio.invalid_packets, audio.delivery_drops),
+                    ));
+                panel = panel.child(row(
                     palette,
-                    "RFB encoding · last rectangle",
-                    if wire.current_encoding == vnc_core::apple::wire::encoding::MEDIA_ANNOUNCE
-                        && wire.apple_media.is_some_and(|m| m.hevc)
-                    {
-                        String::from("Apple HEVC 4:4:4 (SRTP)")
-                    } else {
-                        encoding_name(wire.current_encoding)
-                    },
-                ))
-                .child(row(palette, latency_label, ms(latency.map(f64::from))))
-                .child(row(
-                    palette,
-                    "Receive / send",
-                    format!(
-                        "{:.2} / {:.2} Mb/s",
-                        wire.throughput_bps / 1e6,
-                        wire.throughput_up_bps / 1e6
-                    ),
-                ))
-                .child(row(
-                    palette,
-                    "RFB update time share",
-                    format!("{:.0}%", wire.server_duty_cycle * 100.),
-                ))
-                .child(row(
-                    palette,
-                    "RFB updates · receive / change",
-                    format!("{:.1} / {:.1} per s", wire.fps, work.changed_hz),
-                ))
-                .child(row(
-                    palette,
-                    "Longest RFB update gap",
-                    ms(wire.rfb_max_update_gap_ms.map(f64::from)),
-                ))
-                .child(row(
-                    palette,
-                    "RFB → viewer delivery · max",
-                    ms(wire.rfb_max_delivery_ms.map(f64::from)),
-                ))
-                .child(row(
-                    palette,
-                    "Per rect · read / wake wait",
-                    ms(wire.rfb_rect_timing.map(|timing| f64::from(timing.wait_ms))),
-                ))
-                .child(row(
-                    palette,
-                    "Per rect · active processing",
-                    ms(wire
-                        .rfb_rect_timing
-                        .map(|timing| f64::from(timing.active_ms))),
-                ))
-                .child(row(palette, decode_label, decode_value))
-                .child(row(
-                    palette,
-                    "Per update · framebuffer apply",
-                    ms(work.compose_ms),
-                ))
-                .child(row(
-                    palette,
-                    if gpu {
-                        "Video surface"
-                    } else {
-                        "BGRA snapshot"
-                    },
-                    if gpu {
-                        "D3D11 shared BGRA".to_owned()
+                    "Longest audio receive gap",
+                    format!("{:.1} ms", audio.max_receive_gap_ms),
+                ));
+                if let Some(playback) = sample.playback {
+                    let state = match playback.state {
+                        remote_audio::playout::OutputState::Waiting => "Waiting for audio",
+                        remote_audio::playout::OutputState::Buffering => "Buffering",
+                        remote_audio::playout::OutputState::Playing => "Playing",
+                        remote_audio::playout::OutputState::Unavailable => "Unavailable",
+                    };
+                    let peak = if playback.peak == 0 {
+                        "Silence".to_owned()
                     } else {
                         format!(
-                            "{} · {:.1}/s · {:.1} MiB/s",
-                            ms(work.snapshot_ms),
-                            work.snapshot_hz,
-                            work.snapshot_mib_s
+                            "{:.1} dBFS",
+                            20. * (f64::from(playback.peak) / 32768.).log10()
                         )
-                    },
-                ));
-            if let Some(media) = wire.apple_media {
-                #[cfg(target_os = "macos")]
-                {
-                    let output = self.presentation.audio_playback;
+                    };
                     panel = panel
+                        .child(row(palette, "Output peak", peak))
+                        .child(row(palette, "Audio output", state))
                         .child(row(
                             palette,
-                            "AAC-ELD decoded / missing / errors / queue drops",
+                            "Queued / refill target",
                             format!(
-                                "{} / {} / {} / {}",
-                                media.audio_decoded,
-                                media.audio_missing,
-                                media.audio_errors,
-                                media.audio_queue_drops
+                                "{:.1} / {:.0} ms",
+                                playback.queued_frames as f64 / 48.,
+                                playback.reserve_frames as f64 / 48.
                             ),
                         ))
                         .child(row(
                             palette,
-                            "CoreAudio buffers returned / dropped",
-                            format!("{} / {}", output.returned, output.dropped),
+                            "Underruns / device errors",
+                            format!("{} / {}", playback.underruns, playback.device_errors),
                         ))
                         .child(row(
                             palette,
-                            "Audio drops · worker / ring / late / unavailable",
-                            format!(
-                                "{} / {} / {} / {}",
-                                output.worker_full,
-                                output.ring_full,
-                                output.late,
-                                output.unavailable
-                            ),
+                            "PCM discarded",
+                            format!("{:.1} ms", playback.discarded_frames as f64 / 48.),
                         ));
-                    if output.device_error != 0 {
-                        panel = panel.child(row(
-                            palette,
-                            "CoreAudio output error",
-                            output.device_error.to_string(),
-                        ));
-                    }
                 }
-                if media.hevc {
+            } else {
+                let (latency_label, latency) = match wire.rtt_source {
+                    RttSource::Fence => ("RTT · Fence", Some(wire.rtt_ms)),
+                    RttSource::IdleProbe => ("RTT estimate · idle probe", Some(wire.rtt_ms)),
+                    RttSource::UpdatePipeline => ("Request → update · estimate", Some(wire.rtt_ms)),
+                    RttSource::None => ("Network RTT", None),
+                };
+                let gpu = self
+                    .presentation
+                    .frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.gpu);
+                let (decode_label, decode_value) =
+                    if let Some(hevc) = wire.apple_media.filter(|m| m.hevc) {
+                        (
+                            "Hardware HEVC decode · max strip",
+                            ms(Some(f64::from(hevc.hevc_decode_max_ms))),
+                        )
+                    } else if wire.rfb_mvs_decode.is_some()
+                        || wire.current_encoding == encoding::APPLE_MVS
+                    {
+                        let value = wire.rfb_mvs_decode.map_or_else(
+                            || ms(None),
+                            |timing| {
+                                let mean_ms = timing.total_ms / timing.rectangles as f32;
+                                format!("{mean_ms:.2} / {:.2} ms", timing.max_ms)
+                            },
+                        );
+                        ("MVS decode · rect avg / max", value)
+                    } else {
+                        (
+                            if gpu {
+                                "DXVA decode + GPU conversion"
+                            } else {
+                                "Per update · JPEG / H.264 decode"
+                            },
+                            ms(work.media_ms),
+                        )
+                    };
+
+                panel = panel
+                    .child(row(
+                        palette,
+                        "RFB encoding · last rectangle",
+                        if wire.current_encoding == vnc_core::apple::wire::encoding::MEDIA_ANNOUNCE
+                            && wire.apple_media.is_some_and(|m| m.hevc)
+                        {
+                            String::from("Apple HEVC 4:4:4 (SRTP)")
+                        } else {
+                            encoding_name(wire.current_encoding)
+                        },
+                    ))
+                    .child(row(palette, latency_label, ms(latency.map(f64::from))))
+                    .child(row(
+                        palette,
+                        "Receive / send",
+                        format!(
+                            "{:.2} / {:.2} Mb/s",
+                            wire.throughput_bps / 1e6,
+                            wire.throughput_up_bps / 1e6
+                        ),
+                    ))
+                    .child(row(
+                        palette,
+                        "RFB update time share",
+                        format!("{:.0}%", wire.server_duty_cycle * 100.),
+                    ))
+                    .child(row(
+                        palette,
+                        "RFB updates · receive / change",
+                        format!("{:.1} / {:.1} per s", wire.fps, work.changed_hz),
+                    ))
+                    .child(row(
+                        palette,
+                        "Longest RFB update gap",
+                        ms(wire.rfb_max_update_gap_ms.map(f64::from)),
+                    ))
+                    .child(row(
+                        palette,
+                        "RFB → viewer delivery · max",
+                        ms(wire.rfb_max_delivery_ms.map(f64::from)),
+                    ))
+                    .child(row(
+                        palette,
+                        "Per rect · read / wake wait",
+                        ms(wire.rfb_rect_timing.map(|timing| f64::from(timing.wait_ms))),
+                    ))
+                    .child(row(
+                        palette,
+                        "Per rect · active processing",
+                        ms(wire
+                            .rfb_rect_timing
+                            .map(|timing| f64::from(timing.active_ms))),
+                    ))
+                    .child(row(palette, decode_label, decode_value))
+                    .child(row(
+                        palette,
+                        "Per update · framebuffer apply",
+                        ms(work.compose_ms),
+                    ))
+                    .child(row(
+                        palette,
+                        if gpu {
+                            "Video surface"
+                        } else {
+                            "BGRA snapshot"
+                        },
+                        if gpu {
+                            "D3D11 shared BGRA".to_owned()
+                        } else {
+                            format!(
+                                "{} · {:.1}/s · {:.1} MiB/s",
+                                ms(work.snapshot_ms),
+                                work.snapshot_hz,
+                                work.snapshot_mib_s
+                            )
+                        },
+                    ));
+                if let Some(media) = wire.apple_media {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let output = self.presentation.audio_playback;
+                        panel = panel
+                            .child(row(
+                                palette,
+                                "AAC-ELD decoded / missing / errors / queue drops",
+                                format!(
+                                    "{} / {} / {} / {}",
+                                    media.audio_decoded,
+                                    media.audio_missing,
+                                    media.audio_errors,
+                                    media.audio_queue_drops
+                                ),
+                            ))
+                            .child(row(
+                                palette,
+                                "CoreAudio buffers returned / dropped",
+                                format!("{} / {}", output.returned, output.dropped),
+                            ))
+                            .child(row(
+                                palette,
+                                "Audio drops · worker / ring / late / unavailable",
+                                format!(
+                                    "{} / {} / {} / {}",
+                                    output.worker_full,
+                                    output.ring_full,
+                                    output.late,
+                                    output.unavailable
+                                ),
+                            ));
+                        if output.device_error != 0 {
+                            panel = panel.child(row(
+                                palette,
+                                "CoreAudio output error",
+                                output.device_error.to_string(),
+                            ));
+                        }
+                    }
+                    if media.hevc {
+                        panel = panel
+                            .child(row(
+                                palette,
+                                "Reordered packets / expired or full windows",
+                                format!(
+                                    "{} / {}",
+                                    media.hevc_reordered_packets, media.hevc_reorder_failures
+                                ),
+                            ))
+                            .child(row(
+                                palette,
+                                "Decode queue waits",
+                                media.hevc_decode_queue_waits.to_string(),
+                            ));
+                    }
+                    if let Some(reason) = &self.presentation.dxva_fallback {
+                        panel = panel.child(row(palette, "DXVA fallback", reason.to_string()));
+                    }
                     panel = panel
                         .child(row(
                             palette,
-                            "Reordered packets / expired or full windows",
+                            "RCTL reports sent",
+                            media.rate_reports.to_string(),
+                        ))
+                        .child(row(
+                            palette,
+                            if media.hevc {
+                                "HEVC strip gap · max"
+                            } else {
+                                "H.264 picture gap · max"
+                            },
+                            ms(media.max_picture_gap_ms.map(f64::from)),
+                        ))
+                        .child(row(
+                            palette,
+                            "Keyframe recovery · max",
+                            ms(media.max_keyframe_wait_ms.map(f64::from)),
+                        ))
+                        .child(row(
+                            palette,
+                            "Keyframe requests",
+                            media.keyframe_requests.to_string(),
+                        ));
+                }
+                if let Some(update) = wire.rfb_longest_update {
+                    panel = panel
+                        .child(row(
+                            palette,
+                            "Slow update · before / after header",
                             format!(
                                 "{} / {}",
-                                media.hevc_reordered_packets, media.hevc_reorder_failures
+                                ms(update.before_header_ms.map(f64::from)),
+                                ms(Some(f64::from(update.after_header_ms)))
                             ),
                         ))
                         .child(row(
                             palette,
-                            "Decode queue waits",
-                            media.hevc_decode_queue_waits.to_string(),
+                            "Slow update · damage bounds",
+                            format!(
+                                "{} rects · {} × {}",
+                                update.rectangles, update.damage.width, update.damage.height
+                            ),
                         ));
                 }
-                if let Some(reason) = &self.presentation.dxva_fallback {
-                    panel = panel.child(row(palette, "DXVA fallback", reason.to_string()));
-                }
-                panel = panel
-                    .child(row(
-                        palette,
-                        "RCTL reports sent",
-                        media.rate_reports.to_string(),
-                    ))
-                    .child(row(
-                        palette,
-                        if media.hevc {
-                            "HEVC strip gap · max"
-                        } else {
-                            "H.264 picture gap · max"
-                        },
-                        ms(media.max_picture_gap_ms.map(f64::from)),
-                    ))
-                    .child(row(
-                        palette,
-                        "Keyframe recovery · max",
-                        ms(media.max_keyframe_wait_ms.map(f64::from)),
-                    ))
-                    .child(row(
-                        palette,
-                        "Keyframe requests",
-                        media.keyframe_requests.to_string(),
-                    ));
-            }
-            if let Some(update) = wire.rfb_longest_update {
-                panel = panel
-                    .child(row(
-                        palette,
-                        "Slow update · before / after header",
-                        format!(
-                            "{} / {}",
-                            ms(update.before_header_ms.map(f64::from)),
-                            ms(Some(f64::from(update.after_header_ms)))
-                        ),
-                    ))
-                    .child(row(
-                        palette,
-                        "Slow update · damage bounds",
-                        format!(
-                            "{} rects · {} × {}",
-                            update.rectangles, update.damage.width, update.damage.height
-                        ),
-                    ));
             }
             if let Some(paint) = self.paint_sample {
                 panel = panel

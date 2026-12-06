@@ -22,6 +22,8 @@ members = [
     "crates/remote-video-decode",
     "crates/remote-video-render",
     "crates/remote-video-windows",
+    "crates/remote-video-macos",
+    "crates/gamestream-core",
     "crates/remote-video-hevc",
     "crates/desktop-instance",
     "crates/deskvnc-gpui",

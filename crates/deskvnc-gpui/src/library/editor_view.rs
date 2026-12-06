@@ -612,10 +612,7 @@ impl Library {
                     })),
             )
             .when(editor.profile.protocol == "gamestream", |picker| {
-                picker.child(hint(
-                    palette,
-                    "GameStream connections are unavailable in this build.",
-                ))
+                picker.child(hint(palette, "Sunshine desktop streaming · H.264"))
             })
             .into_any_element()
     }

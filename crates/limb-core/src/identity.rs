@@ -147,10 +147,11 @@ impl LimbId {
     /// glance.
     pub const PREFIX: &'static str = "lmb_";
 
-    /// The longest derived id uses the eight character Boundary protocol name,
+    /// The longest derived id uses the ten-character GameStream protocol name,
     /// twelve hex digits, five decimal slot digits, the prefix and two separators.
     /// The all protocols test checks this bound when another protocol is added.
-    pub const MAX_LEN: usize = 31;
+    pub const MAX_LEN: usize =
+        Self::PREFIX.len() + ProtocolKind::GameStream.as_str().len() + 2 + 12 + 5;
 
     /// Derive the name of one machine at one slot.
     ///
