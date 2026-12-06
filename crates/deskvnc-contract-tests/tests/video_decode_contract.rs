@@ -89,3 +89,35 @@ fn h264_access_unit_checks_sps_geometry_and_picture_boundaries() {
     assert!(H264AccessUnit::parse(&[0, 0, 1, 0x67, 100], SIZE).is_err());
     assert!(H264AccessUnit::parse(&[red(), blue()].concat(), SIZE).is_err());
 }
+
+#[test]
+fn apple_4k_sps_permits_five_reference_pictures_and_caps_the_sixth() {
+    use remote_video_decode::{H264AccessUnit, H264Error};
+    // Codec parameters only, from the 3840x2160 single-tile Mac encoder.
+    let mut sps = hex::decode("0000000127640033ac1314600f0010fa6e181a0204").unwrap();
+    let unit = H264AccessUnit::parse(&sps, (3840, 2160)).unwrap();
+    assert!(!unit.has_picture());
+    sps[11] = 0x70; // max_num_ref_frames = 6 instead of 5
+    assert!(matches!(
+        H264AccessUnit::parse(&sps, (3840, 2160)),
+        Err(H264Error::AccessUnit)
+    ));
+}
+
+#[test]
+fn moving_window_restores_background_after_reference_only_decode() {
+    use crate::h264_fixture::{assert_window_position, moving_window, MOVING_SIZE};
+    use remote_video_decode::{CpuH264Decoder, H264AccessUnit};
+    let size = MOVING_SIZE;
+    let mut decoder = CpuH264Decoder::new(size).unwrap();
+    let mut rgba = Vec::new();
+    for (index, data) in moving_window().into_iter().enumerate() {
+        let unit = H264AccessUnit::parse(data, size).unwrap();
+        if index % 2 == 1 {
+            assert!(decoder.decode_reference(&unit).unwrap());
+        } else {
+            assert!(decoder.decode(&unit, &mut rgba).unwrap());
+            assert_window_position(&rgba, index);
+        }
+    }
+}

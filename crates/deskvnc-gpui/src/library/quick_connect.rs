@@ -131,7 +131,7 @@ impl Library {
         let address = target.address.to_string();
         let port = target.port_for(protocol);
         let mut options = match protocol {
-            ProtocolKind::Vnc => ConnectOptions::vnc(&address, port),
+            ProtocolKind::Vnc => super::connect_options::quick_vnc(&address, port),
             ProtocolKind::Rdp => ConnectOptions::rdp(&address, port),
             ProtocolKind::Ssh => ConnectOptions::ssh(&address, port),
             ProtocolKind::Boundary => {

@@ -305,6 +305,18 @@ impl Library {
             .flex_col()
             .gap_1()
             .child(div().truncate().child(viewer.desktop_name().to_owned()))
+            .children(
+                viewer
+                    .presentation
+                    .screen_mode
+                    .as_ref()
+                    .and_then(|mode| match mode {
+                        remote_core::VncScreenMode::Standard { reason: Some(why) } => {
+                            Some(div().child(why.clone()))
+                        }
+                        _ => None,
+                    }),
+            )
             .children(viewer.presentation.boundary_route.map(|direct| {
                 row(
                     "Route",

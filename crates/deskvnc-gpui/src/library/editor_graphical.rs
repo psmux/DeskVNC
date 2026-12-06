@@ -10,6 +10,7 @@ use super::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HostOption {
+    ScreenMode,
     Security,
     MacSession,
     Quality,
@@ -20,6 +21,7 @@ pub(super) enum HostOption {
 impl HostOption {
     fn label(self) -> (&'static str, &'static str) {
         match self {
+            Self::ScreenMode => ("screen-mode", "Screen mode"),
             Self::Security => ("security", "Security type"),
             Self::MacSession => ("mac-session", "When someone is using the Mac"),
             Self::Quality => ("quality", "Quality"),
@@ -30,6 +32,10 @@ impl HostOption {
 
     fn options(self, rdp: bool) -> &'static [(&'static str, &'static str)] {
         match self {
+            Self::ScreenMode => &[
+                ("auto", "Auto (prefer High Performance)"),
+                ("standard", "Standard"),
+            ],
             Self::Security => &[
                 ("auto", "Auto"),
                 ("vencrypt-x509", "VeNCrypt (TLS + X.509)"),
@@ -81,6 +87,13 @@ impl HostOption {
     fn get(self, editor: &HostEditor) -> &str {
         let host = &editor.profile;
         match self {
+            Self::ScreenMode => {
+                if host.apple_high_performance {
+                    "auto"
+                } else {
+                    "standard"
+                }
+            }
             Self::Security => host.security_pref.as_deref().unwrap_or("auto"),
             Self::MacSession => {
                 remote_core::MacSessionChoice::parse(host.mac_session.as_deref()).as_str()
@@ -94,6 +107,7 @@ impl HostOption {
     fn apply(self, editor: &mut HostEditor, value: &str) {
         let host = &mut editor.profile;
         match self {
+            Self::ScreenMode => host.apple_high_performance = value == "auto",
             Self::Security => host.security_pref = (value != "auto").then(|| value.to_owned()),
             Self::MacSession => host.mac_session = Some(value.to_owned()),
             Self::Quality => host.quality_pref = value.to_owned(),
@@ -121,10 +135,7 @@ impl Library {
                         .grid()
                         .grid_cols(2)
                         .gap_3()
-                        .child(
-                            self.graphical_choice(editor, HostOption::Security, false, cx)
-                                .child(hint(palette, "Auto negotiates the strongest supported")),
-                        )
+                        .child(self.graphical_choice(editor, HostOption::Security, false, cx))
                         .child(self.graphical_choice(editor, HostOption::MacSession, false, cx)),
                 )
             })
@@ -155,6 +166,16 @@ impl Library {
             .into_any_element()
     }
 
+    pub(super) fn screen_mode(&self, editor: &HostEditor, cx: &Context<Self>) -> gpui::Div {
+        self.graphical_choice(editor, HostOption::ScreenMode, false, cx)
+            .when(editor.profile.apple_high_performance, |field| {
+                field.child(hint(
+                    self.palette,
+                    "High Performance uses a virtual display and may blank the Mac’s screen.",
+                ))
+            })
+    }
+
     fn graphical_choice(
         &self,
         editor: &HostEditor,
@@ -178,6 +199,11 @@ impl Library {
                 .relative()
                 .child(
                     selector(palette, id, caption.to_owned())
+                        .when(
+                            option == HostOption::ScreenMode
+                                && self.field == Some(super::Field::EditorScreenMode),
+                            |control| control.border_color(gpui::rgb(palette.accent)),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(control, cx))),
                 )
                 .children((self.catalog.menu == Some(control)).then(|| {

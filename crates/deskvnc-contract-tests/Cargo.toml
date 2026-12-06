@@ -15,13 +15,18 @@ path = "tests/contracts.rs"
 agent-perception = { path = "../agent-perception" }
 agent-plane = { path = "../agent-plane" }
 bench-stage = { path = "../bench-stage", default-features = false }
+flate2.workspace = true
+hex.workspace = true
+plist = { version = "1", default-features = false }
 desktop-instance = { path = "../desktop-instance" }
 remote-core = { path = "../remote-core" }
 remote-frame-ipc = { path = "../remote-frame-ipc" }
 remote-input = { path = "../remote-input" }
+remote-media-transport = { path = "../remote-media-transport" }
 remote-session = { path = "../remote-session" }
 remote-terminal = { path = "../remote-terminal" }
 remote-video-decode = { path = "../remote-video-decode" }
+remote-video-hevc = { path = "../remote-video-hevc" }
 remote-video-render = { path = "../remote-video-render", features = ["h264"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -33,4 +38,8 @@ vnc-store = { path = "../vnc-store" }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+gpui = "=0.2.2"
 remote-video-windows = { path = "../remote-video-windows" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+remote-audio = { path = "../remote-audio" }

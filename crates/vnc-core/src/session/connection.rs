@@ -26,6 +26,8 @@ use super::{emit, emit_state};
 #[derive(Debug, Clone)]
 pub(crate) struct SessionSettings {
     pub quality: QualityPreset,
+    pub media_fallback: Option<String>,
+    pub media_security: Option<SecurityType>,
     pub apple_encoding: remote_core::AppleEncodingPreference,
     pub apple_display: Option<Option<u32>>,
     pub apple_viewer_density: f32,
@@ -51,6 +53,8 @@ impl SessionSettings {
     pub fn from_options(options: &ConnectOptions) -> Self {
         Self {
             quality: options.quality,
+            media_fallback: None,
+            media_security: None,
             apple_encoding: options
                 .vnc_options()
                 .map(|options| options.apple_encoding)
@@ -136,7 +140,7 @@ async fn with_timeout<T>(
 async fn open_stream(
     options: &ConnectOptions,
     events: &mpsc::Sender<SessionEvent>,
-) -> Result<BoxedStream> {
+) -> Result<(BoxedStream, Option<crate::apple::media::MediaRoute>)> {
     let host = options.host.clone();
     let port = options.port;
 
@@ -146,10 +150,21 @@ async fn open_stream(
     if let Some(connector) = &options.connector {
         emit_state(events, SessionState::Connecting).await?;
         tracing::info!(transport = %connector.0.describe(), "opening the injected transport");
-        return Ok(connector
-            .0
-            .connect(&host, port, options.connect_timeout)
-            .await?);
+        if options
+            .vnc_options()
+            .is_some_and(|v| v.apple_high_performance)
+        {
+            return Err(VncError::Protocol(
+                "High Performance requires a direct UDP route to the Mac".into(),
+            ));
+        }
+        return Ok((
+            connector
+                .0
+                .connect(&host, port, options.connect_timeout)
+                .await?,
+            None,
+        ));
     }
 
     emit_state(events, SessionState::Resolving).await?;
@@ -165,7 +180,15 @@ async fn open_stream(
 
     emit_state(events, SessionState::Connecting).await?;
     let tcp = vnc_transport::tcp::connect(&host, port, options.connect_timeout).await?;
-    Ok(Box::pin(tcp))
+    let route = if options.vnc_options().is_some_and(|v| v.wants_apple_media()) {
+        Some(crate::apple::media::MediaRoute {
+            local: tcp.local_addr()?,
+            peer: tcp.peer_addr()?,
+        })
+    } else {
+        None
+    };
+    Ok((Box::pin(tcp), route))
 }
 
 /// Read the server's security-type offer. Returns the raw offered bytes in
@@ -307,23 +330,62 @@ async fn establish_once(
     skip_vencrypt: bool,
     can_skip_vencrypt: &mut bool,
 ) -> Result<Established> {
-    let mut tcp = open_stream(options, events).await?;
+    let auto = options.vnc_options().is_some_and(|v| v.auto_screen_mode);
+    let (mut tcp, media_route) = open_stream(options, events).await?;
 
     // Version banner (server speaks first), bounded, a silent listener on
     // the port must not hang us forever.
-    let negotiated =
-        with_timeout(options.connect_timeout, proto::version::negotiate(&mut tcp)).await?;
+    let negotiated = with_timeout(
+        options.connect_timeout,
+        proto::version::negotiate_mode(
+            &mut tcp,
+            media_route.is_some(),
+            media_route.is_some() && !auto,
+        ),
+    )
+    .await?;
     tracing::debug!(
         version = %negotiated.version,
         apple = negotiated.is_apple_screen_sharing,
         "negotiated RFB version"
     );
 
+    let media_route = media_route.filter(|_| negotiated.is_apple_screen_sharing);
     let mut offered = with_timeout(
         options.connect_timeout,
         read_security_offer(&mut tcp, negotiated.version),
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        VncError::ConnectionClosed | VncError::Timeout if auto && media_route.is_some() => {
+            VncError::AppleMediaUnavailable(
+                "The server did not answer the Apple version handshake.".into(),
+            )
+        }
+        other => other,
+    })?;
+    if let Some(required) = settings.media_security {
+        if !offered.contains(&required.to_wire()) {
+            return Err(VncError::NoSupportedSecurityType(offered));
+        }
+        offered.retain(|wire| *wire == required.to_wire());
+    }
+    if auto && media_route.is_some() {
+        let security = crate::security::select_security_type(&offered, options)?;
+        if !security.starts_apple_session() {
+            return Err(VncError::AppleStandardRequired {
+                security,
+                reason: "The negotiated login uses standard VNC.",
+            });
+        }
+    } else if media_route.is_some() {
+        offered.retain(|wire| SecurityType::from_wire(*wire).starts_apple_session());
+        if offered.is_empty() {
+            return Err(VncError::Protocol(
+                "High Performance requires encrypted Apple Screen Sharing".into(),
+            ));
+        }
+    }
     if skip_vencrypt && negotiated.version != ProtocolVersion::V3_3 {
         offered = without_vencrypt(&offered);
     }
@@ -396,6 +458,11 @@ async fn establish_once(
     emit_state(events, SessionState::Negotiating).await?;
     let shared = options.vnc_options().map(|v| v.shared).unwrap_or(true);
     let apple_key = apple_wrap_key.filter(|_| security.starts_apple_session());
+    if media_route.is_some() && apple_key.is_none() {
+        return Err(VncError::Protocol(
+            "High Performance requires encrypted Apple Screen Sharing".into(),
+        ));
+    }
     if apple_key.is_some() {
         // The native viewer's ClientInit carries two Apple bits beside the
         // shared flag.
@@ -421,7 +488,19 @@ async fn establish_once(
     let mut virtual_display = false;
     let mut apple_commands = None;
     if apple_key.is_some() {
-        if let Some(ext) = crate::apple::select::parse_extended_name(&server_init.name_bytes) {
+        let extended = crate::apple::select::parse_extended_name(&server_init.name_bytes);
+        if auto
+            && media_route.is_some()
+            && !extended
+                .as_ref()
+                .is_some_and(|ext| crate::apple::media::MediaSetup::supported(&ext.capabilities))
+        {
+            return Err(VncError::AppleStandardRequired {
+                security,
+                reason: "The Mac did not advertise High Performance screen sharing.",
+            });
+        }
+        if let Some(ext) = extended {
             apple_commands = Some(ext.capabilities);
             tracing::info!(
                 flags = format_args!("{:#x}", ext.flags),
@@ -449,6 +528,7 @@ async fn establish_once(
             rekey: handle,
             virtual_display,
             commands: apple_commands,
+            media_route,
         });
     }
 
@@ -989,6 +1069,33 @@ pub(crate) async fn run_once(
     let (stream, negotiated, security, server_init, apple_rekey) =
         establish_interactive(options, settings, events, commands, cancel).await?;
 
+    let auto = options.vnc_options().is_some_and(|v| v.auto_screen_mode);
+    let native_media = apple_rekey
+        .as_ref()
+        .is_some_and(|apple| apple.media_route.is_some());
+    if auto && native_media {
+        settings.media_security = Some(security);
+    }
+    if !native_media {
+        let reason = settings.media_fallback.clone().or_else(|| {
+            auto.then(|| {
+                if options.connector.is_some() {
+                    "The tunnel carries standard VNC over TCP."
+                } else {
+                    "The server did not advertise Apple Screen Sharing."
+                }
+                .to_owned()
+            })
+        });
+        emit(
+            events,
+            SessionEvent::Protocol(remote_core::ProtocolEvent::VncScreenMode(
+                remote_core::VncScreenMode::Standard { reason },
+            )),
+        )
+        .await?;
+    }
+
     let mut caps = proto::build_capabilities(&negotiated, &server_init, security);
 
     // Let the UI know the initial geometry and name.
@@ -1020,6 +1127,7 @@ pub(crate) async fn run_once(
         rekey,
         virtual_display,
         commands: apple_commands,
+        media_route,
     }) = apple_rekey
     {
         // Inside Apple's record layer every write is one record, so each
@@ -1035,12 +1143,33 @@ pub(crate) async fn run_once(
         caps.pixel_format = Some(pf);
         let mut vnc_options = options.vnc_options().cloned().unwrap_or_default();
         vnc_options.apple_encoding = settings.apple_encoding;
-        let opening = crate::apple::opening_messages_with_options(
-            server_init.width,
-            server_init.height,
-            virtual_display,
-            &vnc_options,
-        );
+        let mut media = None;
+        let opening = if let Some(route) = media_route {
+            let setup = crate::apple::media::MediaSetup::start_encrypted(
+                &mut write_half,
+                &apple_commands.unwrap_or_default(),
+                !vnc_options.apple_avc_only,
+            )
+            .await?;
+            media = Some(crate::apple::media::LiveMedia::new(
+                route,
+                setup,
+                options.audio_output.as_ref(),
+            ));
+            let pixel = Rect::new(0, 0, 1, 1);
+            vec![
+                messages::framebuffer_update_request(false, pixel).to_vec(),
+                crate::apple::wire::auto_framebuffer_update_with_interval(pixel, 1_000_000)
+                    .to_vec(),
+            ]
+        } else {
+            crate::apple::opening_messages_with_options(
+                server_init.width,
+                server_init.height,
+                virtual_display,
+                &vnc_options,
+            )
+        };
         for msg in opening {
             write_half
                 .write_all(&msg)
@@ -1057,13 +1186,15 @@ pub(crate) async fn run_once(
         }
         write_half.flush().await.map_err(messages::map_eof)?;
         emit_state(events, SessionState::Connected).await?;
-        emit(
-            events,
-            SessionEvent::Protocol(remote_core::ProtocolEvent::AppleEncoding(
-                settings.apple_encoding,
-            )),
-        )
-        .await?;
+        if media.is_none() {
+            emit(
+                events,
+                SessionEvent::Protocol(remote_core::ProtocolEvent::AppleEncoding(
+                    settings.apple_encoding,
+                )),
+            )
+            .await?;
+        }
         *connected_at = Some(Instant::now());
         let mut run_loop = RunLoop::new(
             reader,
@@ -1082,6 +1213,18 @@ pub(crate) async fn run_once(
         apple_session.desired_display = settings.apple_display;
         apple_session.viewer_density = settings.apple_viewer_density;
         run_loop.set_apple_session(apple_session);
+        // Each queued 4K HEVC update can own 32 MiB. Keep three slots while
+        // media is active and release the rest on exit, so standard VNC retains
+        // its normal framebuffer batching capacity after a fallback.
+        let _reserved_slots = if media.is_some() && events.max_capacity() > 3 {
+            Some(tokio::select! {
+                _ = cancel.cancelled() => return Err(VncError::Cancelled),
+                slots = events.reserve_many(events.max_capacity() - 3) => slots.map_err(|_| VncError::Cancelled)?,
+            })
+        } else {
+            None
+        };
+        run_loop.media = media;
         let outcome = run_loop.run(settings, events, commands, cancel).await;
         remember_trust(options, run_loop.take_trusted());
         return outcome;

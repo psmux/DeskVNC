@@ -34,6 +34,18 @@ pub enum VncError {
     #[error("malformed protocol data: {0}")]
     Protocol(String),
 
+    #[error("Apple HEVC unavailable: {0}")]
+    AppleHevc(String),
+
+    #[error("{0}")]
+    AppleMediaUnavailable(String),
+
+    #[error("{reason}")]
+    AppleStandardRequired {
+        security: crate::types::SecurityType,
+        reason: &'static str,
+    },
+
     #[error("unsupported encoding: {0}")]
     UnsupportedEncoding(i32),
 

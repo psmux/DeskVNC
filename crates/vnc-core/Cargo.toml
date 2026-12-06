@@ -8,6 +8,7 @@ license.workspace = true
 # UI-agnostic RFB/VNC protocol core. MUST NOT depend on tauri.
 
 [dependencies]
+socket2.workspace = true
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 futures = { workspace = true }
@@ -16,8 +17,11 @@ tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 flate2 = { workspace = true }
+plist = { version = "1", default-features = false }
 # The live input test saves the session's picture as a PNG for a person to check.
 image = { workspace = true }
+remote-video-hevc = { path = "../remote-video-hevc" }
+remote-media-transport = { path = "../remote-media-transport" }
 remote-video-decode = { path = "../remote-video-decode" }
 remote-video-render = { path = "../remote-video-render" }
 des = { workspace = true }
@@ -56,3 +60,6 @@ criterion = { version = "0.8", features = ["html_reports"] }
 [[bench]]
 name = "decode"
 harness = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+remote-audio = { path = "../remote-audio" }

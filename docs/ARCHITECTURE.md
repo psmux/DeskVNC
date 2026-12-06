@@ -165,8 +165,10 @@ point. The [mobile app](../mobile/README.md) has its own build and release path.
 | `remote-terminal` | Bounded PTY screen state, VT input encoding and scrollback for native terminal views. |
 | `vnc-core`, `rdp-core`, `ssh-core`, `boundary-driver` | Protocol framing, negotiation, and protocol-owned state. A future GameStream driver follows the same boundary. |
 | `remote-video-decode` | Client video decoding with the existing software implementations first, then hardware and compute backends. Codec routines that already have independent homes, such as `rdp-codecs`, stay there. |
+| `remote-media-transport` | SRTP/SRTCP packet protection and replay tracking. Session negotiation, socket lifetime and codec packetization are caller responsibilities. |
 | `remote-video-encode` | Host-side video encoding behind a separate interface. Add this crate when moving host encoder code. Desktop viewers do not need an encoder to show a session. |
 | `remote-video-render` | Surface import, ordered updates, GPU composition, presentation and transfer metrics. Platform backends sit behind this boundary. |
+| `remote-video-hevc` | Checked HEVC Range Extensions access units and synchronous VideoToolbox or NVIDIA NVDEC hardware decoding. |
 | `remote-video-windows` | Headless Media Foundation decoder and same-device D3D11 conversion probe. |
 | `remote-audio` | Shared PCM playback, device selection, buffering, and format conversion. Protocol-specific audio decoding produces PCM or uses shared codec code when it has multiple consumers. |
 | `remote-input` | Focused input routing, key and button lifetime, aspect-fit coordinate mapping, and backpressure policy. |
@@ -358,6 +360,82 @@ behavior][apple-displays], and the [independent layout fixture][apple-layout-fix
 [apple-displays]: https://github.com/andrewtheguy/zdesk/blob/1bfdb3ea6b82ef3fbd45ba90580962fd57f10ddb/docs/apple-vnc-889.md#displays
 [apple-layout-fixture]: https://github.com/kitknox/rootshell-vnc/blob/93d900fdebafef20239df732f0a72cb071b29796/Tests/RFBTransportTests/Support/AppleDisplayInfo2TestPayload.swift
 
+### Apple Screen Sharing High Performance
+
+The [native media comparison and receiver experiments](APPLE_SCREEN_SHARING_MEDIA.md)
+trace connection setup, codec selection, strip ordering, keyframes and display corruption.
+
+The [High Performance integration][apple-high-performance] uses the Apple RFB
+connection for authentication and media negotiation. Apple sends video and
+audio on separate UDP legs. The [measured wire reference][apple-media-wire]
+describes the encoding-1010 control replies, the AES-256 SRTP profile and the
+H.264 packetization used when offered a single video tile.
+
+`vnc-core::apple::media` parses the media control replies and reconstructs
+single-tile H.264 pictures from ordered RTP packets. Type-18 sample descriptions
+supply the parameter sets, and the shared video decoder checks the completed
+Annex B picture against its display size. A sequence gap discards incomplete
+and dependent pictures until an IDR with parameter sets arrives. The receiver
+requests that IDR on detecting loss and limits repeated PLI feedback to one per
+250 ms. After the first authenticated video packet, the receiver also sends a
+standalone SRTCP RCTL report every 50 ms. It echoes the video RTP timestamp,
+counts received packets, and estimates queue growth from the 24 kHz media
+clock. F9 shows the reports sent, the longest assembled-picture gap, time spent
+waiting for a keyframe, and keyframe requests in the sample. GPUI publishes a
+complete picture as soon as it is ready. Within one refresh
+of publication it can decode a superseded picture for prediction only if
+another full picture is already queued. Full-display H.264 writes directly
+into the software framebuffer.
+`remote-media-transport` authenticates and decrypts the incoming packets before
+assembly and can protect SRTCP feedback using the opposite direction's key.
+Contract fixtures exercise that path through OpenH264 and cover lost packets,
+rollover, replay rejection and tampering.
+
+`MediaSetup` exercises the opening exchange on the shared Apple record layer.
+It checks the ServerInit command bitmap before requesting one SDR virtual
+display, sends `SetDisplayConfiguration` before `SetEncodings`, and waits for
+both the virtual layout and the UDP port announcement. It writes one
+`0x1c` offer and keeps the framed AVConference answer for the media session.
+The contract fixture runs this exchange against an encrypted mock peer. The
+GPUI host editor offers Auto and Standard beside the VNC address. Auto is the default for new profiles and Quick Connect. It tries High Performance on a direct Apple connection with a compatible encrypted login. A missing capability, rejected offer or unavailable UDP stream can trigger one fresh Standard connection with the negotiated login method. Saved profiles retain their previous preference. Production binds
+both UDP legs to the same local and peer addresses as the authenticated TCP
+connection. Media keys and replay state belong to that session.
+
+| Wire behavior | Evidence and DeskVNC status |
+| --- | --- |
+| Version and input | DeskVNC negotiates RFB 003.889, uses backing-pixel coordinates and converts the middle and right buttons to the native order. Screen Sharing Standard retains its existing version negotiation. |
+| Display and port order | Record captures show the display configuration first. The 4K backing, 1920×1080 logical mode and UDP announcement were observed on a physical Mac. The Mac returned the virtual layout only after DeskVNC advertised DisplayInfo (0x44d) alongside DisplayLayout (0x451). |
+| Encryption | The offer contains both directions' SRTP keys. DeskVNC writes it through the Apple record stream, including when a native viewer would use a cleartext session. |
+| Offer profile | After a local hardware decode probe, the viewer offers HEVC PT 100 with four strips. Other clients offer H.264 PT 123 with one picture. Each offer includes the audio leg. A rejected HEVC configuration or a sustained failure to produce a display can retry once with AVC on a fresh encrypted connection. |
+| Answer and media lifetime | DeskVNC checks answer framing, authenticates the video source, sends SRTCP receiver reports on both legs and requests an IDR after loss. A new port announcement requires fresh layout confirmation and new keys. Contract tests exercise repeated negotiation. A startup deadline covers missing ports, answer or first picture. |
+
+The original Windows `remote-bench apple-media --profile <saved-host>` measurements used the pinned
+Apple RSA/SRP profile in view-only mode and OpenH264. The physical Mac sent a single 3840×2160 SDR stream whose
+SPS declares five reference frames. A ten-second view-only run painted 44
+pictures with a mean decode and RGBA conversion time of 23.68 ms. This was an
+uncontrolled desktop scene. A separate opt-in `--move-pointer` run sent one
+button-free move to (1280,720) in backing pixels. The target region changed
+in the decoded stream. The Mac did not echo the coordinates on RFB.
+
+Windows keeps feeding the DXVA decoder when it buffers an input picture. The
+software decoder can show the first IDR while hardware output warms up. After
+a hardware failure the software decoder restarts from an independent picture,
+and F9 shows the reason for the switch. Contract tests check that a moving
+window in a synthetic 4K five-reference stream restores the exposed background
+on both paths.
+
+On macOS the High Performance session authenticates the separate audio RTP stream, decodes 48 kHz stereo AAC-ELD using CoreAudio and sends PCM directly to the media stream’s default output queue, independently of GPUI frame processing. The viewer reports receive and playback counters in F9. See the [macOS audio measurements](APPLE_SCREEN_SHARING_MEDIA.md#macos-stereo-playback). Windows hardware decoding has
+local AVC and compositor coverage. The HEVC path reorders authenticated packets within a bounded window, runs one ordered hardware decoder off the receive loop and updates individual strip textures in GPUI. See the [HEVC session results](APPLE_SCREEN_SHARING_MEDIA.md#deskvnc-hevc-receiver) for the MacBook hardware run and Windows coverage. Host-initiated display changes remain open.
+
+For native comparisons, record the client and host macOS builds, authentication
+branch, encryption policy, display mode, and ordered message types and fields.
+Replace session identifiers and remove credentials and media keys from fixtures.
+Use the native transcript to confirm or revise each observed difference before
+claiming parity for that macOS build.
+
+[apple-high-performance]: https://github.com/iXab3r/DeskVNC/issues/6
+[apple-media-wire]: https://github.com/andrewtheguy/zdesk/blob/1bfdb3ea6b82ef3fbd45ba90580962fd57f10ddb/docs/apple-vnc-889.md#the-media-stream-high-performances-picture-and-sound
+
 ### Live VNC H.264 compatibility path
 
 The viewer advertises RFB encoding 50 alongside standard VNC encodings
@@ -381,9 +459,9 @@ reports the fallback if the decoder has to switch back to standard encodings.
 
 This path decodes and composes on the CPU, then uploads a GPUI snapshot. The
 checked Annex B input is independent of OpenH264, so a platform decoder can
-reuse it and return a native GPU surface. The next Windows GPU step is to
-submit Annex B directly to a Media Foundation transform and compose its NV12
-surfaces alongside the other rectangles.
+reuse it and return a native GPU surface. Apple High Performance uses this interface for
+whole-display pictures on Windows. Mixed Tight H.264 rectangles and CopyRect
+continue to use the ordered software framebuffer.
 
 ### Live connection metrics
 
@@ -456,10 +534,16 @@ contains rendered pixels. DXGI's submitted count is a count of presents,
 distinct from the monitor's displayed-frame count. The capture itself is
 an external visual check. Playback does not require pixel readback.
 
-The child window composes through DWM as a separate video surface. This
-path supports the dedicated playback pane. In-scene GPUI composition,
-overlays on top of the video, and live GPU integration remain separate work.
-Live VNC currently uses the software framebuffer path.
+For live Apple High Performance H.264 on Windows, the GPUI viewer sends each
+validated Annex B access unit to a dedicated Media Foundation worker on the
+window's DXGI adapter. The decoder uses NV12 DXVA surfaces. A D3D11 video
+processor writes directly into a new BGRA texture and the producer waits for
+its conversion fence before publishing it. GPUI imports that immutable texture
+as an ordinary image sprite, so clipping, remote cursor, overlays and detached
+views use the same scene as the software path. Screenshots, thumbnails and
+an incompatible compositor can request a CPU readback. A decoder failure
+switches to OpenH264 and requests an independent picture if needed.
+The separate child window remains the presentation path for local MP4 playback.
 
 
 ### Migration checkpoints
@@ -540,5 +624,5 @@ be dual licensed as above, without any additional terms or conditions.
 ### Deferred after desktop parity
 
 - [ ] Complete the [Apple Screen Sharing Standard visual parity ledger](#standard-visual-parity-ledger).
-- [ ] Evaluate Apple High Performance as a UDP media path using the shared
-  video, audio, and input subsystems.
+- [ ] Complete the [Apple High Performance session integration][apple-high-performance]
+  using the shared video, audio, and input subsystems.

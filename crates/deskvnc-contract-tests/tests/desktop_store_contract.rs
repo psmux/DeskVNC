@@ -62,3 +62,33 @@ fn desktop_upgrade_keeps_the_existing_native_store_when_both_exist() {
     assert_eq!(hosts[0].address, "native-host");
     assert_eq!(previous.list_hosts().unwrap()[0].address, "installed-host");
 }
+
+#[test]
+fn new_profiles_prefer_auto_and_saved_standard_survives_reopening() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(root.path().to_owned())).unwrap();
+    let mut profile = vnc_store::HostProfile::default();
+    assert!(profile.apple_high_performance);
+    let mut legacy = serde_json::to_value(&profile).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("appleHighPerformance")
+        .unwrap();
+    assert!(
+        !serde_json::from_value::<vnc_store::HostProfile>(legacy)
+            .unwrap()
+            .apple_high_performance
+    );
+    profile.apple_high_performance = false;
+    store.save_host(&profile).unwrap();
+    drop(store);
+    let reopened = Store::open(Some(root.path().to_owned())).unwrap();
+    assert!(
+        !reopened
+            .get_host(&profile.id)
+            .unwrap()
+            .unwrap()
+            .apple_high_performance
+    );
+}

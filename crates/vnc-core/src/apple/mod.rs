@@ -19,6 +19,7 @@
 //! S->C layout, keysyms, input source, device info, cursor, then updates
 //! ```
 
+pub mod media;
 pub mod record;
 pub mod select;
 pub mod wire;
@@ -243,6 +244,7 @@ pub fn virtual_display_size(width: u16, height: u16) -> (u16, u16) {
 #[derive(Debug, Clone)]
 pub struct AppleStart {
     pub rekey: RekeyHandle,
+    pub(crate) media_route: Option<media::MediaRoute>,
     pub virtual_display: bool,
     pub(crate) commands: Option<[u8; 16]>,
 }
