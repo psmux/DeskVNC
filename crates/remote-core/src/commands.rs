@@ -124,6 +124,8 @@ pub enum ClientCommand {
 
 #[derive(Debug, Clone, Copy)]
 pub enum AppleCommand {
+    /// The presentation decoder could not produce an AVC media picture.
+    MediaDecoderUnavailable,
     SelectDisplay(Option<u32>),
     SetViewerDensity(f32),
     SetEncoding(AppleEncodingPreference),

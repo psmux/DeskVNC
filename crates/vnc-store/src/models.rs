@@ -98,6 +98,8 @@ pub struct HostProfile {
     /// webview that predates the field, as with `ssh_settings`.
     #[serde(default)]
     pub mac_session: Option<String>,
+    #[serde(default)]
+    pub apple_high_performance: bool,
     /// The saved credential this host signs in with, a
     /// [`crate::CredentialProfile`] id, or `None` for a host that keeps its
     /// own user name and password (the only kind there was before 0.37).
@@ -171,6 +173,7 @@ impl Default for HostProfile {
             rdp_settings: None,
             ssh_settings: None,
             mac_session: None,
+            apple_high_performance: true,
             credential_id: None,
         }
     }

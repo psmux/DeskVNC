@@ -37,3 +37,12 @@ russh PR 821 (Eugeny/russh, commit e82790e) and nothing else:
 updates one test for ssh-key rc.12 refusing a certificate as a CA key.
 The published `Cargo.lock` is left out. Remove the folder and its
 `[patch.crates-io]` line once a russh release accepts rsa 0.10.
+
+## gpui
+
+The Windows DirectX atlas in GPUI 0.2.2 accepts CPU-backed images. DeskVNC
+also imports immutable D3D11 BGRA textures for live H.264 pictures. The patch
+adds a Windows image source, lookup of the compositor adapter LUID, and
+texture import in the existing sprite path. Other renderers continue to
+use the ordinary image data. Remove this patch when the upstream Windows
+renderer supports shared textures in the scene.

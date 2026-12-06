@@ -13,7 +13,7 @@ publish = false
 default = ["h264"]
 # Decode H.264 rectangles (VNC Open H.264, RDP AVC420, Boundary video) in the
 # bench. The viewer decodes them in the webview; the bench needs pixels.
-h264 = ["dep:openh264"]
+h264 = ["dep:openh264", "remote-video-render/h264"]
 
 [dependencies]
 anyhow.workspace = true
@@ -22,6 +22,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sy
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true
+remote-video-render = { path = "../remote-video-render" }
 remote-core = { path = "../remote-core" }
 vnc-core = { path = "../vnc-core" }
 vnc-store = { path = "../vnc-store" }

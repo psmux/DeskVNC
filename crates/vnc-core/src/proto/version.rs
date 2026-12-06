@@ -125,10 +125,31 @@ pub async fn negotiate<S>(stream: &mut S) -> Result<NegotiatedVersion>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    negotiate_mode(stream, false, false).await
+}
+
+pub(crate) async fn negotiate_mode<S>(
+    stream: &mut S,
+    try_native: bool,
+    require_native: bool,
+) -> Result<NegotiatedVersion>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut banner = [0u8; 12];
     stream.read_exact(&mut banner).await.map_err(map_eof)?;
     let negotiated = parse_server_banner(&banner)?;
-    stream.write_all(&negotiated.client_reply()).await?;
+    if require_native && !negotiated.is_apple_screen_sharing {
+        return Err(VncError::Protocol(
+            "High Performance requires an Apple RFB 003.889 server".into(),
+        ));
+    }
+    let reply = if try_native && negotiated.is_apple_screen_sharing {
+        *b"RFB 003.889\n"
+    } else {
+        negotiated.client_reply()
+    };
+    stream.write_all(&reply).await?;
     stream.flush().await?;
     Ok(negotiated)
 }

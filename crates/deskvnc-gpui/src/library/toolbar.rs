@@ -301,6 +301,13 @@ impl Library {
                             .child(div().min_w(px(35.)).text_right().child(
                                 latency.map_or_else(|| "–".to_owned(), |ms| format!("{ms:.0}ms")),
                             ))
+                            .children(
+                                viewer
+                                    .presentation
+                                    .screen_mode
+                                    .as_ref()
+                                    .map(|mode| div().px_1().child(mode.label())),
+                            )
                             .children(viewer.presentation.boundary_route.map(|direct| {
                                 div()
                                     .px_1()

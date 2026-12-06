@@ -473,6 +473,8 @@ type Reader = BufReader<CountingReader<ReadHalf<BoxedStream>>>;
 type Writer = CountingWriter<WriteHalf<BoxedStream>>;
 
 enum Step {
+    RateReport,
+    Media(Result<Option<crate::apple::media::MediaUpdate>>),
     Message(std::io::Result<u8>),
     Command(Option<ClientCommand>),
     Tick,
@@ -521,6 +523,7 @@ pub(crate) struct RunLoop {
     /// macOS Screen Sharing's encrypted session, when this is one. The server
     /// pushes updates on its own there, so no requests are pipelined.
     apple: Option<crate::apple::AppleSession>,
+    pub(crate) media: Option<crate::apple::media::LiveMedia>,
     /// The server key the person accepted at the trust prompt this session
     /// raised, kept so the supervisor's next connection verifies against it.
     trusted: Option<(crate::types::PinScheme, String)>,
@@ -765,6 +768,7 @@ impl RunLoop {
             last_pos: None,
             last_mask: 0,
             apple: None,
+            media: None,
             trusted: None,
             cu_active: false,
             cu_disable_pending: None,
@@ -833,12 +837,22 @@ impl RunLoop {
     }
 
     fn apple_push_active(&self) -> bool {
-        self.apple
-            .as_ref()
-            .is_some_and(|session| session.update_mode == remote_core::AppleUpdateMode::Push)
+        self.media.is_some()
+            || self
+                .apple
+                .as_ref()
+                .is_some_and(|session| session.update_mode == remote_core::AppleUpdateMode::Push)
     }
 
     async fn arm_apple_updates(&mut self) -> Result<()> {
+        if self.media.is_some() {
+            return self
+                .send(&crate::apple::wire::auto_framebuffer_update_with_interval(
+                    Rect::new(0, 0, 1, 1),
+                    1_000_000,
+                ))
+                .await;
+        }
         if let Some(session) = &self.apple {
             let msg = crate::apple::update_delivery_message(self.full_rect(), session.update_mode);
             self.send(&msg).await?;
@@ -848,6 +862,9 @@ impl RunLoop {
 
     /// The pointer position to put on the wire for a framebuffer position.
     fn wire_pointer(&self, x: u16, y: u16) -> (u16, u16) {
+        if self.media.is_some() {
+            return (x, y);
+        }
         match &self.apple {
             Some(a) => a.map_pointer(x, y, (self.fb_width, self.fb_height)),
             None => (x, y),
@@ -886,9 +903,13 @@ impl RunLoop {
                 a.logical = Some(logical);
             }
         }
-        let full = self.full_rect();
-        let msg = messages::framebuffer_update_request(false, full);
-        self.send(&msg).await?;
+        if self.media.is_some() {
+            self.send(&messages::set_pixel_format(&self.pf)).await?;
+        } else {
+            let full = self.full_rect();
+            self.send(&messages::framebuffer_update_request(false, full))
+                .await?;
+        }
         self.arm_apple_updates().await?;
         if let Some(session) = self.apple.as_mut() {
             session.receive_layout(layout);
@@ -906,7 +927,7 @@ impl RunLoop {
                         primary: display.is_main(),
                     })
                     .collect(),
-                can_select: session.can_select(),
+                can_select: self.media.is_none() && session.can_select(),
                 precise_scroll: session.precise_scroll(),
             };
             emit(
@@ -920,6 +941,9 @@ impl RunLoop {
     }
 
     async fn send_pending_apple_layout(&mut self) -> Result<()> {
+        if self.media.is_some() {
+            return Ok(());
+        }
         if let Some(msg) = self
             .apple
             .as_mut()
@@ -941,6 +965,14 @@ impl RunLoop {
             return Ok(());
         }
         match command {
+            AppleCommand::MediaDecoderUnavailable => {
+                if self.media.is_some() {
+                    return Err(VncError::AppleMediaUnavailable(
+                        "The local decoder could not display the High Performance H.264 stream."
+                            .into(),
+                    ));
+                }
+            }
             AppleCommand::SelectDisplay(id) => {
                 self.release_all_input(settings).await?;
                 settings.apple_display = Some(id);
@@ -1022,22 +1054,59 @@ impl RunLoop {
         let mut stats_tick = tokio::time::interval(TICK_INTERVAL);
         stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         stats_tick.reset(); // don't fire immediately
+        let mut rate_tick = tokio::time::interval(Duration::from_millis(50));
+        rate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             let step = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Step::Cancelled,
-                byte = self.read_state().reader.read_u8() => Step::Message(byte),
+                byte = self.read.as_mut().expect("reader between messages").reader.read_u8() => Step::Message(byte),
                 cmd = commands.recv() => Step::Command(cmd),
                 _ = stats_tick.tick() => Step::Tick,
+                _ = rate_tick.tick(), if self.media.is_some() => Step::RateReport,
+                packet = crate::apple::media::LiveMedia::receive(&mut self.media) => Step::Media(packet),
             };
 
             match step {
+                Step::RateReport => {
+                    if let Some(media) = &mut self.media {
+                        media.rate_report().await?;
+                    }
+                }
                 Step::Cancelled => {
                     // Input safety: never leave a stuck modifier, or a stuck
                     // mouse button, behind.
                     let _ = self.release_all_input(settings).await;
                     return Err(VncError::Cancelled);
+                }
+                Step::Media(packet) => {
+                    let update = packet?;
+                    if let Some(media) = &mut self.media {
+                        media.acknowledge().await?;
+                    }
+                    if let Some(update) = update {
+                        self.frames_since_tick += u32::from(update.new_picture);
+                        self.rects_decoded += update.rects.len() as u64;
+                        let damage = update
+                            .rects
+                            .iter()
+                            .fold(Rect::new(0, 0, 0, 0), |area, r| area.union(&r.rect));
+                        self.current_encoding = crate::apple::wire::encoding::MEDIA_ANNOUNCE;
+                        self.last_update_at = Some(Instant::now());
+                        self.emit_serving_input(
+                            events,
+                            SessionEvent::FramebufferUpdate {
+                                damage,
+                                rects: update.rects,
+                            },
+                            commands,
+                            settings,
+                        )
+                        .await?;
+                    } else if let Some(media) = &mut self.media {
+                        media.request_keyframe_if_due(false).await?;
+                    }
                 }
                 Step::Message(byte) => {
                     let msg_type = byte.map_err(messages::map_eof)?;
@@ -1178,6 +1247,9 @@ impl RunLoop {
                         // comes in a ClipboardSend once it is asked for.
                         tracing::debug!("the clipboard on the Mac changed; fetching it");
                         self.send(&crate::apple::wire::clipboard_fetch()).await?;
+                    }
+                    crate::apple::wire::misc::SESSION_CHANGED if self.media.is_some() => {
+                        self.arm_apple_updates().await?;
                     }
                     crate::apple::wire::misc::SESSION_CHANGED => {
                         // The screen changed hands (a login, a lock, a fast
@@ -1441,6 +1513,13 @@ impl RunLoop {
             if self.pending_outcome.is_some() {
                 return Ok(damage);
             }
+            if self.media.is_some() {
+                self.service_mid_update(commands, settings, events).await?;
+                if self.pending_outcome.is_some() {
+                    return Ok(damage);
+                }
+                continue;
+            }
             self.rect_active_tick += active;
             self.rects_timed += 1;
             if let Some(duration) = decoded.mvs_decode_time {
@@ -1675,6 +1754,9 @@ impl RunLoop {
         settings: &mut SessionSettings,
         events: &mpsc::Sender<SessionEvent>,
     ) -> Result<bool> {
+        if let Some(media) = &mut self.media {
+            media.control(&parsed, &mut self.writer, events).await?;
+        }
         match parsed {
             PseudoRect::LastRect => return Ok(true),
             PseudoRect::DesktopSize { width, height } => {
@@ -1686,6 +1768,9 @@ impl RunLoop {
                 // link, before the user sees anything.
                 let changed = width != self.fb_width || height != self.fb_height;
                 self.apply_resize(width, height, events).await?;
+                if self.media.is_some() {
+                    return Ok(false);
+                }
                 let apple_first = self
                     .apple
                     .as_mut()
@@ -1781,6 +1866,12 @@ impl RunLoop {
                 self.caps.desktop_name = name.clone();
                 emit(events, SessionEvent::DesktopName(name)).await?;
             }
+            PseudoRect::CursorPosition(x, y) => {
+                emit(events, SessionEvent::CursorPosition { x, y }).await?
+            }
+            // The chosen media offer includes the remote cursor in each picture.
+            // A separate shape would draw it again over the H.264 image.
+            PseudoRect::Cursor(_) if self.media.is_some() => {}
             PseudoRect::Cursor(shape) => {
                 emit(events, SessionEvent::CursorUpdate(shape)).await?;
             }
@@ -1813,7 +1904,7 @@ impl RunLoop {
                     "Mac keyboard input source"
                 );
             }
-            PseudoRect::AppleIgnored => {}
+            PseudoRect::AppleIgnored | PseudoRect::AppleMedia(_) => {}
         }
         Ok(false)
     }
@@ -2218,7 +2309,11 @@ impl RunLoop {
                     self.last_mask = 0;
                 } else {
                     let (wx, wy) = self.wire_pointer(x, y);
-                    let msg = crate::input::encode_pointer_event(wx, wy, button_mask);
+                    let msg = if self.media.is_some() {
+                        crate::apple::wire::pointer_event_889(wx, wy, button_mask)
+                    } else {
+                        crate::input::encode_pointer_event(wx, wy, button_mask)
+                    };
                     self.send(&msg).await?;
                     // Recorded AFTER the send, so a write that failed does not
                     // leave us believing the server knows about a button it
@@ -2560,6 +2655,19 @@ impl RunLoop {
                     self.send(&msg).await?;
                 }
             }
+            ClientCommand::Refresh if self.media.is_some() => {
+                if let Some(media) = &mut self.media {
+                    media.refresh().await?;
+                }
+            }
+            ClientCommand::SetQuality(_)
+            | ClientCommand::RequestResize { .. }
+            | ClientCommand::SetAlwaysRefresh(_)
+            | ClientCommand::Apple(
+                remote_core::AppleCommand::SelectDisplay(_)
+                | remote_core::AppleCommand::SetEncoding(_)
+                | remote_core::AppleCommand::SetViewerDensity(_),
+            ) if self.media.is_some() => {}
             ClientCommand::SetQuality(preset) => {
                 settings.quality = preset;
                 let qs = preset.settings();
@@ -3029,6 +3137,9 @@ impl RunLoop {
     /// Called from `run` between server messages and from `tick`, never from
     /// inside the rect loop. See `pending_quality` for why.
     async fn apply_pending_tuning(&mut self) -> Result<()> {
+        if self.media.is_some() {
+            return Ok(());
+        }
         if let Some(qs) = self.pending_quality.take() {
             self.apply_quality(qs).await?;
         }
@@ -3066,7 +3177,8 @@ impl RunLoop {
         };
         self.last_tick_at = Some(now);
 
-        let total = self.bytes_counter.load(Ordering::Relaxed);
+        let total = self.bytes_counter.load(Ordering::Relaxed)
+            + self.media.as_ref().map_or(0, |media| media.bytes_received);
         let delta = total - self.last_bytes;
         self.last_bytes = total;
         let total_sent = self.sent_counter.load(Ordering::Relaxed);
@@ -3102,6 +3214,7 @@ impl RunLoop {
                 }
             }),
             rfb_mvs_decode: self.mvs_decode_tick.take(),
+            apple_media: self.media.as_mut().and_then(|media| media.sample()),
             rfb_max_update_gap_ms: self
                 .max_update_gap_tick
                 .take()
@@ -3113,7 +3226,9 @@ impl RunLoop {
                 .map(|time| time.as_secs_f32() * 1000.0),
             rfb_negotiation: self.caps.security_type.map(|security| {
                 use remote_core::RfbUpdateMode;
-                let updates = if self.cu_disable_pending.is_some() {
+                let updates = if self.media.is_some() {
+                    RfbUpdateMode::AppleHighPerformance
+                } else if self.cu_disable_pending.is_some() {
                     RfbUpdateMode::SwitchingToRequests
                 } else if self.cu_active {
                     RfbUpdateMode::ContinuousUpdates
@@ -3244,6 +3359,9 @@ impl RunLoop {
             // Disconnect arrived while waiting for room: `run` unwinds on it
             // as soon as this returns, so do no more work on the wire.
             return Ok(());
+        }
+        if let Some(media) = &mut self.media {
+            return media.tick().await;
         }
         // The stream is between messages here, so the encoding list and the
         // update pacing may safely change. A mid-update observation cannot
@@ -3955,6 +4073,8 @@ mod pacing_tests {
             // the wire and say nothing about pacing, which is a rate decision
             // and applies whatever preset the user picked.
             quality: QualityPreset::High,
+            media_fallback: None,
+            media_security: None,
             apple_encoding: Default::default(),
             apple_display: None,
             apple_viewer_density: 0.,

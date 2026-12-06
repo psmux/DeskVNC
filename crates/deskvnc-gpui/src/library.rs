@@ -71,6 +71,7 @@ enum Field {
     QuickConnect,
     Name,
     EditorProtocol,
+    EditorScreenMode,
     Address,
     Port,
     EditorCredential,
@@ -717,8 +718,15 @@ impl Library {
                 .unwrap_or_default()
         });
         let id = tabs::next_id();
-        let (mut viewer, mut updates) =
-            Viewer::start(&self.runtime, driver.as_ref(), id, name, options, terminal)?;
+        let (mut viewer, mut updates) = Viewer::start(
+            &self.runtime,
+            window,
+            driver.as_ref(),
+            id,
+            name,
+            options,
+            terminal,
+        )?;
         clipboard::restore_policy(&viewer, &self.store, cx);
         viewer.show_remote_cursor = self.preference("showRemoteCursor", true);
         viewer.local_cursor = crate::viewer::LocalCursor::from_setting(
@@ -999,7 +1007,7 @@ impl Library {
             return self.start_saved_host(&saved, target, reprompt, window, cx);
         }
         let options = match kind {
-            ProtocolKind::Vnc => ConnectOptions::vnc(host, port),
+            ProtocolKind::Vnc => connect_options::quick_vnc(host, port),
             ProtocolKind::Rdp => ConnectOptions::rdp(host, port),
             ProtocolKind::Ssh => {
                 let mut options = ConnectOptions::ssh(host, port);

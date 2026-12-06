@@ -71,13 +71,18 @@ async fn a_vnc_peer_can_send_raw_and_copy_rect_when_h264_is_advertised() {
         };
         let consume = async {
             let mut desktop = SoftwareDesktop::new(true);
+            let mut standard_tunnel = false;
             loop {
                 match events.recv().await.expect("framebuffer update") {
+                    SessionEvent::Protocol(remote_core::ProtocolEvent::VncScreenMode(
+                        remote_core::VncScreenMode::Standard { reason: Some(why) },
+                    )) => standard_tunnel = why.contains("tunnel"),
                     SessionEvent::DesktopResize { width, height } => {
                         desktop.resize(width, height).unwrap();
                     }
                     SessionEvent::FramebufferUpdate { rects, .. } => {
                         let update = desktop.apply(&rects);
+                        assert!(standard_tunnel);
                         assert!(update.changed);
                         assert!(!update.h264_painted);
                         assert!(!update.h264_disabled);
@@ -198,6 +203,7 @@ fn fixture_session(
     options.connector = Some(Connector(Arc::new(FixtureTransport(Mutex::new(Some(
         client,
     ))))));
+    options.vnc_mut().auto_screen_mode = true;
     options.quality = quality;
     options.view_only = true;
     options.reconnect.enabled = false;

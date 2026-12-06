@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [target.'cfg(windows)'.dependencies]
+remote-video-decode = { path = "../remote-video-decode" }
 anyhow.workspace = true
 raw-window-handle = "0.6"
 windows = { version = "0.62", features = [

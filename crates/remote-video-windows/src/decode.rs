@@ -190,7 +190,7 @@ pub(super) struct Surface {
     pub subresource: u32,
 }
 
-pub(super) struct Frame(IMFSample, pub i64);
+pub(super) struct Frame(pub(super) IMFSample, pub i64);
 
 impl Frame {
     pub fn surface(&self) -> Result<Surface> {

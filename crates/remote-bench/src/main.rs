@@ -102,6 +102,16 @@ async fn main() -> Result<()> {
         negotiated::install();
     }
     match args.first().map(String::as_str) {
+        #[cfg(feature = "h264")]
+        Some("apple-media") => {
+            let name = arg(&args, "--profile").context("--profile requires a host name or ID")?;
+            profile::high_performance(
+                &name,
+                flag(&args, "--move-pointer"),
+                flag(&args, "--compare-decoders"),
+            )
+            .await
+        }
         Some("enroll") => {
             let name = arg(&args, "--profile").context("--profile requires a host name or ID")?;
             let username = arg(&args, "--username-file").context("--username-file is required")?;

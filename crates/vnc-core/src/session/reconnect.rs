@@ -115,7 +115,7 @@ impl remote_core::reconnect::ConnectOnce for VncConnect {
         connected_at: &'a mut Option<Instant>,
     ) -> Pin<Box<dyn Future<Output = Result<RunOutcome, VncError>> + Send + 'a>> {
         Box::pin(async move {
-            connection::run_once(
+            let attempt = connection::run_once(
                 &mut self.options,
                 &mut self.settings,
                 events,
@@ -123,11 +123,35 @@ impl remote_core::reconnect::ConnectOnce for VncConnect {
                 cancel,
                 connected_at,
             )
-            .await
-            // RFB has exactly one way for an attempt to end without failing.
-            // `RunOutcome::Reattempt` is the RDP redirection case and nothing
-            // here produces one.
-            .map(|connection::RunOutcome::UserDisconnect| RunOutcome::UserDisconnect)
+            .await;
+            match attempt {
+                Err(VncError::AppleHevc(why)) if !self.options.vnc_mut().apple_avc_only => {
+                    // Close the first RFB connection before sending a different
+                    // offer. The server owns just one set of media sockets.
+                    self.options.vnc_mut().apple_avc_only = true;
+                    Ok(RunOutcome::Reattempt {
+                        why: format!("Retry Apple media with H.264: {why}"),
+                    })
+                }
+                Err(
+                    error @ (VncError::AppleMediaUnavailable(_)
+                    | VncError::AppleHevc(_)
+                    | VncError::AppleStandardRequired { .. }),
+                ) if self.options.vnc_mut().auto_screen_mode => {
+                    if let VncError::AppleStandardRequired { security, .. } = &error {
+                        self.settings.media_security = Some(*security);
+                    }
+                    let why = error.to_string();
+                    self.settings.media_fallback = Some(why.clone());
+                    let vnc = self.options.vnc_mut();
+                    vnc.auto_screen_mode = false;
+                    vnc.apple_high_performance = false;
+                    Ok(RunOutcome::Reattempt { why })
+                }
+                other => {
+                    other.map(|connection::RunOutcome::UserDisconnect| RunOutcome::UserDisconnect)
+                }
+            }
         })
     }
 

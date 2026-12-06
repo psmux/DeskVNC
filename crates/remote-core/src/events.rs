@@ -163,11 +163,7 @@ pub enum SessionEvent {
     CredentialsRequired(CredentialRequest),
     Stats(SessionStats),
     Error(String),
-    /// Decoded audio for playback. Protocol neutral by shape: an RDP driver
-    /// fills it from MS-RDPEA, and a future VNC audio extension could too.
-    ///
-    /// Nothing produces one yet. The variant exists in phase 0 so the shell's
-    /// `event_json` match already has a place to decide from (PRDRDP/02 §9.2).
+    /// Decoded interleaved audio from RDP or Apple High Performance.
     Audio(AudioPacket),
     /// Protocol specific news the UI may want to show.
     Protocol(ProtocolEvent),
@@ -225,6 +221,22 @@ pub struct AudioPacket {
     pub timestamp_ms: u32,
 }
 
+/// The screen transport selected for this VNC connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VncScreenMode {
+    Standard { reason: Option<String> },
+    HighPerformance,
+}
+
+impl VncScreenMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Standard { .. } => "Standard",
+            Self::HighPerformance => "High Performance",
+        }
+    }
+}
+
 /// Protocol specific news. One arm per protocol; the payload types are
 /// defined here, in terms of plain Rust primitives, so no protocol crate's
 /// types reach the shell (PRDRDP/02 §9.4).
@@ -270,6 +282,7 @@ pub enum ProtocolEvent {
     Ssh(SshEvent),
     /// A Mac with someone at its screen, before the session starts.
     MacSession(MacSessionEvent),
+    VncScreenMode(VncScreenMode),
     AppleDisplays(AppleDisplayState),
     AppleEncoding(crate::AppleEncodingPreference),
 }
