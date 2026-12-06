@@ -292,3 +292,59 @@ fn aggregated_apple_configuration_and_idr_start_the_same_prediction_chain() {
         assert!(stream.needs_keyframe());
     }
 }
+
+#[test]
+fn authenticated_video_reports_keep_a_still_desktop_alive_and_detect_udp_loss() {
+    use remote_media_transport::SrtcpSender;
+    use std::time::Duration;
+    use vnc_core::apple::media::{AppleVideoLiveness, VideoHealth::*};
+    let key = [0x33; 46];
+    let mut peer = SrtcpSender::new(&key, 7);
+    let mut other = SrtcpSender::new(&[0x44; 46], 7);
+    let mut health = AppleVideoLiveness::new(&key);
+    let t = Duration::from_secs;
+    let rr = [0x80, 201, 0, 1, 0, 0, 0, 7];
+    health.received_picture_packet(t(0));
+    for sec in 1..=60 {
+        health.receive_report(&mut peer.seal(&rr).unwrap(), t(sec));
+        assert_eq!(health.check(t(sec)), Receiving);
+    }
+    let mut replay = peer.seal(&rr).unwrap();
+    health.receive_report(&mut replay.clone(), t(61));
+    health.receive_report(&mut replay, t(67));
+    health.receive_report(&mut other.seal(&rr).unwrap(), t(67));
+    assert_eq!(health.check(t(67)), RequestPicture);
+    assert_eq!(health.check(t(68)), Receiving);
+    health.receive_report(&mut peer.seal(&rr).unwrap(), t(69));
+    assert_eq!(health.check(t(69)), RefreshPicture);
+    health.received_picture_packet(t(70));
+    assert_eq!(health.check(t(75)), Receiving);
+    assert_eq!(health.check(t(76)), RequestPicture);
+    assert_eq!(health.check(t(85)), Unavailable);
+}
+
+#[test]
+fn video_sender_reports_distinguish_idle_from_rtp_only_loss() {
+    use remote_media_transport::SrtcpSender;
+    use std::time::Duration;
+    use vnc_core::apple::media::{AppleVideoLiveness, VideoHealth::*};
+    let key = [0x22; 46];
+    let mut peer = SrtcpSender::new(&key, 8);
+    let mut health = AppleVideoLiveness::new(&key);
+    let mut sr = [0u8; 28];
+    sr[..8].copy_from_slice(&[0x80, 200, 0, 6, 0, 0, 0, 8]);
+    let t = Duration::from_secs;
+    health.received_picture_packet(t(0));
+    for sec in 1..=45 {
+        if sec > 30 {
+            sr[23] = sec as u8;
+        }
+        health.receive_report(&mut peer.seal(&sr).unwrap(), t(sec));
+        let expected = match sec {
+            36 => RequestPicture,
+            45 => Unavailable,
+            _ => Receiving,
+        };
+        assert_eq!(health.check(t(sec)), expected);
+    }
+}

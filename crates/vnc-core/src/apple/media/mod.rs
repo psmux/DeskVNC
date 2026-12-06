@@ -6,12 +6,16 @@
 mod audio;
 #[cfg(target_os = "macos")]
 pub use audio::AppleAudioStream;
+mod answer;
+pub use answer::VideoProfile;
 mod control;
 mod h264;
 mod hevc;
 mod hevc_live;
 mod hevc_worker;
 pub use hevc::{HevcStrip, HevcStrips};
+mod liveness;
+pub use liveness::{AppleVideoLiveness, VideoHealth};
 mod live;
 pub(crate) use live::{LiveMedia, MediaRoute, MediaUpdate};
 mod offer;
