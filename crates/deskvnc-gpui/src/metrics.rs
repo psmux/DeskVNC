@@ -6,6 +6,7 @@ use remote_core::SessionStats;
 pub struct ConnectionSample {
     pub wire: SessionStats,
     pub work: WorkSample,
+    pub playback: Option<remote_audio::PlaybackStats>,
     pub tick: u64,
 }
 

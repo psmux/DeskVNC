@@ -80,8 +80,26 @@ pub struct RfbUpdateSample {
     pub damage: crate::Rect,
 }
 
+/// Session totals, except for the Opus payload bitrate sampled over the last tick.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct GameStreamAudioStats {
+    pub data_packets: u64,
+    pub payload_bytes: u64,
+    pub payload_kbps: f32,
+    /// Longest interval between data datagrams observed by the receiver this session.
+    #[serde(default)]
+    pub max_receive_gap_ms: f32,
+    pub missing_packets: u64,
+    pub concealed_packets: u64,
+    pub invalid_packets: u64,
+    pub decoded_packets: u64,
+    pub delivery_drops: u64,
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct SessionStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamestream_audio: Option<GameStreamAudioStats>,
     /// Round trip in milliseconds, 0.0 until something has been measured.
     /// [`SessionStats::rtt_source`] says which instrument produced it.
     pub rtt_ms: f32,

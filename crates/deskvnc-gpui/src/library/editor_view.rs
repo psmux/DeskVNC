@@ -557,7 +557,9 @@ impl Library {
                     .rounded(px(9.))
                     .border_1()
                     .border_color(rgb(palette.outline))
-                    .when(self.field == Some(Field::EditorProtocol), |control| control.border_color(rgb(palette.accent)))
+                    .when(self.field == Some(Field::EditorProtocol), |control| {
+                        control.border_color(rgb(palette.accent))
+                    })
                     .children(PROTOCOLS.iter().map(|protocol| {
                         let chosen = editor.profile.protocol == protocol.id;
                         let id = protocol.id;
@@ -602,7 +604,7 @@ impl Library {
                     })),
             )
             .when(editor.profile.protocol == "gamestream", |picker| {
-                picker.child(hint(palette, "GameStream profiles can be saved. GameStream connections are unavailable in this build."))
+                picker.child(hint(palette, "Sunshine desktop streaming · H.264"))
             })
             .into_any_element()
     }

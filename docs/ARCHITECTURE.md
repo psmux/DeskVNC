@@ -163,7 +163,7 @@ point. The [mobile app](../mobile/README.md) has its own build and release path.
 | `remote-core` | Session commands, events, and driver contracts. |
 | `remote-session` | Connection lifecycle, authentication prompts, cancellation, routing, and the session state and permissions observed by desktop consumers. |
 | `remote-terminal` | Bounded PTY screen state, VT input encoding and scrollback for native terminal views. |
-| `vnc-core`, `rdp-core`, `ssh-core`, `boundary-driver` | Protocol framing, negotiation, and protocol-owned state. A future GameStream driver follows the same boundary. |
+| `vnc-core`, `rdp-core`, `ssh-core`, `boundary-driver`, `gamestream-core` | Protocol framing, negotiation, and protocol-owned state. |
 | `remote-video-decode` | Client video decoding with the existing software implementations first, then hardware and compute backends. Codec routines that already have independent homes, such as `rdp-codecs`, stay there. |
 | `remote-video-encode` | Host-side video encoding behind a separate interface. Add this crate when moving host encoder code. Desktop viewers do not need an encoder to show a session. |
 | `remote-video-render` | Surface import, ordered updates, GPU composition, presentation and transfer metrics. Platform backends sit behind this boundary. |
@@ -401,6 +401,47 @@ submission can include atlas work. It does not measure GPU completion or
 monitor presentation. RFB does not expose host capture or encode timestamps.
 Network latency carries its source, since a request-to-update estimate also
 contains non-network work.
+
+### Native GameStream video
+
+On the GPUI desktop, open a saved GameStream host or enter
+`gamestream://hostname` in Quick Connect. The first connection displays a
+PIN for the Sunshine host. DeskVNC verifies the host proof and keeps the
+paired client identity and pinned certificate in the OS credential store.
+It launches the published Desktop application, or resumes that application
+when it is already running. A different running application produces an error.
+
+The viewer negotiates H.264 SDR at 60 fps. It requests 1920×1080 at 20 Mbps when both physical window dimensions exceed 1280×720 at connection time, and 1280×720 at 10 Mbps otherwise. The selected dimensions also drive decoder validation and pointer coordinates.
+Sunshine's encrypted RTSP negotiates the media ports. The driver receives
+RTP, reassembles frames and requests a keyframe on loss. On macOS,
+`remote-video-macos` requests hardware VideoToolbox decode and returns a
+retained NV12 surface to GPUI. Screenshots read pixels back on demand.
+`remote-video-render` falls back to OpenH264 when hardware is unavailable.
+Set `DESKVNC_GAMESTREAM_DECODER=software` to exercise the CPU path on a Mac.
+The driver maps focused keyboard, absolute mouse, button and scroll commands to encrypted reliable control messages. View-only and focus loss release held input. The audio receiver decrypts negotiated RTP audio, briefly holds out-of-order packets (up to 15 ms) and decodes 5 ms stereo Opus to 48 kHz PCM. The audio socket has its own receiver and sends PCM directly to the playback worker. Headless callers can still receive audio events. The default output begins with a 30 ms reserve and increases the refill target by 15 ms after an underrun, up to 100 ms. F9 reports the Opus payload bitrate, packet loss and concealment, delivery drops, buffered audio and device errors. A capability check is available via
+`deskvnc-gpui --gamestream-probe HOST [PORT]`.
+
+#### Pair a new Windows laptop
+
+1. On the laptop that will share its desktop, install Sunshine using the
+   Windows installer. With the default service installation it starts in the
+   background. Open `https://localhost:47990` in a browser **on that laptop**.
+   At first setup, choose a username and password for the local Sunshine
+   management page and save them in your password manager.
+2. Sign in to the management page and open **PIN**. Keep it open. On the
+   Mac, open the laptop's GameStream profile in DeskVNC. On a shared tailnet,
+   use the laptop's Tailscale DNS name or IP when creating the profile.
+3. Enter the four digits shown by DeskVNC into the PIN page on the laptop.
+   If prompted for a device name, enter a recognizable label such as
+   `DeskVNC MacBook`, then submit. If DeskVNC has timed out, reconnect and
+   submit the new PIN. Later connections with the saved identity use the
+   existing pairing. Each new client identity needs its own pairing.
+
+An existing installation that asks for a login has already been configured.
+Check the browser's saved passwords for `localhost:47990`. If the owner
+chooses to replace forgotten credentials, Sunshine provides the local
+`--creds` command. [Sunshine setup guide](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html)
+and [credential recovery](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2troubleshooting.html).
 
 ### Windows H.264 surface probe
 

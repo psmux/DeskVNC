@@ -65,14 +65,91 @@ impl Viewer {
                         format!("{} · {updates}", security_name(rfb.security_type)),
                     ));
             }
-            let (latency_label, latency) = match wire.rtt_source {
-                RttSource::Fence => ("RTT · Fence", Some(wire.rtt_ms)),
-                RttSource::IdleProbe => ("RTT estimate · idle probe", Some(wire.rtt_ms)),
-                RttSource::UpdatePipeline => ("Request → update · estimate", Some(wire.rtt_ms)),
-                RttSource::None => ("Network RTT", None),
-            };
-            let (decode_label, decode_value) =
-                if wire.rfb_mvs_decode.is_some() || wire.current_encoding == encoding::APPLE_MVS {
+            if let Some(audio) = wire.gamestream_audio {
+                panel = panel
+                    .child(row(
+                        palette,
+                        "H.264 video",
+                        format!(
+                            "{:.1} fps · {:.2} Mb/s",
+                            wire.fps,
+                            wire.throughput_bps / 1e6
+                        ),
+                    ))
+                    .child(row(palette, "Video decode", ms(work.media_ms)))
+                    .child(row(
+                        palette,
+                        "Opus stereo · 48 kHz",
+                        format!("{:.0} kb/s", audio.payload_kbps),
+                    ))
+                    .child(row(
+                        palette,
+                        "Audio packets · received / decoded",
+                        format!("{} / {}", audio.data_packets, audio.decoded_packets),
+                    ))
+                    .child(row(
+                        palette,
+                        "Missing / concealed",
+                        format!("{} / {}", audio.missing_packets, audio.concealed_packets),
+                    ))
+                    .child(row(
+                        palette,
+                        "Invalid / delivery drops",
+                        format!("{} / {}", audio.invalid_packets, audio.delivery_drops),
+                    ));
+                panel = panel.child(row(
+                    palette,
+                    "Longest audio receive gap",
+                    format!("{:.1} ms", audio.max_receive_gap_ms),
+                ));
+                if let Some(playback) = sample.playback {
+                    let state = match playback.state {
+                        remote_audio::OutputState::Waiting => "Waiting for audio",
+                        remote_audio::OutputState::Buffering => "Buffering",
+                        remote_audio::OutputState::Playing => "Playing",
+                        remote_audio::OutputState::Unavailable => "Unavailable",
+                    };
+                    let peak = if playback.peak == 0 {
+                        "Silence".to_owned()
+                    } else {
+                        format!(
+                            "{:.1} dBFS",
+                            20. * (f64::from(playback.peak) / 32768.).log10()
+                        )
+                    };
+                    panel = panel
+                        .child(row(palette, "Output peak", peak))
+                        .child(row(palette, "Audio output", state))
+                        .child(row(
+                            palette,
+                            "Queued / refill target",
+                            format!(
+                                "{:.1} / {:.0} ms",
+                                playback.queued_frames as f64 / 48.,
+                                playback.reserve_frames as f64 / 48.
+                            ),
+                        ))
+                        .child(row(
+                            palette,
+                            "Underruns / device errors",
+                            format!("{} / {}", playback.underruns, playback.device_errors),
+                        ))
+                        .child(row(
+                            palette,
+                            "PCM discarded",
+                            format!("{:.1} ms", playback.discarded_frames as f64 / 48.),
+                        ));
+                }
+            } else {
+                let (latency_label, latency) = match wire.rtt_source {
+                    RttSource::Fence => ("RTT · Fence", Some(wire.rtt_ms)),
+                    RttSource::IdleProbe => ("RTT estimate · idle probe", Some(wire.rtt_ms)),
+                    RttSource::UpdatePipeline => ("Request → update · estimate", Some(wire.rtt_ms)),
+                    RttSource::None => ("Network RTT", None),
+                };
+                let (decode_label, decode_value) = if wire.rfb_mvs_decode.is_some()
+                    || wire.current_encoding == encoding::APPLE_MVS
+                {
                     let value = wire.rfb_mvs_decode.map_or_else(
                         || ms(None),
                         |timing| {
@@ -85,89 +162,90 @@ impl Viewer {
                     ("Per update · JPEG / H.264 decode", ms(work.media_ms))
                 };
 
-            panel = panel
-                .child(row(
-                    palette,
-                    "RFB encoding · last rectangle",
-                    encoding_name(wire.current_encoding),
-                ))
-                .child(row(palette, latency_label, ms(latency.map(f64::from))))
-                .child(row(
-                    palette,
-                    "Receive / send",
-                    format!(
-                        "{:.2} / {:.2} Mb/s",
-                        wire.throughput_bps / 1e6,
-                        wire.throughput_up_bps / 1e6
-                    ),
-                ))
-                .child(row(
-                    palette,
-                    "RFB update time share",
-                    format!("{:.0}%", wire.server_duty_cycle * 100.),
-                ))
-                .child(row(
-                    palette,
-                    "RFB updates · receive / change",
-                    format!("{:.1} / {:.1} per s", wire.fps, work.changed_hz),
-                ))
-                .child(row(
-                    palette,
-                    "Longest RFB update gap",
-                    ms(wire.rfb_max_update_gap_ms.map(f64::from)),
-                ))
-                .child(row(
-                    palette,
-                    "RFB → viewer delivery · max",
-                    ms(wire.rfb_max_delivery_ms.map(f64::from)),
-                ))
-                .child(row(
-                    palette,
-                    "Per rect · read / wake wait",
-                    ms(wire.rfb_rect_timing.map(|timing| f64::from(timing.wait_ms))),
-                ))
-                .child(row(
-                    palette,
-                    "Per rect · active processing",
-                    ms(wire
-                        .rfb_rect_timing
-                        .map(|timing| f64::from(timing.active_ms))),
-                ))
-                .child(row(palette, decode_label, decode_value))
-                .child(row(
-                    palette,
-                    "Per update · framebuffer apply",
-                    ms(work.compose_ms),
-                ))
-                .child(row(
-                    palette,
-                    "BGRA snapshot",
-                    format!(
-                        "{} · {:.1}/s · {:.1} MiB/s",
-                        ms(work.snapshot_ms),
-                        work.snapshot_hz,
-                        work.snapshot_mib_s
-                    ),
-                ));
-            if let Some(update) = wire.rfb_longest_update {
                 panel = panel
                     .child(row(
                         palette,
-                        "Slow update · before / after header",
+                        "RFB encoding · last rectangle",
+                        encoding_name(wire.current_encoding),
+                    ))
+                    .child(row(palette, latency_label, ms(latency.map(f64::from))))
+                    .child(row(
+                        palette,
+                        "Receive / send",
                         format!(
-                            "{} / {}",
-                            ms(update.before_header_ms.map(f64::from)),
-                            ms(Some(f64::from(update.after_header_ms)))
+                            "{:.2} / {:.2} Mb/s",
+                            wire.throughput_bps / 1e6,
+                            wire.throughput_up_bps / 1e6
                         ),
                     ))
                     .child(row(
                         palette,
-                        "Slow update · damage bounds",
+                        "RFB update time share",
+                        format!("{:.0}%", wire.server_duty_cycle * 100.),
+                    ))
+                    .child(row(
+                        palette,
+                        "RFB updates · receive / change",
+                        format!("{:.1} / {:.1} per s", wire.fps, work.changed_hz),
+                    ))
+                    .child(row(
+                        palette,
+                        "Longest RFB update gap",
+                        ms(wire.rfb_max_update_gap_ms.map(f64::from)),
+                    ))
+                    .child(row(
+                        palette,
+                        "RFB → viewer delivery · max",
+                        ms(wire.rfb_max_delivery_ms.map(f64::from)),
+                    ))
+                    .child(row(
+                        palette,
+                        "Per rect · read / wake wait",
+                        ms(wire.rfb_rect_timing.map(|timing| f64::from(timing.wait_ms))),
+                    ))
+                    .child(row(
+                        palette,
+                        "Per rect · active processing",
+                        ms(wire
+                            .rfb_rect_timing
+                            .map(|timing| f64::from(timing.active_ms))),
+                    ))
+                    .child(row(palette, decode_label, decode_value))
+                    .child(row(
+                        palette,
+                        "Per update · framebuffer apply",
+                        ms(work.compose_ms),
+                    ))
+                    .child(row(
+                        palette,
+                        "BGRA snapshot",
                         format!(
-                            "{} rects · {} × {}",
-                            update.rectangles, update.damage.width, update.damage.height
+                            "{} · {:.1}/s · {:.1} MiB/s",
+                            ms(work.snapshot_ms),
+                            work.snapshot_hz,
+                            work.snapshot_mib_s
                         ),
                     ));
+                if let Some(update) = wire.rfb_longest_update {
+                    panel = panel
+                        .child(row(
+                            palette,
+                            "Slow update · before / after header",
+                            format!(
+                                "{} / {}",
+                                ms(update.before_header_ms.map(f64::from)),
+                                ms(Some(f64::from(update.after_header_ms)))
+                            ),
+                        ))
+                        .child(row(
+                            palette,
+                            "Slow update · damage bounds",
+                            format!(
+                                "{} rects · {} × {}",
+                                update.rectangles, update.damage.width, update.damage.height
+                            ),
+                        ));
+                }
             }
             if let Some(paint) = self.paint_sample {
                 panel = panel

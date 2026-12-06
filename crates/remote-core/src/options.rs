@@ -51,6 +51,8 @@ pub struct ConnectOptions {
     /// connect; `host`/`port` are interpreted by the connector (for an SSH
     /// tunnel, resolved on the far side).
     pub connector: Option<Connector>,
+    /// Optional bounded PCM route for streaming drivers. Headless consumers can use session events.
+    pub audio_output: Option<std::sync::mpsc::SyncSender<crate::events::AudioPacket>>,
     pub credentials: Credentials,
     pub quality: QualityPreset,
     pub view_only: bool,
@@ -83,6 +85,14 @@ impl ConnectOptions {
         Self::with_protocol(host, port, ProtocolOptions::Ssh(SshOptions::default()))
     }
 
+    pub fn gamestream(host: impl Into<String>, port: u16) -> Self {
+        Self::with_protocol(
+            host,
+            port,
+            ProtocolOptions::GameStream(GameStreamResolution::Hd),
+        )
+    }
+
     pub fn boundary(id: impl Into<String>) -> Self {
         Self::with_protocol(id, 0, ProtocolOptions::Boundary)
     }
@@ -92,6 +102,7 @@ impl ConnectOptions {
             host: host.into(),
             port,
             connector: None,
+            audio_output: None,
             credentials: Credentials::default(),
             quality: QualityPreset::Auto,
             view_only: false,
@@ -181,6 +192,22 @@ pub enum ProtocolOptions {
     Rdp(RdpOptions),
     Ssh(SshOptions),
     Boundary,
+    GameStream(GameStreamResolution),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum GameStreamResolution {
+    Hd,
+    FullHd,
+}
+
+impl GameStreamResolution {
+    pub fn dimensions(self) -> (u16, u16) {
+        match self {
+            Self::Hd => (1280, 720),
+            Self::FullHd => (1920, 1080),
+        }
+    }
 }
 
 impl ProtocolOptions {
@@ -189,6 +216,7 @@ impl ProtocolOptions {
             ProtocolOptions::Vnc(_) => ProtocolKind::Vnc,
             ProtocolOptions::Rdp(_) => ProtocolKind::Rdp,
             ProtocolOptions::Ssh(_) => ProtocolKind::Ssh,
+            ProtocolOptions::GameStream(_) => ProtocolKind::GameStream,
             ProtocolOptions::Boundary => ProtocolKind::Boundary,
         }
     }

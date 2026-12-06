@@ -1,0 +1,27 @@
+[package]
+name = "gamestream-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+starfire-core = { git = "https://github.com/Remade-With-Rust/starfire", rev = "0ead6b2530984416ee61bb7e955ff741cdb36b50" }
+remote-core = { path = "../remote-core" }
+remote-video-decode = { path = "../remote-video-decode" }
+tokio.workspace = true
+tokio-util.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+ring = "0.17"
+x509-parser = "0.16"
+socket2 = "0.6"
+rusty-opus = "1.2.1"
+aes = "0.8"
+cbc = "0.1"

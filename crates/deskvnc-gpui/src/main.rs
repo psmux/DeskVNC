@@ -2,6 +2,7 @@
 
 mod demo;
 mod frame_image;
+mod gamestream_keys;
 #[cfg(windows)]
 mod h264_player;
 mod icons;
@@ -23,6 +24,34 @@ use std::time::Duration;
 use vnc_store::Store;
 
 fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--gamestream-probe") {
+        let host = args
+            .next()
+            .context("Usage: deskvnc-gpui --gamestream-probe HOST [PORT]")?;
+        let port = args
+            .next()
+            .map(|value| value.parse::<u16>())
+            .transpose()?
+            .unwrap_or(47989);
+        anyhow::ensure!(
+            args.next().is_none(),
+            "Unexpected GameStream probe argument"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let info = runtime.block_on(gamestream_core::probe_host(&host, port))?;
+        println!(
+            "{} · HTTPS {} · H.264 {} · HEVC {} · busy {}",
+            info.name,
+            info.https_port,
+            info.codecs & 1 != 0,
+            info.codecs & 0x100 != 0,
+            info.busy
+        );
+        return Ok(());
+    }
     #[cfg(windows)]
     if h264_player::requested() {
         return h264_player::run();
@@ -92,7 +121,15 @@ fn main() -> Result<()> {
         let _ = paired.try_send((machine, name));
     }));
     let boundary_viewer: Arc<dyn ProtocolDriver> = boundary.clone();
-    let drivers = DriverRegistry::new([driver, rdp, ssh, boundary_viewer]);
+    let drivers = DriverRegistry::new([
+        driver,
+        rdp,
+        ssh,
+        boundary_viewer,
+        Arc::new(gamestream_core::GameStreamDriver::new(Arc::new(
+            gamestream_keys::Keys,
+        ))),
+    ]);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

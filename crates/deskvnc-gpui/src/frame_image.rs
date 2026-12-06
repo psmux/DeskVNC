@@ -22,9 +22,49 @@ pub(crate) struct FrameImage {
     pub width: u16,
     pub height: u16,
     pub tiles: Vec<ImageTile>,
+    #[cfg(target_os = "macos")]
+    surface: Option<remote_video_render::stream::Surface>,
 }
 
 impl FrameImage {
+    pub fn from_picture(
+        width: u16,
+        height: u16,
+        picture: remote_video_render::stream::Picture,
+    ) -> Self {
+        use remote_video_render::stream::Picture;
+        match picture {
+            #[cfg(target_os = "macos")]
+            Picture::Surface(surface) => Self {
+                width,
+                height,
+                tiles: Vec::new(),
+                surface: Some(surface),
+            },
+            Picture::Rgba(mut rgba) => {
+                for pixel in rgba.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+                let buffer = ImageBuffer::from_raw(width.into(), height.into(), rgba)
+                    .expect("decoder output geometry");
+                let rect = Rect::new(0, 0, width, height);
+                Self {
+                    width,
+                    height,
+                    tiles: vec![ImageTile {
+                        geometry: SurfaceTile {
+                            visible: rect,
+                            source: rect,
+                        },
+                        image: Arc::new(RenderImage::new([Frame::new(buffer)])),
+                    }],
+                    #[cfg(target_os = "macos")]
+                    surface: None,
+                }
+            }
+        }
+    }
+
     pub fn from_framebuffer(
         framebuffer: &Framebuffer,
         previous: Option<&Self>,
@@ -77,6 +117,8 @@ impl FrameImage {
                 width,
                 height,
                 tiles,
+                #[cfg(target_os = "macos")]
+                surface: None,
             },
             copied,
         )
@@ -98,6 +140,10 @@ impl FrameImage {
     }
 
     pub fn rgba(&self) -> anyhow::Result<Vec<u8>> {
+        #[cfg(target_os = "macos")]
+        if let Some(surface) = &self.surface {
+            return Ok(surface.rgba()?);
+        }
         let stride = usize::from(self.width) * 4;
         let mut pixels = vec![0; stride * usize::from(self.height)];
         for tile in &self.tiles {
@@ -124,6 +170,17 @@ impl FrameImage {
 
     pub fn paint(&self, viewport: Viewport, pane: Bounds<Pixels>, window: &mut Window) -> bool {
         let clip_bounds = pane.intersect(&image_bounds(viewport.bounds()));
+        #[cfg(target_os = "macos")]
+        if let Some(surface) = &self.surface {
+            let bounds = image_bounds(viewport.remote_rect((0., 0.), (self.width, self.height)));
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: clip_bounds,
+                }),
+                |window| window.paint_surface(bounds, surface.pixel_buffer()),
+            );
+            return true;
+        }
         let mut painted = false;
         for tile in &self.tiles {
             let bounds_for = |rect: Rect| {

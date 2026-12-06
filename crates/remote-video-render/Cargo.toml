@@ -10,5 +10,9 @@ remote-core = { path = "../remote-core" }
 remote-video-decode = { path = "../remote-video-decode" }
 thiserror.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+remote-video-macos = { path = "../remote-video-macos", optional = true }
+
 [features]
+streaming = ["h264", "dep:remote-video-macos"]
 h264 = ["remote-video-decode/h264"]

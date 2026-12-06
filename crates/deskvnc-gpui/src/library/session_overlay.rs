@@ -203,6 +203,7 @@ impl Library {
                                             _ => palette.inset,
                                         };
                                         let label = match &presentation.facts.state {
+                                            SessionState::Authenticating { .. } if current && viewer.kind() == remote_core::ProtocolKind::GameStream => presentation.status.clone(),
                                             SessionState::Authenticating { method } if current => {
                                                 format!(
                                                     "Authenticating ({})",

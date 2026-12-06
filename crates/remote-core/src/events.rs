@@ -231,6 +231,7 @@ pub struct AudioPacket {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum ProtocolEvent {
+    GameStreamPairingPin(PairingPin),
     /// Host permission for a support session: whether the helper may use
     /// the mouse and keyboard, and whether the person at that computer lets
     /// the helper's tools (DeskVNC's agents) run commands and copy files.
@@ -398,4 +399,13 @@ pub enum RdpEvent {
     /// The server issued a licensing warning we chose to continue past.
     /// MS-RDPBCGR 2.2.1.13.1 Server License Error PDU.
     LicenseWarning { message: String },
+}
+
+/// A one-time PIN displayed in the native client during host pairing.
+#[derive(Clone)]
+pub struct PairingPin(pub String);
+impl std::fmt::Debug for PairingPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairingPin([redacted])")
+    }
 }

@@ -12,8 +12,22 @@ name = "contracts"
 path = "tests/contracts.rs"
 
 [dev-dependencies]
+remote-audio = { path = "../remote-audio" }
+anyhow.workspace = true
 agent-perception = { path = "../agent-perception" }
 agent-plane = { path = "../agent-plane" }
+zeroize.workspace = true
+rcgen = "0.13"
+tokio-rustls.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+ring = "0.17"
+aes = "0.8"
+cbc = "0.1"
+reqwest.workspace = true
+starfire-core = { git = "https://github.com/Remade-With-Rust/starfire", rev = "0ead6b2530984416ee61bb7e955ff741cdb36b50" }
+rusty_enet = "0.4"
+gamestream-core = { path = "../gamestream-core" }
 bench-stage = { path = "../bench-stage", default-features = false }
 desktop-instance = { path = "../desktop-instance" }
 remote-core = { path = "../remote-core" }
@@ -22,7 +36,7 @@ remote-input = { path = "../remote-input" }
 remote-session = { path = "../remote-session" }
 remote-terminal = { path = "../remote-terminal" }
 remote-video-decode = { path = "../remote-video-decode" }
-remote-video-render = { path = "../remote-video-render", features = ["h264"] }
+remote-video-render = { path = "../remote-video-render", features = ["streaming"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
