@@ -245,3 +245,69 @@ fn software_desktop_tiles_wide_frames_without_losing_cross_tile_pixels() {
     assert!(framebuffer.copy_bgra(tiles[0].source).unwrap()[1021 * 4..1023 * 4] == seam);
     assert!(framebuffer.copy_bgra(tiles[1].source).unwrap()[..8] == seam);
 }
+
+#[test]
+fn queued_full_video_preserves_prediction_and_skips_only_superseded_pixels() {
+    use crate::h264_fixture::{blue, red, SIZE};
+    use remote_video_render::SoftwareDesktop;
+
+    let mut desktop = SoftwareDesktop::new(true);
+    desktop.resize(SIZE.0, SIZE.1).unwrap();
+    let display = Rect::new(0, 0, SIZE.0, SIZE.1);
+    let picture = |data: &[u8], keyframe| {
+        [DecodedRect {
+            rect: display,
+            payload: RectPayload::H264 {
+                data: data.to_vec(),
+                context_id: 0,
+                flags: 0,
+                reset: keyframe,
+                keyframe,
+            },
+        }]
+    };
+    let first = picture(red(), true);
+    let second = picture(blue(), false);
+    let update = desktop.apply_before(&first, &second);
+    assert!(!update.changed && !update.h264_disabled);
+    assert_eq!(&desktop.framebuffer().as_rgba()[..4], &[0, 0, 0, 255]);
+    assert!(desktop.apply(&second).h264_painted);
+    let blue = desktop.framebuffer().as_rgba();
+    assert!(blue[2] > 200 && blue[0] < 30);
+
+    let reset_only = picture(&[], true);
+    assert!(desktop.apply_before(&first, &reset_only).h264_painted);
+    let copy = [DecodedRect {
+        rect: display,
+        payload: RectPayload::CopyRect { src_x: 0, src_y: 0 },
+    }];
+    assert!(desktop.apply_before(&first, &copy).h264_painted);
+    assert!(desktop.framebuffer().as_rgba()[0] > 200);
+}
+
+#[test]
+fn sparse_4k_strip_updates_reuse_the_other_strips_and_cover_every_seam() {
+    let fb = remote_video_render::Framebuffer::new(3840, 2160);
+    let tiles = fb.strip_tiles(544);
+    let first = remote_core::Rect::new(0, 0, 3840, 544);
+    let last = remote_core::Rect::new(0, 1632, 3840, 528);
+    let mut y = 0;
+    let mut copied = 0;
+    for tile in &tiles {
+        assert_eq!(tile.visible.y, y);
+        assert_eq!(tile.visible.width, 3840);
+        assert_eq!(tile.source.intersect(&tile.visible), tile.visible);
+        if y != 0 {
+            assert!(tile.source.y < y);
+        }
+        y += tile.visible.height;
+        if y != 2160 {
+            assert!(tile.source.y + tile.source.height > y);
+        }
+        if !tile.source.intersect(&first).is_empty() || !tile.source.intersect(&last).is_empty() {
+            copied += tile.source.area() * 4;
+        }
+    }
+    assert_eq!(y, 2160);
+    assert_eq!(copied, (544 + 528 + 8) * 3840 * 4);
+}

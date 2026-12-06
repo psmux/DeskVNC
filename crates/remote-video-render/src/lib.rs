@@ -109,6 +109,37 @@ impl Framebuffer {
         tiles
     }
 
+    /// Full-width media strips can be uploaded independently. Two-row tiles
+    /// bridge their edges so linear filtering sees the pixels on both sides
+    /// without invalidating either neighboring strip's large texture.
+    pub fn strip_tiles(&self, strip_height: u16) -> Vec<SurfaceTile> {
+        if strip_height < 4 || self.height <= strip_height || self.width == 0 {
+            return self.surface_tiles(4096);
+        }
+        let mut tiles = Vec::new();
+        let mut y = 0u16;
+        while y < self.height {
+            let end = y.saturating_add(strip_height).min(self.height);
+            let top = y + u16::from(y != 0);
+            let bottom = end - u16::from(end < self.height);
+            if bottom > top {
+                tiles.push(SurfaceTile {
+                    visible: Rect::new(0, top, self.width, bottom - top),
+                    source: Rect::new(0, y, self.width, end - y),
+                });
+            }
+            if end < self.height {
+                let hi = end.saturating_add(2).min(self.height);
+                tiles.push(SurfaceTile {
+                    visible: Rect::new(0, end - 1, self.width, 2),
+                    source: Rect::new(0, end - 2, self.width, hi - (end - 2)),
+                });
+            }
+            y = end;
+        }
+        tiles
+    }
+
     pub fn copy_bgra(&self, rect: Rect) -> Option<Vec<u8>> {
         if u32::from(rect.x) + u32::from(rect.width) > u32::from(self.width)
             || u32::from(rect.y) + u32::from(rect.height) > u32::from(self.height)
@@ -118,20 +149,24 @@ impl Framebuffer {
         let pitch = usize::from(self.width) * 4;
         let row_bytes = usize::from(rect.width) * 4;
         let start = usize::from(rect.y) * pitch + usize::from(rect.x) * 4;
-        let mut pixels = if row_bytes == pitch {
-            self.data[start..start + rect.area() * 4].to_vec()
+        let mut pixels = Vec::with_capacity(rect.area());
+        let mut copy = |rgba: &[u8]| {
+            pixels.extend(
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&[r, g, b, a]| [b, g, r, a]),
+            );
+        };
+        if row_bytes == pitch {
+            copy(&self.data[start..start + rect.area() * 4]);
         } else {
-            let mut pixels = Vec::with_capacity(rect.area() * 4);
             for row in 0..usize::from(rect.height) {
                 let offset = start + row * pitch;
-                pixels.extend_from_slice(&self.data[offset..offset + row_bytes]);
+                copy(&self.data[offset..offset + row_bytes]);
             }
-            pixels
-        };
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
         }
-        Some(pixels)
+        Some(pixels.into_flattened())
     }
 
     /// Apply a decoded rectangle. Out-of-bounds regions are clipped.

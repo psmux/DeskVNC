@@ -9,3 +9,6 @@ license.workspace = true
 remote-core = { path = "../remote-core" }
 cpal = "0.18"
 parking_lot.workspace = true
+
+[build-dependencies]
+cc = "1"

@@ -164,8 +164,9 @@ fn sps_size(payload: &[u8]) -> Result<(u16, u16), H264Error> {
         2 => {}
         _ => return Err(H264Error::AccessUnit),
     }
-    // Bound the decoder's reference picture allocation independently of the level.
-    if bits.ue()? > 4 {
+    // Bound reference-picture memory independently of the advertised level.
+    // Single-tile AVC from macOS uses five references at 3840x2160.
+    if bits.ue()? > 5 {
         return Err(H264Error::AccessUnit);
     }
     bits.read(1)?;
@@ -290,6 +291,19 @@ impl CpuH264Decoder {
         unit: &H264AccessUnit<'_>,
         rgba: &mut Vec<u8>,
     ) -> Result<bool, H264Error> {
+        self.decode_picture(unit, Some(rgba))
+    }
+
+    /// Keep prediction references current without converting a superseded picture to RGBA.
+    pub fn decode_reference(&mut self, unit: &H264AccessUnit<'_>) -> Result<bool, H264Error> {
+        self.decode_picture(unit, None)
+    }
+
+    fn decode_picture(
+        &mut self,
+        unit: &H264AccessUnit<'_>,
+        rgba: Option<&mut Vec<u8>>,
+    ) -> Result<bool, H264Error> {
         if unit.size() != self.size {
             return Err(H264Error::Geometry);
         }
@@ -305,8 +319,10 @@ impl CpuH264Decoder {
         if (width, height) != (usize::from(self.size.0), usize::from(self.size.1)) {
             return Err(H264Error::Geometry);
         }
-        rgba.resize(width * height * 4, 0);
-        frame.write_rgba8(rgba);
+        if let Some(output) = rgba {
+            output.resize(width * height * 4, 0);
+            frame.write_rgba8(output);
+        }
         self.started = true;
         Ok(true)
     }

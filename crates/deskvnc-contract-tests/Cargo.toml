@@ -29,13 +29,18 @@ starfire-core = { git = "https://github.com/Remade-With-Rust/starfire", rev = "0
 rusty_enet = "0.4"
 gamestream-core = { path = "../gamestream-core" }
 bench-stage = { path = "../bench-stage", default-features = false }
+flate2.workspace = true
+hex.workspace = true
+plist = { version = "1", default-features = false }
 desktop-instance = { path = "../desktop-instance" }
 remote-core = { path = "../remote-core" }
 remote-frame-ipc = { path = "../remote-frame-ipc" }
 remote-input = { path = "../remote-input" }
+remote-media-transport = { path = "../remote-media-transport" }
 remote-session = { path = "../remote-session" }
 remote-terminal = { path = "../remote-terminal" }
 remote-video-decode = { path = "../remote-video-decode" }
+remote-video-hevc = { path = "../remote-video-hevc" }
 remote-video-render = { path = "../remote-video-render", features = ["streaming"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -47,4 +52,5 @@ vnc-store = { path = "../vnc-store" }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+gpui = "=0.2.2"
 remote-video-windows = { path = "../remote-video-windows" }

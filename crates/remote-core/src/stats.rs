@@ -57,6 +57,7 @@ pub enum RfbUpdateMode {
     IncrementalRequests,
     ContinuousUpdates,
     ApplePush,
+    AppleHighPerformance,
     SwitchingToRequests,
     AwaitingFullRefresh,
 }
@@ -94,6 +95,36 @@ pub struct GameStreamAudioStats {
     pub invalid_packets: u64,
     pub decoded_packets: u64,
     pub delivery_drops: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct AppleMediaTiming {
+    #[serde(default)]
+    pub hevc: bool,
+    #[serde(default)]
+    pub hevc_decode_max_ms: f32,
+    #[serde(default)]
+    pub hevc_reordered_packets: u32,
+    #[serde(default)]
+    pub hevc_reorder_failures: u32,
+    #[serde(default)]
+    pub hevc_decode_queue_waits: u32,
+    #[serde(default)]
+    pub audio_decoded: u32,
+    #[serde(default)]
+    pub audio_missing: u32,
+    #[serde(default)]
+    pub audio_errors: u32,
+    #[serde(default)]
+    pub audio_queue_drops: u32,
+    /// Longest interval between assembled pictures or HEVC strips ending in this sample.
+    pub max_picture_gap_ms: Option<f32>,
+    /// Longest recovery observed, including an outstanding wait at sample time.
+    pub max_keyframe_wait_ms: Option<f32>,
+    pub keyframe_requests: u32,
+    /// Standalone RCTL reports sent to the Mac during this interval.
+    #[serde(default)]
+    pub rate_reports: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -138,6 +169,8 @@ pub struct SessionStats {
     /// MVS decoding after the payload is in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rfb_mvs_decode: Option<RfbMvsDecodeTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_media: Option<AppleMediaTiming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rfb_negotiation: Option<RfbNegotiation>,
     /// Longest interval between completed, nonempty RFB updates in this sample.

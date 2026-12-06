@@ -134,7 +134,7 @@ impl Library {
             ProtocolKind::GameStream => {
                 super::connect_options::gamestream_options(&address, port, window)
             }
-            ProtocolKind::Vnc => ConnectOptions::vnc(&address, port),
+            ProtocolKind::Vnc => super::connect_options::quick_vnc(&address, port),
             ProtocolKind::Rdp => ConnectOptions::rdp(&address, port),
             ProtocolKind::Ssh => ConnectOptions::ssh(&address, port),
             ProtocolKind::Boundary => {

@@ -45,4 +45,5 @@ uuid.workspace = true
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 vnc-input-capture = { path = "../vnc-input-capture" }
+remote-video-decode = { path = "../remote-video-decode" }
 remote-video-windows = { path = "../remote-video-windows" }

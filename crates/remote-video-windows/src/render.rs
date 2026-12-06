@@ -15,9 +15,10 @@ use windows::Win32::{
     System::Threading::{CreateEventW, WaitForSingleObject},
 };
 
+#[derive(Clone)]
 pub(super) struct Device {
     pub raw: ID3D11Device,
-    context: ID3D11DeviceContext,
+    pub(super) context: ID3D11DeviceContext,
     pub name: String,
 }
 
@@ -79,8 +80,8 @@ impl Device {
     }
 }
 
-pub(super) struct Target<'a> {
-    device: &'a Device,
+pub(super) struct Target {
+    device: Device,
     video_device: ID3D11VideoDevice,
     video_context: ID3D11VideoContext,
     enumerator: ID3D11VideoProcessorEnumerator,
@@ -94,13 +95,13 @@ pub(super) struct Target<'a> {
     serial: u64,
 }
 
-impl<'a> Target<'a> {
-    pub fn new(device: &'a Device, size: (u32, u32)) -> Result<Self> {
+impl Target {
+    pub fn new(device: &Device, size: (u32, u32)) -> Result<Self> {
         Self::with_output(device, size, None)
     }
 
     pub fn with_output(
-        device: &'a Device,
+        device: &Device,
         size: (u32, u32),
         surface: Option<ID3D11Texture2D>,
     ) -> Result<Self> {
@@ -134,19 +135,7 @@ impl<'a> Target<'a> {
                     D3D11_BIND_RENDER_TARGET.0 as u32,
                 )?,
             };
-            let mut output = None;
-            video_device.CreateVideoProcessorOutputView(
-                &bgra,
-                &enumerator,
-                &D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                        Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                    },
-                },
-                Some(&mut output),
-            )?;
-            let output = output.context("Missing video output view")?;
+            let output = output_view(&video_device, &enumerator, &bgra)?;
             let area = RECT {
                 left: 0,
                 top: 0,
@@ -164,7 +153,7 @@ impl<'a> Target<'a> {
             let fence = fence.context("Missing GPU fence")?;
             let event = Event(CreateEventW(None, false, false, None)?);
             Ok(Self {
-                device,
+                device: device.clone(),
                 video_device,
                 video_context,
                 enumerator,
@@ -213,6 +202,15 @@ impl<'a> Target<'a> {
     }
 
     pub fn convert(&self, texture: &ID3D11Texture2D, subresource: u32) -> Result<()> {
+        self.convert_into(texture, subresource, &self.output)
+    }
+
+    fn convert_into(
+        &self,
+        texture: &ID3D11Texture2D,
+        subresource: u32,
+        output: &ID3D11VideoProcessorOutputView,
+    ) -> Result<()> {
         unsafe {
             ensure!(
                 texture.GetDevice()? == self.device.raw,
@@ -251,7 +249,7 @@ impl<'a> Target<'a> {
             };
             let result = self.video_context.VideoProcessorBlt(
                 &self.processor,
-                &self.output,
+                output,
                 0,
                 std::slice::from_ref(&stream),
             );
@@ -259,6 +257,18 @@ impl<'a> Target<'a> {
             result?;
         }
         Ok(())
+    }
+
+    pub fn convert_shared(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        subresource: u32,
+    ) -> Result<crate::GpuPicture> {
+        let picture = crate::GpuPicture::allocate(&self.device, self.size)?;
+        let view = output_view(&self.video_device, &self.enumerator, &picture.texture)?;
+        self.convert_into(texture, subresource, &view)?;
+        self.finish()?;
+        Ok(picture)
     }
 
     pub fn finish(&mut self) -> Result<()> {
@@ -273,6 +283,28 @@ impl<'a> Target<'a> {
             );
         }
         Ok(())
+    }
+}
+
+fn output_view(
+    video_device: &ID3D11VideoDevice,
+    enumerator: &ID3D11VideoProcessorEnumerator,
+    bgra: &ID3D11Texture2D,
+) -> Result<ID3D11VideoProcessorOutputView> {
+    unsafe {
+        let mut output = None;
+        video_device.CreateVideoProcessorOutputView(
+            bgra,
+            enumerator,
+            &D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+                },
+            },
+            Some(&mut output),
+        )?;
+        output.context("Missing video output view")
     }
 }
 

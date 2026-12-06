@@ -78,6 +78,26 @@ impl SoftwareDesktop {
 
     /// Apply every rectangle in order even when the caller skips presentation.
     pub fn apply(&mut self, rects: &[DecodedRect]) -> DesktopUpdate {
+        self.apply_ordered(rects, false)
+    }
+
+    /// When another whole video picture is ready for the same context, the
+    /// first picture is needed only for prediction. Keep the last published
+    /// pixels until the caller applies the replacement. Mixed updates and
+    /// reset-only messages still follow the normal framebuffer path.
+    pub fn apply_before(&mut self, rects: &[DecodedRect], next: &[DecodedRect]) -> DesktopUpdate {
+        let display = Rect::new(0, 0, self.framebuffer.width(), self.framebuffer.height());
+        let reference_only = match (full_video(rects, display), full_video(next, display)) {
+            (Some((id, _, _)), Some((next_id, reset, data))) if id == next_id => {
+                H264AccessUnit::parse(data, (display.width, display.height))
+                    .is_ok_and(|unit| unit.has_picture() && (!reset || unit.can_start_decoder()))
+            }
+            _ => false,
+        };
+        self.apply_ordered(rects, reference_only)
+    }
+
+    fn apply_ordered(&mut self, rects: &[DecodedRect], reference_only: bool) -> DesktopUpdate {
         let mut update = DesktopUpdate::default();
         if self.framebuffer.width() == 0 {
             return update;
@@ -85,7 +105,7 @@ impl SoftwareDesktop {
         for rect in rects {
             if matches!(rect.payload, RectPayload::H264 { .. }) {
                 if self.h264 {
-                    match self.apply_video(rect, &mut update.media_decode) {
+                    match self.apply_video(rect, &mut update.media_decode, reference_only) {
                         Ok(painted) => {
                             update.changed |= painted;
                             update.h264_painted |= painted;
@@ -115,6 +135,7 @@ impl SoftwareDesktop {
         &mut self,
         decoded: &DecodedRect,
         media_decode: &mut Duration,
+        reference_only: bool,
     ) -> Result<bool, H264Error> {
         let RectPayload::H264 {
             data,
@@ -175,15 +196,45 @@ impl SoftwareDesktop {
             .get_mut(context_id)
             .ok_or(H264Error::AccessUnit)?;
         let started = Instant::now();
-        let painted = context.decoder.decode(&unit, &mut self.rgba);
+        if reference_only {
+            let advanced = context.decoder.decode_reference(&unit);
+            *media_decode += started.elapsed();
+            advanced?;
+            return Ok(false);
+        }
+        // A whole-display picture can be written straight to its destination.
+        // The decoder checks the output geometry before writing any pixels.
+        let full_display =
+            rect == Rect::new(0, 0, self.framebuffer.width(), self.framebuffer.height());
+        let output = if full_display {
+            &mut self.framebuffer.data
+        } else {
+            &mut self.rgba
+        };
+        let painted = context.decoder.decode(&unit, output);
         *media_decode += started.elapsed();
-        if painted? {
+        let painted = painted?;
+        if painted && !full_display {
             self.framebuffer
                 .blit_rgba(rect.x, rect.y, rect.width, rect.height, &self.rgba);
-            return Ok(true);
         }
-        Ok(false)
+        Ok(painted)
     }
+}
+
+fn full_video(rects: &[DecodedRect], display: Rect) -> Option<(u32, bool, &[u8])> {
+    let [update] = rects else { return None };
+    let RectPayload::H264 {
+        data,
+        context_id,
+        reset,
+        flags: 0,
+        ..
+    } = &update.payload
+    else {
+        return None;
+    };
+    (update.rect == display && !data.is_empty()).then_some((*context_id, *reset, data))
 }
 
 fn coded_area(rect: Rect) -> usize {

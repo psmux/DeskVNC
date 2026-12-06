@@ -11,6 +11,8 @@ mod metrics;
 mod ssh_host_keys;
 mod ssh_tunnel;
 mod viewer;
+#[cfg(windows)]
+mod windows_video;
 
 use anyhow::{Context as _, Result};
 use desktop_instance::{Instance, Launch, LaunchMode};

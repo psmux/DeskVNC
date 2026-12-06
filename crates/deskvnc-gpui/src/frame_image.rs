@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui::{px, Bounds, ContentMask, Pixels, RenderImage, Window};
 use image::{Frame, ImageBuffer};
-use remote_core::Rect;
+use remote_core::{DecodedRect, Rect, RectPayload};
 use remote_input::Viewport;
 use remote_video_render::{Framebuffer, SurfaceTile};
 
@@ -19,6 +19,7 @@ pub(crate) struct ImageTile {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct FrameImage {
+    pub gpu: bool,
     pub width: u16,
     pub height: u16,
     pub tiles: Vec<ImageTile>,
@@ -36,19 +37,21 @@ impl FrameImage {
         match picture {
             #[cfg(target_os = "macos")]
             Picture::Surface(surface) => Self {
+                gpu: true,
                 width,
                 height,
                 tiles: Vec::new(),
                 surface: Some(surface),
             },
             Picture::Rgba(mut rgba) => {
-                for pixel in rgba.chunks_exact_mut(4) {
+                for pixel in rgba.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
                 let buffer = ImageBuffer::from_raw(width.into(), height.into(), rgba)
                     .expect("decoder output geometry");
                 let rect = Rect::new(0, 0, width, height);
                 Self {
+                    gpu: false,
                     width,
                     height,
                     tiles: vec![ImageTile {
@@ -69,6 +72,7 @@ impl FrameImage {
         framebuffer: &Framebuffer,
         previous: Option<&Self>,
         damage: Rect,
+        media_rects: Option<&[DecodedRect]>,
     ) -> (Self, usize) {
         let (width, height) = (framebuffer.width(), framebuffer.height());
         let edge = if width.max(height) <= MAX_TEXTURE_SIDE {
@@ -78,8 +82,26 @@ impl FrameImage {
         };
         let previous = previous.filter(|frame| frame.width == width && frame.height == height);
         let mut copied = 0;
-        let tiles = framebuffer
-            .surface_tiles(edge)
+        let strip = (height / 4).next_multiple_of(16);
+        let strips = media_rects.filter(|rects| {
+            width <= MAX_TEXTURE_SIDE
+                && strip >= 4
+                && !rects.is_empty()
+                && rects.iter().all(|r| {
+                    r.rect.x == 0
+                        && r.rect.width == width
+                        && r.rect.y < height
+                        && r.rect.y.is_multiple_of(strip)
+                        && r.rect.height == strip.min(height - r.rect.y)
+                        && matches!(r.payload, RectPayload::Rgba(_))
+                })
+        });
+        let layout = if strips.is_some() {
+            framebuffer.strip_tiles(strip)
+        } else {
+            framebuffer.surface_tiles(edge)
+        };
+        let tiles = layout
             .into_iter()
             .enumerate()
             .map(|(index, geometry)| {
@@ -89,7 +111,14 @@ impl FrameImage {
                         .filter(|tile| {
                             damage.area() != 0
                                 && tile.geometry == geometry
-                                && geometry.source.intersect(&damage).area() == 0
+                                && strips.map_or_else(
+                                    || geometry.source.intersect(&damage).is_empty(),
+                                    |rects| {
+                                        rects
+                                            .iter()
+                                            .all(|r| geometry.source.intersect(&r.rect).is_empty())
+                                    },
+                                )
                         })
                 {
                     return ImageTile {
@@ -114,6 +143,7 @@ impl FrameImage {
             .collect();
         (
             Self {
+                gpu: false,
                 width,
                 height,
                 tiles,

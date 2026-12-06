@@ -2,6 +2,8 @@
 //! Local H.264 playback through Windows decoder surfaces and a D3D11 render target.
 
 mod decode;
+mod live;
+pub use live::{GpuPicture, LiveDecoder};
 mod playback;
 pub use playback::{Playback, PlaybackStatus, VideoPane};
 mod render;

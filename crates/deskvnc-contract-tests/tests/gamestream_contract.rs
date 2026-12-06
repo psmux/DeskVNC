@@ -629,7 +629,7 @@ mod peer {
         let (audio_tx, audio_rx) = std::sync::mpsc::sync_channel(16);
         let mut audio_rx = Some(audio_rx);
         if active == 123 {
-            options.audio_output = Some(audio_tx);
+            options.gamestream_audio_output = Some(audio_tx);
             options.protocol = remote_core::options::ProtocolOptions::GameStream(
                 remote_core::options::GameStreamResolution::FullHd,
             );

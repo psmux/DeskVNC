@@ -45,6 +45,7 @@ impl Viewer {
                 let updates = match rfb.updates {
                     RfbUpdateMode::IncrementalRequests => "Incremental requests",
                     RfbUpdateMode::ContinuousUpdates => "Continuous updates",
+                    RfbUpdateMode::AppleHighPerformance => "High Performance (SRTP)",
                     RfbUpdateMode::ApplePush => "Apple push updates",
                     RfbUpdateMode::SwitchingToRequests => "Switching to requests",
                     RfbUpdateMode::AwaitingFullRefresh => "Waiting for full refresh",
@@ -104,10 +105,10 @@ impl Viewer {
                 ));
                 if let Some(playback) = sample.playback {
                     let state = match playback.state {
-                        remote_audio::OutputState::Waiting => "Waiting for audio",
-                        remote_audio::OutputState::Buffering => "Buffering",
-                        remote_audio::OutputState::Playing => "Playing",
-                        remote_audio::OutputState::Unavailable => "Unavailable",
+                        remote_audio::playout::OutputState::Waiting => "Waiting for audio",
+                        remote_audio::playout::OutputState::Buffering => "Buffering",
+                        remote_audio::playout::OutputState::Playing => "Playing",
+                        remote_audio::playout::OutputState::Unavailable => "Unavailable",
                     };
                     let peak = if playback.peak == 0 {
                         "Silence".to_owned()
@@ -147,26 +148,50 @@ impl Viewer {
                     RttSource::UpdatePipeline => ("Request → update · estimate", Some(wire.rtt_ms)),
                     RttSource::None => ("Network RTT", None),
                 };
-                let (decode_label, decode_value) = if wire.rfb_mvs_decode.is_some()
-                    || wire.current_encoding == encoding::APPLE_MVS
-                {
-                    let value = wire.rfb_mvs_decode.map_or_else(
-                        || ms(None),
-                        |timing| {
-                            let mean_ms = timing.total_ms / timing.rectangles as f32;
-                            format!("{mean_ms:.2} / {:.2} ms", timing.max_ms)
-                        },
-                    );
-                    ("MVS decode · rect avg / max", value)
-                } else {
-                    ("Per update · JPEG / H.264 decode", ms(work.media_ms))
-                };
+                let gpu = self
+                    .presentation
+                    .frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.gpu);
+                let (decode_label, decode_value) =
+                    if let Some(hevc) = wire.apple_media.filter(|m| m.hevc) {
+                        (
+                            "Hardware HEVC decode · max strip",
+                            ms(Some(f64::from(hevc.hevc_decode_max_ms))),
+                        )
+                    } else if wire.rfb_mvs_decode.is_some()
+                        || wire.current_encoding == encoding::APPLE_MVS
+                    {
+                        let value = wire.rfb_mvs_decode.map_or_else(
+                            || ms(None),
+                            |timing| {
+                                let mean_ms = timing.total_ms / timing.rectangles as f32;
+                                format!("{mean_ms:.2} / {:.2} ms", timing.max_ms)
+                            },
+                        );
+                        ("MVS decode · rect avg / max", value)
+                    } else {
+                        (
+                            if gpu {
+                                "DXVA decode + GPU conversion"
+                            } else {
+                                "Per update · JPEG / H.264 decode"
+                            },
+                            ms(work.media_ms),
+                        )
+                    };
 
                 panel = panel
                     .child(row(
                         palette,
                         "RFB encoding · last rectangle",
-                        encoding_name(wire.current_encoding),
+                        if wire.current_encoding == vnc_core::apple::wire::encoding::MEDIA_ANNOUNCE
+                            && wire.apple_media.is_some_and(|m| m.hevc)
+                        {
+                            String::from("Apple HEVC 4:4:4 (SRTP)")
+                        } else {
+                            encoding_name(wire.current_encoding)
+                        },
                     ))
                     .child(row(palette, latency_label, ms(latency.map(f64::from))))
                     .child(row(
@@ -218,14 +243,107 @@ impl Viewer {
                     ))
                     .child(row(
                         palette,
-                        "BGRA snapshot",
-                        format!(
-                            "{} · {:.1}/s · {:.1} MiB/s",
-                            ms(work.snapshot_ms),
-                            work.snapshot_hz,
-                            work.snapshot_mib_s
-                        ),
+                        if gpu {
+                            "Video surface"
+                        } else {
+                            "BGRA snapshot"
+                        },
+                        if gpu {
+                            "D3D11 shared BGRA".to_owned()
+                        } else {
+                            format!(
+                                "{} · {:.1}/s · {:.1} MiB/s",
+                                ms(work.snapshot_ms),
+                                work.snapshot_hz,
+                                work.snapshot_mib_s
+                            )
+                        },
                     ));
+                if let Some(media) = wire.apple_media {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let output = self.presentation.audio_playback;
+                        panel = panel
+                            .child(row(
+                                palette,
+                                "AAC-ELD decoded / missing / errors / queue drops",
+                                format!(
+                                    "{} / {} / {} / {}",
+                                    media.audio_decoded,
+                                    media.audio_missing,
+                                    media.audio_errors,
+                                    media.audio_queue_drops
+                                ),
+                            ))
+                            .child(row(
+                                palette,
+                                "CoreAudio buffers returned / dropped",
+                                format!("{} / {}", output.returned, output.dropped),
+                            ))
+                            .child(row(
+                                palette,
+                                "Audio drops · worker / ring / late / unavailable",
+                                format!(
+                                    "{} / {} / {} / {}",
+                                    output.worker_full,
+                                    output.ring_full,
+                                    output.late,
+                                    output.unavailable
+                                ),
+                            ));
+                        if output.device_error != 0 {
+                            panel = panel.child(row(
+                                palette,
+                                "CoreAudio output error",
+                                output.device_error.to_string(),
+                            ));
+                        }
+                    }
+                    if media.hevc {
+                        panel = panel
+                            .child(row(
+                                palette,
+                                "Reordered packets / expired or full windows",
+                                format!(
+                                    "{} / {}",
+                                    media.hevc_reordered_packets, media.hevc_reorder_failures
+                                ),
+                            ))
+                            .child(row(
+                                palette,
+                                "Decode queue waits",
+                                media.hevc_decode_queue_waits.to_string(),
+                            ));
+                    }
+                    if let Some(reason) = &self.presentation.dxva_fallback {
+                        panel = panel.child(row(palette, "DXVA fallback", reason.to_string()));
+                    }
+                    panel = panel
+                        .child(row(
+                            palette,
+                            "RCTL reports sent",
+                            media.rate_reports.to_string(),
+                        ))
+                        .child(row(
+                            palette,
+                            if media.hevc {
+                                "HEVC strip gap · max"
+                            } else {
+                                "H.264 picture gap · max"
+                            },
+                            ms(media.max_picture_gap_ms.map(f64::from)),
+                        ))
+                        .child(row(
+                            palette,
+                            "Keyframe recovery · max",
+                            ms(media.max_keyframe_wait_ms.map(f64::from)),
+                        ))
+                        .child(row(
+                            palette,
+                            "Keyframe requests",
+                            media.keyframe_requests.to_string(),
+                        ));
+                }
                 if let Some(update) = wire.rfb_longest_update {
                     panel = panel
                         .child(row(
@@ -358,6 +476,7 @@ pub(super) fn encoding_name(value: i32) -> String {
         encoding::TIGHT => "Tight",
         encoding::OPEN_H264 => "Open H.264",
         encoding::APPLE_THOUSANDS => "Apple Thousands",
+        vnc_core::apple::wire::encoding::MEDIA_ANNOUNCE => "Apple H.264 (SRTP)",
         encoding::APPLE_MVS => "Apple Adaptive (MVS)",
         _ => return value.to_string(),
     }

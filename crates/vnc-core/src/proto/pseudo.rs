@@ -38,6 +38,7 @@ pub enum PseudoRect {
     DesktopName(String),
     LastRect,
     Cursor(CursorShape),
+    CursorPosition(u16, u16),
     /// QEMU LED state bitmask (bit0 CapsLock, bit1 NumLock, bit2 ScrollLock).
     LedState(u8),
     /// Capability acks with no payload.
@@ -51,6 +52,8 @@ pub enum PseudoRect {
     AppleLayout(apple_wire::DisplayLayout),
     /// macOS Screen Sharing keyboard layout and secure input state.
     AppleInputSource(apple_wire::InputSource),
+    /// An Apple media-control reply. Only High Performance consumes it.
+    AppleMedia(Vec<u8>),
     /// An Apple metadata rectangle that was read and needs no action.
     AppleIgnored,
 }
@@ -73,6 +76,8 @@ pub fn is_pseudo(enc: i32) -> bool {
             | encoding::PSEUDO_EXTENDED_MOUSE_BUTTONS
             | apple_enc::REKEY
             | apple_enc::CURSOR
+            | apple_enc::CURSOR_POSITION
+            | apple_enc::DISPLAY_INFO
             | apple_enc::DISPLAY_LAYOUT
             | apple_enc::VENDOR_KEYSYMS
             | apple_enc::KEYBOARD_INPUT_SOURCE
@@ -162,6 +167,20 @@ where
             Some(shape) => PseudoRect::Cursor(shape),
             None => PseudoRect::AppleIgnored,
         }),
+        apple_enc::CURSOR_POSITION => Ok(PseudoRect::CursorPosition(rect.x, rect.y)),
+        apple_enc::DISPLAY_INFO => {
+            let mut header = [0; 10];
+            reader.read_exact(&mut header).await.map_err(map_eof)?;
+            let count = u16::from_be_bytes([header[8], header[9]]);
+            if count > 25 {
+                return Err(VncError::Protocol("invalid Apple display count".into()));
+            }
+            for _ in 0..count {
+                let mut display = [0; 28];
+                reader.read_exact(&mut display).await.map_err(map_eof)?;
+            }
+            Ok(PseudoRect::AppleIgnored)
+        }
         apple_enc::DISPLAY_LAYOUT => {
             let body = apple_wire::read_u16_prefixed(reader, "display layout").await?;
             Ok(PseudoRect::AppleLayout(apple_wire::parse_display_layout(
@@ -179,7 +198,10 @@ where
             tracing::info!(%model, "Mac device info");
             Ok(PseudoRect::AppleIgnored)
         }
-        apple_enc::VENDOR_KEYSYMS | apple_enc::MEDIA_ANNOUNCE => {
+        apple_enc::MEDIA_ANNOUNCE => Ok(PseudoRect::AppleMedia(
+            apple_wire::read_u16_prefixed(reader, "Apple media stream").await?,
+        )),
+        apple_enc::VENDOR_KEYSYMS => {
             apple_wire::read_u16_prefixed(reader, "Apple metadata").await?;
             Ok(PseudoRect::AppleIgnored)
         }

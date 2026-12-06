@@ -841,6 +841,7 @@ impl Library {
             | Field::CancelUnlock
             | Field::SubmitUnlock
             | Field::ScanButton
+            | Field::EditorScreenMode
             | Field::EditorProtocol
             | Field::EditorCredential
             | Field::EditorGroup

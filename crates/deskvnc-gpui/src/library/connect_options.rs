@@ -3,6 +3,12 @@ use remote_core::{credentials::Credentials, ConnectOptions, ProtocolKind, Qualit
 use vnc_store::{HostProfile, RdpSettings, Store, StoredCredentials};
 use zeroize::Zeroize;
 
+pub(super) fn quick_vnc(host: impl Into<String>, port: u16) -> ConnectOptions {
+    let mut options = ConnectOptions::vnc(host, port);
+    options.vnc_mut().auto_screen_mode = true;
+    options
+}
+
 pub(super) fn host_options(
     profile: &HostProfile,
     window: &Window,
@@ -15,6 +21,7 @@ pub(super) fn host_options(
         Some(ProtocolKind::Vnc) => {
             let mut options = ConnectOptions::vnc(&profile.address, profile.port);
             let vnc = options.vnc_mut();
+            vnc.auto_screen_mode = profile.apple_high_performance;
             vnc.security_pref = profile.security_pref.clone();
             vnc.mac_session = remote_core::MacSessionChoice::parse(profile.mac_session.as_deref());
             vnc.lossless_refresh =

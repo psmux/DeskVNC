@@ -19,6 +19,7 @@ pub mod client_msg {
     pub const AUTO_FRAMEBUFFER_UPDATE: u8 = 0x09;
     pub const SET_ENCRYPTION: u8 = 0x12;
     pub const AUTO_PASTEBOARD: u8 = 0x15;
+    pub const MEDIA_CONFIGURATION: u8 = 0x1c;
     pub const SET_DISPLAY_CONFIGURATION: u8 = 0x1d;
     pub const VIEWER_INFO: u8 = 0x21;
     pub const CLIPBOARD_FETCH: u8 = 0x0b;
@@ -33,6 +34,8 @@ pub mod server_msg {
 
 /// Rectangle encodings Apple uses for out of band data.
 pub mod encoding {
+    pub const CURSOR_POSITION: i32 = 0x44c;
+    pub const DISPLAY_INFO: i32 = 0x44d;
     pub const MEDIA_ANNOUNCE: i32 = 0x3f2;
     pub const REKEY: i32 = 0x44f;
     pub const CURSOR: i32 = 0x450;
@@ -41,9 +44,8 @@ pub mod encoding {
     pub const KEYBOARD_INPUT_SOURCE: i32 = 0x455;
     pub const DEVICE_INFO: i32 = 0x456;
 
-    /// The ones listed in SetEncodings. The media announcement is left out:
-    /// it belongs to High Performance mode, which this client does not
-    /// speak, and it is still read and skipped if a Mac sends it anyway.
+    /// Metadata shared across Apple modes. The High Performance setup adds
+    /// its own media encoding to this list.
     pub const ADVERTISED: [i32; 6] = [
         REKEY,
         CURSOR,
@@ -222,6 +224,13 @@ pub(crate) fn auto_framebuffer_update_with_interval(rect: Rect, interval: u32) -
     out
 }
 
+/// RFB 003.889 takes coordinates in backing pixels and numbers buttons
+/// like CGMouseButton (left, right, middle).
+pub fn pointer_event_889(x: u16, y: u16, mask: u16) -> [u8; 6] {
+    let mask = (mask & !6) | ((mask & 2) << 1) | ((mask & 4) >> 1);
+    crate::input::encode_pointer_event(x, y, mask)
+}
+
 pub fn set_display(id: Option<u32>) -> [u8; 8] {
     let mut message = [0x0d, u8::from(id.is_none()), 0, 0, 0, 0, 0, 0];
     message[4..].copy_from_slice(&id.unwrap_or(0).to_be_bytes());
@@ -288,8 +297,39 @@ pub const MODE_LEN: usize = 28;
 /// either a rotation (0) or a value the native viewer sets to 7; which one is
 /// unconfirmed, and 0 is what this module sends.
 pub fn set_display_configuration(width: u16, height: u16, rotation: u32) -> Vec<u8> {
-    let modes = 1usize;
-    let descriptor = DESCRIPTOR_FIXED + MODE_LEN * modes;
+    let size = (u32::from(width), u32::from(height));
+    display_configuration("", size, MM_PER_PX, rotation, &[(size, size)])
+}
+
+/// Initial one-display SDR descriptor observed in Screen Sharing. The first
+/// mode is the canonical 4K backing surface with 1920×1080 logical points.
+pub(crate) fn high_performance_display() -> Vec<u8> {
+    let modes = [
+        ((3840, 2160), (1920, 1080)),
+        ((2880, 1800), (1440, 900)),
+        ((3840, 2160), (1920, 1080)),
+        ((2880, 1620), (1440, 810)),
+        ((2624, 1696), (1312, 848)),
+    ];
+    display_configuration(
+        "Screen Sharing Virtual Display",
+        (3840, 2160),
+        25.4 / 264.,
+        7,
+        &modes,
+    )
+}
+
+type DisplayModeSizes = ((u32, u32), (u32, u32));
+
+fn display_configuration(
+    name: &str,
+    maximum: (u32, u32),
+    mm_per_pixel: f32,
+    rotation: u32,
+    modes: &[DisplayModeSizes],
+) -> Vec<u8> {
+    let descriptor = DESCRIPTOR_FIXED + MODE_LEN * modes.len();
     let total = 12 + descriptor;
     let mut out = Vec::with_capacity(total);
     out.push(client_msg::SET_DISPLAY_CONFIGURATION);
@@ -301,26 +341,27 @@ pub fn set_display_configuration(width: u16, height: u16, rotation: u32) -> Vec<
 
     let d = out.len();
     out.extend_from_slice(&(descriptor as u16).to_be_bytes());
-    out.resize(d + 122, 0); // 120 opaque name bytes, zero
+    out.extend_from_slice(name.as_bytes());
+    out.resize(d + 122, 0); // 120 UTF-8 bytes, zero-padded
     out.extend_from_slice(&0u32.to_be_bytes()); // display flags
     out.extend_from_slice(&0u32.to_be_bytes()); // display type
-    out.extend_from_slice(&(width as f32 * MM_PER_PX).to_be_bytes());
-    out.extend_from_slice(&(height as f32 * MM_PER_PX).to_be_bytes());
-    out.extend_from_slice(&(width as u32).to_be_bytes()); // max width
-    out.extend_from_slice(&(height as u32).to_be_bytes()); // max height
+    out.extend_from_slice(&(maximum.0 as f32 * mm_per_pixel).to_be_bytes());
+    out.extend_from_slice(&(maximum.1 as f32 * mm_per_pixel).to_be_bytes());
+    out.extend_from_slice(&maximum.0.to_be_bytes());
+    out.extend_from_slice(&maximum.1.to_be_bytes());
     out.extend_from_slice(&0u16.to_be_bytes()); // current mode
     out.extend_from_slice(&0u16.to_be_bytes()); // preferred mode
     out.extend_from_slice(&rotation.to_be_bytes());
-    out.extend_from_slice(&(modes as u16).to_be_bytes());
+    out.extend_from_slice(&(modes.len() as u16).to_be_bytes());
     debug_assert_eq!(out.len() - d, DESCRIPTOR_FIXED);
 
-    // The one mode: render size = logical size, 60 Hz, no HDR.
-    out.extend_from_slice(&(width as u32).to_be_bytes());
-    out.extend_from_slice(&(height as u32).to_be_bytes());
-    out.extend_from_slice(&(width as u32).to_be_bytes());
-    out.extend_from_slice(&(height as u32).to_be_bytes());
-    out.extend_from_slice(&60.0f64.to_be_bytes());
-    out.extend_from_slice(&0u32.to_be_bytes());
+    for &((width, height), (logical_width, logical_height)) in modes {
+        for dimension in [width, height, logical_width, logical_height] {
+            out.extend_from_slice(&dimension.to_be_bytes());
+        }
+        out.extend_from_slice(&60.0f64.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes()); // SDR
+    }
     debug_assert_eq!(out.len(), total);
     out
 }
@@ -361,11 +402,17 @@ pub struct DisplayLayout {
     reported_sizes: Option<DisplaySizes>,
     /// `None` for a legacy layout, the all-displays sentinel for a combined viewport.
     pub selection: Option<u32>,
+    session_flags: Option<u32>,
 }
 
 pub const ALL_DISPLAYS: u32 = u32::MAX;
 
 impl DisplayLayout {
+    /// The v5 layout distinguishes a virtual-display session from the console.
+    pub fn is_virtual_session(&self) -> bool {
+        self.session_flags.is_some_and(|flags| flags & 1 != 0)
+    }
+
     pub fn selected_display(&self) -> Option<u32> {
         self.selection.filter(|id| *id != ALL_DISPLAYS)
     }
@@ -513,6 +560,7 @@ pub fn parse_display_layout(body: &[u8]) -> Result<DisplayLayout> {
         leading,
         reported_sizes,
         selection,
+        session_flags: counted_v5.then(|| u32_at(body, 14)),
     })
 }
 

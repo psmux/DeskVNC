@@ -43,6 +43,12 @@ impl std::fmt::Debug for Connector {
     }
 }
 
+/// Opens a session-owned sink for decoded audio. The callback runs on the media
+/// task and must enqueue or drop promptly. Dropping it ends this stream.
+pub trait AudioOutput: std::fmt::Debug + Send + Sync {
+    fn open_stream(&self) -> Box<dyn FnMut(crate::AudioPacket) + Send>;
+}
+
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
     pub host: String,
@@ -51,8 +57,11 @@ pub struct ConnectOptions {
     /// connect; `host`/`port` are interpreted by the connector (for an SSH
     /// tunnel, resolved on the far side).
     pub connector: Option<Connector>,
-    /// Optional bounded PCM route for streaming drivers. Headless consumers can use session events.
-    pub audio_output: Option<std::sync::mpsc::SyncSender<crate::events::AudioPacket>>,
+    /// Optional bounded PCM route for GameStream. Headless consumers can use session events.
+    pub gamestream_audio_output: Option<std::sync::mpsc::SyncSender<crate::events::AudioPacket>>,
+    /// Optional dedicated output for Apple High Performance. Without it PCM
+    /// is delivered in order through the existing session event channel.
+    pub audio_output: Option<std::sync::Arc<dyn AudioOutput>>,
     pub credentials: Credentials,
     pub quality: QualityPreset,
     pub view_only: bool,
@@ -102,6 +111,7 @@ impl ConnectOptions {
             host: host.into(),
             port,
             connector: None,
+            gamestream_audio_output: None,
             audio_output: None,
             credentials: Credentials::default(),
             quality: QualityPreset::Auto,
@@ -244,12 +254,24 @@ pub struct VncOptions {
     /// Which session to take on a Mac that has someone else at its screen.
     /// macOS Screen Sharing only; every other server ignores it.
     pub mac_session: MacSessionChoice,
+    /// One virtual SDR display with negotiated video over UDP on a direct Apple connection.
+    pub apple_high_performance: bool,
+    /// Prefer Apple media when the server and transport support it.
+    pub auto_screen_mode: bool,
+    /// Force the single-picture AVC profile for compatibility or decoder comparison.
+    pub apple_avc_only: bool,
     /// Encodings to offer when opening the Apple encrypted session.
     #[serde(skip)]
     pub apple_encoding: AppleEncodingPreference,
     /// Delivery mode for encrypted Apple Screen Sharing sessions.
     #[serde(skip)]
     pub apple_update_mode: AppleUpdateMode,
+}
+
+impl VncOptions {
+    pub fn wants_apple_media(&self) -> bool {
+        self.apple_high_performance || self.auto_screen_mode
+    }
 }
 
 impl Default for VncOptions {
@@ -261,6 +283,9 @@ impl Default for VncOptions {
             allow_insecure: false,
             mac_session: MacSessionChoice::Ask,
             apple_encoding: AppleEncodingPreference::default(),
+            apple_high_performance: false,
+            apple_avc_only: false,
+            auto_screen_mode: false,
             apple_update_mode: AppleUpdateMode::default(),
         }
     }

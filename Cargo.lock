@@ -3058,15 +3058,21 @@ dependencies = [
  "bench-stage",
  "cbc 0.1.2",
  "desktop-instance",
+ "flate2",
  "gamestream-core",
+ "gpui",
+ "hex",
+ "plist",
  "rcgen",
  "remote-audio",
  "remote-core",
  "remote-frame-ipc",
  "remote-input",
+ "remote-media-transport",
  "remote-session",
  "remote-terminal",
  "remote-video-decode",
+ "remote-video-hevc",
  "remote-video-render",
  "remote-video-windows",
  "reqwest",
@@ -3114,6 +3120,7 @@ dependencies = [
  "remote-input",
  "remote-session",
  "remote-terminal",
+ "remote-video-decode",
  "remote-video-render",
  "remote-video-windows",
  "serde",
@@ -5147,8 +5154,6 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "979b45cfa6ec723b6f42330915a1b3769b930d02b2d505f9697f8ca602bee707"
 dependencies = [
  "anyhow",
  "as-raw-xcb-connection",
@@ -10402,6 +10407,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 name = "remote-audio"
 version = "0.36.12"
 dependencies = [
+ "cc",
  "cpal",
  "parking_lot 0.13.0",
  "remote-core",
@@ -10421,6 +10427,7 @@ dependencies = [
  "openh264",
  "rdp-core",
  "remote-core",
+ "remote-video-render",
  "serde",
  "serde_json",
  "sysinfo 0.40.1",
@@ -10471,6 +10478,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "remote-media-transport"
+version = "0.36.12"
+dependencies = [
+ "aes 0.9.4",
+ "cipher 0.5.2",
+ "ctr 0.10.1",
+ "hmac 0.13.0",
+ "sha1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "remote-pixel"
 version = "0.36.12"
 dependencies = [
@@ -10503,6 +10523,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "remote-video-hevc"
+version = "0.36.12"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "remote-video-macos"
 version = "0.36.12"
 dependencies = [
@@ -10528,6 +10555,7 @@ version = "0.36.12"
 dependencies = [
  "anyhow",
  "raw-window-handle",
+ "remote-video-decode",
  "windows 0.62.2",
 ]
 
@@ -14169,16 +14197,21 @@ dependencies = [
  "num-bigint-dig 0.9.1",
  "parking_lot 0.13.0",
  "pbkdf2 0.13.0",
+ "plist",
  "rand 0.10.3",
+ "remote-audio",
  "remote-core",
+ "remote-media-transport",
  "remote-pixel",
  "remote-video-decode",
+ "remote-video-hevc",
  "remote-video-render",
  "rsa",
  "serde",
  "serde_json",
  "sha1",
  "sha2 0.11.1",
+ "socket2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

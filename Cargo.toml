@@ -17,12 +17,14 @@ members = [
     "crates/remote-session",
     "crates/remote-terminal",
     "crates/remote-input",
+    "crates/remote-media-transport",
     "crates/remote-audio",
     "crates/remote-video-decode",
     "crates/remote-video-render",
     "crates/remote-video-windows",
     "crates/remote-video-macos",
     "crates/gamestream-core",
+    "crates/remote-video-hevc",
     "crates/desktop-instance",
     "crates/deskvnc-gpui",
     "crates/deskvnc-contract-tests",
@@ -220,6 +222,7 @@ opt-level = 3
 # ships a release that builds for iOS against the current libc.
 # patches/README.md has the details.
 [patch.crates-io]
+gpui = { path = "patches/gpui-0.2.2" }
 # The tar reader in GPUI 0.2.2 uses xattr 0.2.3. Keep its API and use the Linux
 # errno directly instead of the alias removed by libc 0.2.190.
 xattr = { path = "patches/xattr-0.2.3" }

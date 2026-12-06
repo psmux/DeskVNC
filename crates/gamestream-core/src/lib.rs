@@ -164,7 +164,7 @@ async fn run(
             key_id,
             size,
             view_only: options.view_only,
-            audio_output: options.audio_output,
+            audio_output: options.gamestream_audio_output,
         },
         events,
         idr,

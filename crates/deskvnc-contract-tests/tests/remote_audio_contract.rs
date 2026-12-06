@@ -1,4 +1,4 @@
-use remote_audio::{OutputState, Playout};
+use remote_audio::playout::{OutputState, Playout};
 
 #[test]
 fn bursty_stereo_playout_preserves_order_and_refills_after_an_underrun() {

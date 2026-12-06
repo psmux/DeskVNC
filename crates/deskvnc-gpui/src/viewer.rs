@@ -11,8 +11,8 @@ use remote_core::{
     credentials::CredentialRequest,
     events::{CursorShape, MacSessionEvent, ProtocolEvent, ScreenInfo, SshEvent},
     pins::PinScheme,
-    ClientCommand, ConnectOptions, ProtocolDriver, ProtocolKind, QualityPreset, SessionEvent,
-    SessionHandle, SessionState,
+    ClientCommand, ConnectOptions, DecodedRect, ProtocolDriver, ProtocolKind, QualityPreset,
+    SessionEvent, SessionHandle, SessionState,
 };
 use remote_input::{FrameFit, Input};
 use remote_session::{credentials::CredentialPrompt, facts::SessionFacts};
@@ -26,6 +26,7 @@ use crate::metrics::{ConnectionSample, PaintMeter, PaintSample, WorkMeter};
 // Apple Standard often pushes the strips of one capture as separate RFB
 // updates a few milliseconds apart. Bound the wait from the first update.
 const APPLE_PUSH_BATCH_WAIT: Duration = Duration::from_millis(4);
+const VIDEO_REFRESH: Duration = Duration::from_micros(16_667);
 
 #[derive(Clone)]
 pub struct TrustPrompt {
@@ -72,11 +73,15 @@ pub struct Presentation {
     pub screens: Arc<[ScreenInfo]>,
     pub apple_displays: Option<remote_core::AppleDisplayState>,
     pub apple_encoding: Option<remote_core::AppleEncodingPreference>,
+    pub screen_mode: Option<remote_core::VncScreenMode>,
     pub cursor: Option<RemoteCursor>,
     pub cursor_position: Option<(u16, u16)>,
     pub boundary_route: Option<bool>,
     pub frame_ready: Option<Instant>,
     pub metrics: Option<ConnectionSample>,
+    pub dxva_fallback: Option<Arc<str>>,
+    #[cfg(target_os = "macos")]
+    pub audio_playback: remote_audio::PlaybackStats,
     pub trust: Option<TrustPrompt>,
     pub credentials: Option<CredentialRequest>,
     pub credential_epoch: u64,
@@ -102,11 +107,15 @@ impl Default for Presentation {
             screens: Arc::from([]),
             apple_displays: None,
             apple_encoding: None,
+            screen_mode: None,
             cursor: None,
             cursor_position: None,
             boundary_route: None,
             frame_ready: None,
             metrics: None,
+            dxva_fallback: None,
+            #[cfg(target_os = "macos")]
+            audio_playback: Default::default(),
             trust: None,
             credentials: None,
             credential_epoch: 0,
@@ -177,6 +186,7 @@ pub struct Viewer {
 impl Viewer {
     pub fn start(
         runtime: &Runtime,
+        window: &gpui::Window,
         driver: &dyn ProtocolDriver,
         id: u64,
         name: String,
@@ -195,6 +205,10 @@ impl Viewer {
             .is_some_and(|options| options.resolution.follows_window());
         let view_only = options.view_only;
         let kind = driver.kind();
+        #[cfg(any(target_os = "macos", windows))]
+        let may_use_media = options
+            .vnc_options()
+            .is_some_and(|v| v.wants_apple_media() && options.connector.is_none());
         let apple_push = options
             .vnc_options()
             .is_some_and(|options| options.apple_update_mode == remote_core::AppleUpdateMode::Push);
@@ -230,8 +244,17 @@ impl Viewer {
             .as_ref()
             .map_or(13., |value| f32::from(value.font_size.clamp(8, 32)));
         let (terminal_scroll, mut scroll_updates) = tokio::sync::mpsc::channel(16);
-        let audio = (kind == ProtocolKind::GameStream).then(remote_audio::Playback::start);
-        options.audio_output = audio.as_ref().map(|output| output.sender.clone());
+        let gamestream_audio =
+            (kind == ProtocolKind::GameStream).then(remote_audio::playout::Playback::start);
+        options.gamestream_audio_output = gamestream_audio
+            .as_ref()
+            .map(|output| output.sender.clone());
+        #[cfg(target_os = "macos")]
+        let audio = may_use_media.then(|| {
+            let device = Arc::new(remote_audio::MacAudioOutput::default());
+            options.audio_output = Some(device.clone());
+            device
+        });
         options.view_only = true;
         let (handle, mut events) = {
             let _runtime = runtime.enter();
@@ -244,12 +267,22 @@ impl Viewer {
         let initial_view = presentation.clone();
         let (sender, receiver) = watch::channel(presentation.clone());
 
+        #[cfg(windows)]
+        let gpu_adapter = if may_use_media {
+            window.windows_adapter_luid()
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let _ = window;
         let session = handle.clone();
         runtime.spawn(async move {
             let mut view = initial_view;
             let mut desktop = SoftwareDesktop::new(h264);
             let prefer_hardware = std::env::var_os("DESKVNC_GAMESTREAM_DECODER").is_none_or(|value|value!="software");
             let mut stream = remote_video_render::stream::StreamDecoder::new(prefer_hardware);
+            #[cfg(windows)]
+            let mut gpu = None;
             let mut pending = None;
             let mut work = WorkMeter::default();
             let mut sampled_at = Instant::now();
@@ -285,6 +318,28 @@ impl Viewer {
                     }
                 };
                 let Some(event) = event else { break };
+                #[cfg(target_os = "macos")]
+                if let (Some(device), SessionEvent::Stats(_)) = (&audio, &event) {
+                    view.audio_playback = device.stats();
+                }
+                #[cfg(windows)]
+                match &event {
+                    SessionEvent::Protocol(ProtocolEvent::VncScreenMode(remote_core::VncScreenMode::HighPerformance)) if gpu.is_none() => {
+                        gpu = match gpu_adapter
+                            .ok_or_else(|| anyhow::anyhow!("No DirectX compositor adapter"))
+                            .and_then(crate::windows_video::VideoWorker::start)
+                        {
+                            Ok(worker) => Some(worker),
+                            Err(error) => {
+                                view.dxva_fallback = Some(format!("{error:#}").into());
+                                None
+                            }
+                        };
+                    }
+                    SessionEvent::StateChanged(SessionState::Connecting) => gpu = None,
+                    _ => {}
+                }
+                let high_performance = matches!(view.screen_mode, Some(remote_core::VncScreenMode::HighPerformance));
                 let result = if let SessionEvent::FramebufferUpdate { rects, mut damage } = event {
                     if kind == ProtocolKind::GameStream {
                         let decoded = decode_stream_frame(&mut stream, rects, &mut view, &mut work, &session);
@@ -297,7 +352,64 @@ impl Viewer {
                         sender.send_replace(view.clone());
                         continue;
                     }
-                    let mut update = apply_measured(&mut desktop, &rects, &mut work);
+                    #[cfg(windows)]
+                    let mut rects = rects;
+                    #[cfg(windows)]
+                    if let Some(worker) = &mut gpu {
+                        let size = (desktop.framebuffer().width(), desktop.framebuffer().height());
+                        if crate::windows_video::VideoWorker::supports(&rects, size) {
+                            let started = Instant::now();
+                            match worker.decode(&rects[0]).await {
+                                Ok(Some(picture)) => {
+                                    let elapsed = started.elapsed();
+                                    work.applied(true, elapsed, elapsed);
+                                    view.frame = Some(Arc::new(picture));
+                                    view.frame_ready = Some(Instant::now());
+                                    view.status = "Connected · H.264 decoded on GPU (DXVA)".into();
+                                    sender.send_replace(view.clone());
+                                    continue;
+                                }
+                                Ok(None) => {
+                                    // Paint the startup IDR even on a desktop that then goes idle.
+                                    // Keep feeding the same hardware decoder on subsequent inputs.
+                                    let preview = matches!(rects[0].payload,
+                                        remote_core::RectPayload::H264 { keyframe: true, reset, .. }
+                                            if reset || view.frame.is_none());
+                                    if !preview {
+                                        let elapsed = started.elapsed();
+                                        work.applied(false, elapsed, elapsed);
+                                        continue;
+                                    }
+                                }
+                                Err(error) => {
+                                    view.dxva_fallback = Some(format!("{error:#}").into());
+                                    gpu = None;
+                                    if let remote_core::RectPayload::H264 { reset, keyframe, .. } = &mut rects[0].payload {
+                                        *reset = true;
+                                        if !*keyframe {
+                                            let session = session.clone();
+                                            tokio::spawn(async move { let _ = session.send(ClientCommand::Refresh).await; });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Look ahead only within one refresh since our last publication.
+                    // A queued replacement can reuse its predecessor as an H.264
+                    // reference. An empty queue or control event never delays a picture.
+                    if high_performance && view.frame_ready.is_some_and(|ready| ready.elapsed() < VIDEO_REFRESH)
+                        && !matches!(&rects[..], [DecodedRect { payload: remote_core::RectPayload::H264 { reset: true, .. }, .. }]) {
+                        pending = events.try_recv().ok();
+                    }
+                    let mut update = if let Some(SessionEvent::FramebufferUpdate { rects: next, .. }) = &pending {
+                        let started = Instant::now();
+                        let update = desktop.apply_before(&rects, next);
+                        work.applied(update.changed, started.elapsed(), update.media_decode);
+                        update
+                    } else {
+                        apply_measured(&mut desktop, &rects, &mut work)
+                    };
                     let wait = if apple_push
                         && view.apple_encoding.is_some()
                         && view.frame.as_ref().is_some_and(|frame| {
@@ -309,21 +421,23 @@ impl Viewer {
                     } else {
                         Duration::ZERO
                     };
-                    pending = remote_session::extend_frame_batch(
-                        &mut events,
-                        15,
-                        wait,
-                        |rects, next_damage| {
-                            damage = damage.union(&next_damage);
-                            let next = apply_measured(&mut desktop, rects, &mut work);
-                            update.changed |= next.changed;
-                            update.h264_painted |= next.h264_painted;
-                            update.h264_disabled |= next.h264_disabled;
-                        },
-                    ).await;
+                    if !high_performance {
+                        pending = remote_session::extend_frame_batch(
+                            &mut events,
+                            15,
+                            wait,
+                            |rects, next_damage| {
+                                damage = damage.union(&next_damage);
+                                let next = apply_measured(&mut desktop, rects, &mut work);
+                                update.changed |= next.changed;
+                                update.h264_painted |= next.h264_painted;
+                                update.h264_disabled |= next.h264_disabled;
+                            },
+                        ).await;
+                    }
                     if update.changed {
                         let started = Instant::now();
-                        let (frame, copied) = FrameImage::from_framebuffer(desktop.framebuffer(), view.frame.as_deref(), damage);
+                        let (frame, copied) = FrameImage::from_framebuffer(desktop.framebuffer(), view.frame.as_deref(), damage, high_performance.then_some(rects.as_slice()));
                         view.frame = Some(Arc::new(frame));
                         let ready = Instant::now();
                         view.frame_ready = Some(ready);
@@ -332,7 +446,12 @@ impl Viewer {
                             copied,
                         );
                     }
-                    if update.h264_disabled {
+                    if update.h264_disabled && high_performance {
+                        let session = session.clone();
+                        tokio::spawn(async move {
+                            let _ = session.send(ClientCommand::Apple(remote_core::AppleCommand::MediaDecoderUnavailable)).await;
+                        });
+                    } else if update.h264_disabled {
                         view.status = "H.264 unavailable. Using standard VNC encodings.".into();
                         let session = session.clone();
                         // The protocol can be blocked publishing updates while
@@ -373,7 +492,7 @@ impl Viewer {
                     view.metrics = Some(ConnectionSample {
                         wire,
                         work: work.sample(elapsed),
-                        playback: audio.as_ref().map(remote_audio::Playback::sample),
+                        playback: gamestream_audio.as_ref().map(remote_audio::playout::Playback::sample),
                         tick,
                     });
                     Ok(true)
@@ -703,6 +822,7 @@ fn apply_event(
         SessionEvent::Protocol(ProtocolEvent::GameStreamPairingPin(pin)) => {
             view.status = format!("Enter {} in Sunshine’s PIN page", pin.0);
         }
+        SessionEvent::Protocol(ProtocolEvent::VncScreenMode(mode)) => view.screen_mode = Some(mode),
         SessionEvent::DesktopName(name) => view.desktop_name = Some(name),
         SessionEvent::CursorUpdate(shape) => view.cursor = RemoteCursor::new(shape),
         SessionEvent::CursorPosition { x, y } => view.cursor_position = Some((x, y)),
@@ -717,11 +837,20 @@ fn apply_event(
                 SessionState::Idle => "Idle".into(),
                 SessionState::Resolving => "Resolving".into(),
                 SessionState::Connecting => {
+                    // Immediate media retries also start a fresh decoder epoch.
+                    if view.screen_mode.is_some() {
+                        *desktop = SoftwareDesktop::new(true);
+                        view.frame = None;
+                        view.frame_ready = None;
+                        view.metrics = None;
+                    }
                     view.credentials_accepted = false;
                     view.nla = false;
                     view.screens = Arc::from([]);
                     view.apple_displays = None;
                     view.apple_encoding = None;
+                    view.screen_mode = None;
+                    view.dxva_fallback = None;
                     view.cursor = None;
                     view.cursor_position = None;
                     view.boundary_route = None;
@@ -761,6 +890,8 @@ fn apply_event(
                     desktop.reset_connection();
                     view.apple_displays = None;
                     view.apple_encoding = None;
+                    view.screen_mode = None;
+                    view.dxva_fallback = None;
                     view.metrics = None;
                     format!("{reason}. Retrying in {} s", next_retry_ms.div_ceil(1000))
                 }

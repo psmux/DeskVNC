@@ -23,23 +23,23 @@ struct ProtocolChoice {
 const PROTOCOLS: [ProtocolChoice; 5] = [
     ProtocolChoice {
         id: "vnc",
-        label: "VNC /\nscreen sharing",
+        label: "VNC",
     },
     ProtocolChoice {
         id: "rdp",
-        label: "RDP\n(Windows\nRemote Desktop)",
+        label: "RDP",
     },
     ProtocolChoice {
         id: "ssh",
-        label: "SSH\nterminal",
+        label: "SSH",
     },
     ProtocolChoice {
         id: "gamestream",
-        label: "GameStream\n(Moonshine\n/ Sunshine)",
+        label: "GameStream",
     },
     ProtocolChoice {
         id: "boundary",
-        label: "Boundary\nsupport",
+        label: "Boundary",
     },
 ];
 
@@ -123,6 +123,9 @@ impl Library {
             Field::Address,
             Field::Port,
         ];
+        if kind == Some(ProtocolKind::Vnc) {
+            fields.push(Field::EditorScreenMode);
+        }
         let linked = self.catalog.credentials.iter().any(|credential| {
             kind.is_some_and(|kind| credential.fits(kind))
                 && Some(credential.id.as_str()) == editor.profile.credential_id.as_deref()
@@ -226,6 +229,10 @@ impl Library {
                     PROTOCOLS[next_editor_choice(index, PROTOCOLS.len(), back)].id,
                 );
                 self.error = None;
+            }
+            Some(Field::EditorScreenMode) if activate || step => {
+                editor.profile.apple_high_performance = !editor.profile.apple_high_performance;
+                self.catalog.menu = None;
             }
             Some(Field::EditorCredential) if activate || step => {
                 let kind = editor.profile.protocol_kind();
@@ -333,7 +340,9 @@ impl Library {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = self.palette;
-        let height: f32 = window.viewport_size().height.into();
+        let viewport = window.viewport_size();
+        let height: f32 = viewport.height.into();
+        let width = px(720.).min(viewport.width - px(36.));
         let spacing = if height < 720. { 9. } else { 15. };
 
         div()
@@ -346,7 +355,7 @@ impl Library {
             .occlude()
             .child(
                 div()
-                    .w(px(506.))
+                    .w(width)
                     .max_w_full()
                     .max_h(px((height - 36.).max(200.)))
                     .flex()
@@ -422,26 +431,20 @@ impl Library {
                                                         )),
                                                 )
                                             })
-                                            .child(
-                                                labeled(
-                                                    palette,
-                                                    "Friendly name",
-                                                    self.field(
-                                                        "name",
-                                                        Field::Name,
-                                                        &editor.profile.friendly_name,
-                                                        "Office desktop",
-                                                        cx,
-                                                    ),
-                                                )
-                                                .child(hint(
-                                                    palette,
-                                                    "How this computer appears in your library",
-                                                )),
-                                            )
                                             .child(labeled(
                                                 palette,
-                                                "Connect using",
+                                                "Name",
+                                                self.field(
+                                                    "name",
+                                                    Field::Name,
+                                                    &editor.profile.friendly_name,
+                                                    "Office desktop",
+                                                    cx,
+                                                ),
+                                            ))
+                                            .child(labeled(
+                                                palette,
+                                                "Protocol",
                                                 self.protocols(editor, cx),
                                             ))
                                             .child(
@@ -470,6 +473,11 @@ impl Library {
                                                             cx,
                                                         ),
                                                     ))),
+                                            )
+                                            .when(
+                                                editor.profile.protocol_kind()
+                                                    == Some(ProtocolKind::Vnc),
+                                                |body| body.child(self.screen_mode(editor, cx)),
                                             )
                                             .child(self.credential_fields(editor, cx))
                                             .child(
@@ -565,7 +573,7 @@ impl Library {
                         let id = protocol.id;
                         div()
                             .id(id)
-                            .min_h(px(77.))
+                            .h(px(34.))
                             .flex()
                             .flex_col()
                             .items_center()
@@ -592,7 +600,7 @@ impl Library {
                                     palette.inset
                                 }))
                             })
-                            .children(protocol.label.lines().map(|line| div().child(line)))
+                            .child(protocol.label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(editor) = this.editor.as_mut() {
                                     select_protocol(editor, id);
@@ -622,7 +630,7 @@ impl Library {
         });
         let label = selected
             .map(|credential| credential.name.as_str())
-            .unwrap_or("Enter for this host only");
+            .unwrap_or("This host only");
         let account = selected.and_then(|credential| credential.username.as_deref());
         let domain = selected.and_then(|credential| credential.domain.as_deref());
         let has_secret = selected.map_or(editor.profile.has_password, |credential| {
@@ -645,10 +653,11 @@ impl Library {
                         .top(px(32.))
                         .w_full()
                         .child(
-                            menu_item(palette, "host-credential", "Enter for this host only")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            menu_item(palette, "host-credential", "This host only").on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.set_editor_credential(None, cx);
-                                })),
+                                }),
+                            ),
                         )
                         .children(choices.map(|credential| {
                             let id = credential.id.clone();
@@ -717,24 +726,94 @@ impl Library {
         } else {
             "Optional"
         };
-        div().flex().flex_col().gap(px(12.))
-            .child(labeled(palette, "Credential", picker).child(hint(palette, "Save a user name and password (or SSH key) once and pick it here for any number of hosts.")))
-            .when(identity, |section| {
-                section.child(div().flex().gap(px(12.)).child(div().flex_1().min_w_0().child(labeled(palette, "User name", if selected.is_some() {
-                    credential_value(palette, account.unwrap_or("Asked by the server")).into_any_element()
-                } else { self.field("host-user", Field::EditorUsername, &editor.login.username,
-                    if kind == Some(ProtocolKind::Rdp) { "Administrator" } else { placeholder }, cx).into_any_element() }
-                ))).when(kind == Some(ProtocolKind::Rdp), |row| {
-                    row.child(div().flex_1().min_w_0().child(labeled(palette, "Domain", if selected.is_some() {
-                        credential_value(palette, domain.unwrap_or("Optional")).into_any_element()
-                    } else { self.field("host-domain", Field::EditorDomain, &editor.login.domain, "Optional", cx).into_any_element() })))
-                }))
-            })
-            .when(!is_ssh || ssh_auth != remote_core::SshAuthKind::Agent || selected.is_some(), |section| section.child(labeled(palette, password_label, if selected.is_some() {
-                credential_value(palette, if has_secret { "Saved in system credential storage" } else { "Ask when connecting" }).into_any_element()
-            } else { self.field("host-password", Field::EditorPassword, &password, placeholder, cx).into_any_element() })
-                .child(hint(palette, "Stored in your system credential store."))))
-            .into_any_element()
+        let credential = labeled(palette, "Credential", picker);
+        let username = identity.then(|| {
+            labeled(
+                palette,
+                "User name",
+                if selected.is_some() {
+                    credential_value(palette, account.unwrap_or("Asked by the server"))
+                        .into_any_element()
+                } else {
+                    self.field(
+                        "host-user",
+                        Field::EditorUsername,
+                        &editor.login.username,
+                        if kind == Some(ProtocolKind::Rdp) {
+                            "Administrator"
+                        } else {
+                            placeholder
+                        },
+                        cx,
+                    )
+                    .into_any_element()
+                },
+            )
+        });
+        let secret = (!is_ssh || ssh_auth != remote_core::SshAuthKind::Agent || selected.is_some())
+            .then(|| {
+                labeled(
+                    palette,
+                    password_label,
+                    if selected.is_some() {
+                        credential_value(
+                            palette,
+                            if has_secret {
+                                "Saved"
+                            } else {
+                                "Ask when connecting"
+                            },
+                        )
+                        .into_any_element()
+                    } else {
+                        self.field(
+                            "host-password",
+                            Field::EditorPassword,
+                            &password,
+                            placeholder,
+                            cx,
+                        )
+                        .into_any_element()
+                    },
+                )
+            });
+        let row = || div().grid().grid_cols(2).gap(px(12.));
+        if kind == Some(ProtocolKind::Rdp) {
+            let domain = labeled(
+                palette,
+                "Domain",
+                if selected.is_some() {
+                    credential_value(palette, domain.unwrap_or("Optional")).into_any_element()
+                } else {
+                    self.field(
+                        "host-domain",
+                        Field::EditorDomain,
+                        &editor.login.domain,
+                        "Optional",
+                        cx,
+                    )
+                    .into_any_element()
+                },
+            );
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(credential)
+                .child(row().children(username).child(domain))
+                .children(secret)
+                .into_any_element()
+        } else if let Some(username) = username {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(credential)
+                .child(row().child(username).children(secret))
+                .into_any_element()
+        } else {
+            row().child(credential).children(secret).into_any_element()
+        }
     }
 
     fn editor_tags(&self, editor: &HostEditor, cx: &Context<Self>) -> AnyElement {
