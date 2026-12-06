@@ -5,13 +5,14 @@ use rustls::{
     ClientConfig, DigitallySignedStruct, SignatureScheme,
 };
 use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use starfire_core::pairing::crypto::sha256;
 use std::sync::Arc;
 
 // Sunshine uses a per-host self-signed certificate. The PIN exchange proves
 // this exact leaf; rustls must still verify possession of its private key.
 #[derive(Debug)]
 struct Pin {
-    leaf: Vec<u8>,
+    fingerprint: [u8; 32],
     provider: Arc<CryptoProvider>,
 }
 impl ServerCertVerifier for Pin {
@@ -23,7 +24,7 @@ impl ServerCertVerifier for Pin {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if end.as_ref() != self.leaf {
+        if sha256(&[end.as_ref()]) != self.fingerprint {
             return Err(rustls::Error::General(
                 "Sunshine certificate changed".into(),
             ));
@@ -62,10 +63,10 @@ impl ServerCertVerifier for Pin {
             .supported_schemes()
     }
 }
-pub(crate) fn config(cert: &str, key: &str, leaf: &[u8]) -> Result<ClientConfig> {
+pub(crate) fn config(cert: &str, key: &str, fingerprint: [u8; 32]) -> Result<ClientConfig> {
     let provider = Arc::new(crypto::aws_lc_rs::default_provider());
     let verifier = Pin {
-        leaf: leaf.to_owned(),
+        fingerprint,
         provider: provider.clone(),
     };
     let mut tls = ClientConfig::builder_with_provider(provider)

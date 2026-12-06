@@ -486,7 +486,10 @@ contains non-network work.
 On the GPUI desktop, open a saved GameStream host or enter
 `gamestream://hostname` in Quick Connect. The first connection displays a
 PIN for the Sunshine host. DeskVNC verifies the host proof and keeps the
-paired client identity and pinned certificate in the OS credential store.
+paired client identity and the SHA-256 fingerprint of the host certificate
+in the OS credential store. The fingerprint keeps new entries within the
+Windows Credential Manager size limit. Existing entries that contain the
+full host certificate still work.
 It launches the published Desktop application, or resumes that application
 when it is already running. A different running application produces an error.
 
