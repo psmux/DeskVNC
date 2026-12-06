@@ -528,7 +528,8 @@ mod peer {
         assert_eq!((n, &buf[..16]), (20, b"ABCDEFGHIJKLMNOP".as_slice()));
         let (_, audio_dest) = audio.recv_from(&mut buf).await.unwrap();
         let tone = include_bytes!("fixtures/gamestream-tone-5ms.opus-packet");
-        // Exercise sequence wrap, one reordered pair, and a duplicate.
+        // Exercise sequence wrap, one reordered pair, and a duplicate. Send
+        // them back to back so timer granularity cannot turn reordering into loss.
         for (sequence, timestamp) in [(65535u16, 0u32), (1, 10), (0, 5), (0, 5), (3, 20)] {
             let mut packet = vec![0x80, 97];
             packet.extend_from_slice(&sequence.to_be_bytes());
@@ -550,7 +551,6 @@ mod peer {
                 );
             }
             audio.send_to(&packet, audio_dest).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         audio.send_to(&[0x80, 97], audio_dest).await.unwrap();
         let frame = if full_hd { SPLIT_1080 } else { idr_720() };
