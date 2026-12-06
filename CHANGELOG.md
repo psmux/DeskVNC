@@ -10,6 +10,47 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* A saved credential can be kept in Bitwarden instead of DeskVNC. Choose
+  Stored in: Bitwarden when you add or edit one and pick the item; DeskVNC
+  keeps only which item it is and reads the user name and password from
+  Bitwarden each time you connect, so a password changed in Bitwarden is the
+  one that is used. Hosts pick it with the same Credential picker as any
+  saved credential, and it works for VNC, RDP and SSH hosts that sign in with
+  a password, and for the Files panel of such an SSH host.
+* When you add a saved credential from a host's editor, logins whose address
+  matches the host are listed before you type, and picking one for a host
+  with no address fills the address (and the port, when the item's link is
+  for this protocol or names none).
+* Bitwarden is reached through its command line client, `bw`, which has to be
+  installed and signed in once with `bw login`. DeskVNC asks for the master
+  password in the window that needs it and keeps the vault unlocked until the
+  app closes or you lock it under Preferences, Security. The master password
+  is handed to `bw` and is not saved.
+* Unlocking or locking a password manager in one window shows in every
+  window.
+* On a host whose saved credential is kept in Bitwarden, ticking Remember
+  after a failed sign in saves what you typed for that host, but the next
+  connect still uses the Bitwarden item until you pick another credential.
+
+### Fixed
+
+* Escape closes only the dialog on top. With the master password dialog open
+  over the host editor, Preferences, a session or its file panel or terminal,
+  one Escape used to close both.
+
+### Known limitations
+
+* The toolbar terminal, an SSH tunnel's own login, the WSL list and the phone
+  app do not read password managers; they ask.
+* An agent cannot unlock Bitwarden. A connect it starts while the vault is
+  locked fails and says so.
+* An SSH key credential is kept in DeskVNC only.
+* A credential kept in Bitwarden cannot be copied onto its hosts when you
+  delete it; its hosts ask instead. Nothing in Bitwarden is changed.
+* Bitwarden's master password reprompt on an item is not honoured.
+
 ## [0.36.14] (2026-12-05)
 
 ### Changed

@@ -11,7 +11,12 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { authMethodLabel } from "../hooks/useSession";
-import { diagnose, isAuthFailure, opensSecuritySettings } from "../lib/diagnose";
+import {
+  diagnose,
+  isAuthFailure,
+  opensSecuritySettings,
+  retriesWithoutPrompt,
+} from "../lib/diagnose";
 import type { SessionState } from "../lib/types";
 
 // -------------------------------------------------------- connecting overlay
@@ -165,7 +170,12 @@ export function DisconnectedOverlay({
   // core said: `can_retry: false` means "do not reconnect automatically", not
   // "there is nothing this person can do". Offering only a Close button after
   // three wrong attempts is the dead end the report was about.
-  const retryable = canRetry || authFailure;
+  //
+  // The same goes for a password manager item that could not be read: the
+  // message says to put that right "then reconnect", so there has to be
+  // something to press. That reconnect does not ask for a password
+  // (`authFailure` is false for it).
+  const retryable = canRetry || authFailure || retriesWithoutPrompt(text);
 
   return (
     <div className="fade-in absolute inset-0 z-30 flex items-center justify-center bg-scrim">

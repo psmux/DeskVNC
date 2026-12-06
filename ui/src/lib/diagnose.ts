@@ -40,7 +40,13 @@ export function isAuthFailure(reason: string): boolean {
     r.includes("legacy-tls-required") ||
     r.includes("legacy-tls-unavailable") ||
     r.includes("nla-refused") ||
-    r.includes("would not accept network level authentication")
+    r.includes("would not accept network level authentication") ||
+    // The host signs in with a password manager item and the item could
+    // not be fetched: the vault is locked, the item is gone, `bw` is not
+    // installed. Every one of those sentences says "password", and asking
+    // to be prompted is exactly wrong: a connect that prompts skips the
+    // vault, so Reconnect would never use the link again.
+    r.includes(PROVIDER_LINK)
   ) {
     return false;
   }
@@ -48,9 +54,43 @@ export function isAuthFailure(reason: string): boolean {
   return r.includes("auth") || r.includes("password") || r.includes("credential");
 }
 
+/** `commands::providers::LINK_ERROR`, the start of a failed vault lookup. */
+const PROVIDER_LINK = "password-manager-link";
+
+/**
+ * Is this a failure the person fixes outside the app and then tries again?
+ *
+ * A password manager item that could not be read. `isAuthFailure` is false
+ * for it on purpose, so that Reconnect does not ask for a password, and the
+ * core may report it with `can_retry: false`, which means "do not reconnect
+ * automatically". This says the button belongs there anyway, as the plain
+ * reconnect: the vault link is kept, and the item is simply asked for again.
+ */
+export function retriesWithoutPrompt(reason: string): boolean {
+  return reason.toLowerCase().includes(PROVIDER_LINK);
+}
+
 export function diagnose(reason: unknown): string {
   const text = typeof reason === "string" ? reason : "";
   const r = text.toLowerCase();
+  // Above everything, "cancel" included: what follows the symbol is the
+  // provider's own sentence, written for a person and shown as it is, and
+  // it routinely contains words the arms below would read as something else
+  // ("password" for a locked vault).
+  const linkAt = r.indexOf(PROVIDER_LINK);
+  if (linkAt >= 0) {
+    const detail = text.slice(linkAt + PROVIDER_LINK.length).replace(/^[:\s]+/, "").trim();
+    const sentence = detail ? detail[0].toUpperCase() + detail.slice(1) : "";
+    if (/is locked; unlock it/i.test(detail)) {
+      return `${sentence}, then reconnect.`;
+    }
+    return (
+      "This computer signs in with a login kept in a password manager, and " +
+      "it could not be read" +
+      (sentence ? `: ${sentence}` : "") +
+      (/[.!?]$/.test(sentence) ? "" : ".")
+    );
+  }
   // Ordered: "cancelled" must win over the generic auth match below, or
   // dismissing the password prompt would be reported as a failed login.
   if (r.includes("cancel")) return "Authentication was cancelled. Reconnect to try again.";
