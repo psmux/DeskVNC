@@ -13,7 +13,19 @@ const COMMANDS: [u8; 16] = [0, 0, 0, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 const MEDIA: i32 = 1010;
 const LAYOUT: i32 = 1105;
 const PORTS: &str = "0001000300000000170c00000001170d0000000100000000000000000000000000000000";
-const ANSWER: &str = "000200030000000000020003000000000000aabbccddee";
+const AUDIO: &[u8] = include_bytes!("fixtures/apple-avconference-audio.bplist");
+const AVC: &[u8] = include_bytes!("fixtures/apple-avconference-avc.bplist");
+const HEVC: &[u8] = include_bytes!("fixtures/apple-avconference-hevc.bplist");
+
+fn answer(audio: &[u8], video: &[u8]) -> Vec<u8> {
+    let mut body = vec![0, 2, 0, 3, 0, 0, 0, 0];
+    body.extend_from_slice(&(audio.len() as u16).to_be_bytes());
+    body.extend_from_slice(&(video.len() as u16).to_be_bytes());
+    body.extend_from_slice(&[0; 6]);
+    body.extend_from_slice(audio);
+    body.extend_from_slice(video);
+    body
+}
 const BUSY: &str = "00030003000000000000000100000001";
 
 fn record_peers() -> (RecordStream, RecordStream) {
@@ -128,7 +140,20 @@ async fn high_performance_waits_for_the_virtual_layout_and_ports_before_one_encr
         .contains(&0x44di32.to_be_bytes()));
     assert!(encodings.as_chunks::<4>().0.contains(&LAYOUT.to_be_bytes()));
 
-    let early = server_rectangle(&mut mac, &mut viewer, MEDIA, &hex::decode(ANSWER).unwrap()).await;
+    let early = server_rectangle(
+        &mut mac,
+        &mut viewer,
+        MEDIA,
+        &answer(
+            AUDIO,
+            if remote_video_hevc::available() {
+                HEVC
+            } else {
+                AVC
+            },
+        ),
+    )
+    .await;
     setup.observe(&early).unwrap();
     assert!(setup.agreement().is_none());
     let ports = server_rectangle(&mut mac, &mut viewer, MEDIA, &hex::decode(PORTS).unwrap()).await;
@@ -152,9 +177,10 @@ async fn high_performance_waits_for_the_virtual_layout_and_ports_before_one_encr
     let audio_end = 124 + audio_len;
     let video_at = audio_end + 92;
     assert_eq!(offer.len() - video_at, video_len);
-    let (audio_id, _) = inspect_offer_plist(&offer[124..audio_end], 8);
+    let (audio_id, audio_blob) = inspect_offer_plist(&offer[124..audio_end], 8);
     let (video_id, video_blob) = inspect_offer_plist(&offer[video_at..], 7);
     assert_eq!(audio_id, video_id);
+    assert!(audio_blob.windows(3).any(|b| b == [0x20, 0x80, 0x20])); // AAC-ELD mask 0x1000
     let (pt, tiles) = if remote_video_hevc::available() {
         (100, 4)
     } else {
@@ -188,6 +214,30 @@ async fn high_performance_waits_for_the_virtual_layout_and_ports_before_one_encr
     let current = setup.take_agreement().unwrap();
     assert!(previous.video.receive_master() != current.video.receive_master());
     assert!(previous.audio.send_master() != current.audio.send_master());
+}
+
+#[tokio::test]
+async fn malformed_media_answer_leaves_no_agreement_and_allows_compatibility_retry() {
+    let (mut viewer, mut mac) = record_peers();
+    let mut setup = MediaSetup::start(&mut viewer, &COMMANDS).await.unwrap();
+    client_message(&mut mac, 0x1d).await;
+    client_message(&mut mac, 2).await;
+    let ports = server_rectangle(&mut mac, &mut viewer, MEDIA, &hex::decode(PORTS).unwrap()).await;
+    setup.observe(&ports).unwrap();
+    let display = server_rectangle(&mut mac, &mut viewer, LAYOUT, &layout(true)).await;
+    setup.observe(&display).unwrap();
+    assert!(setup.send_offer(&mut viewer).await.unwrap());
+    let offer = client_message(&mut mac, 0x1c).await;
+    let audio_len = usize::from(u16::from_be_bytes([offer[6], offer[7]]));
+    let (_, video) = inspect_offer_plist(&offer[124 + audio_len + 92..], 7);
+    let reply = server_rectangle(&mut mac, &mut viewer, MEDIA, &answer(AUDIO, b"invalid")).await;
+    let error = setup.observe(&reply).unwrap_err();
+    if video.windows(2).any(|bytes| bytes == [0x08, 100]) {
+        assert!(matches!(error, VncError::AppleHevc(_)));
+    } else {
+        assert!(matches!(error, VncError::AppleMediaUnavailable(_)));
+    }
+    assert!(setup.agreement().is_none());
 }
 
 #[tokio::test]
@@ -420,4 +470,84 @@ async fn apple_display_info_is_bounded_and_leaves_the_following_rect_intact() {
             .await
             .is_err()
     );
+}
+
+#[test]
+fn avconference_answers_confirm_the_offered_codec_and_tile_layout() {
+    use vnc_core::apple::media::VideoProfile::{AvcPicture, HevcStrips};
+    let size = (3840, 2160);
+    HevcStrips.confirm_answer(AUDIO, HEVC, size).unwrap();
+    AvcPicture.confirm_answer(AUDIO, AVC, size).unwrap();
+    assert!(matches!(
+        HevcStrips.confirm_answer(AUDIO, AVC, size),
+        Err(VncError::AppleHevc(_))
+    ));
+    assert!(matches!(
+        AvcPicture.confirm_answer(AUDIO, HEVC, size),
+        Err(VncError::AppleMediaUnavailable(_))
+    ));
+    let cn = include_bytes!("fixtures/apple-avconference-comfort-noise.bplist");
+    assert!(matches!(
+        AvcPicture.confirm_answer(cn, AVC, size),
+        Err(VncError::AppleMediaUnavailable(_))
+    ));
+}
+
+fn wrapped_answer(message: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+    encoder.write_all(message).unwrap();
+    let mut dict = plist::Dictionary::new();
+    dict.insert(
+        "avcMediaStreamNegotiatorMediaBlob".into(),
+        plist::Value::Data(encoder.finish().unwrap()),
+    );
+    dict.insert(
+        "additionalMetadata".into(),
+        plist::Value::Array(vec![plist::Value::Boolean(true)]),
+    );
+    let mut bytes = vec![];
+    plist::Value::Dictionary(dict)
+        .to_writer_binary(&mut bytes)
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn avconference_bounds_and_validates_the_returned_settings() {
+    use vnc_core::apple::media::VideoProfile::AvcPicture;
+    let size = (1920, 1080);
+    let codec = [26, 2, 8, 123];
+    let check = |extra: &[u8]| {
+        let mut message = vec![42, (codec.len() + extra.len()) as u8];
+        message.extend(codec);
+        message.extend(extra);
+        AvcPicture.confirm_answer(AUDIO, &wrapped_answer(&message), size)
+    };
+    check(&[32, 128, 15, 40, 184, 8, 48, 1, 80, 2]).unwrap();
+    for extra in [&[48, 4][..], &[32, 128, 16], &[40, 0]] {
+        assert!(matches!(
+            check(extra),
+            Err(VncError::AppleMediaUnavailable(_))
+        ));
+    }
+    for extra in [
+        &[48, 1, 48, 1][..],
+        &[32, 128],
+        &[82, 5, 0],
+        &[0],
+        &[255; 10],
+    ] {
+        assert!(matches!(check(extra), Err(VncError::Protocol(_))));
+    }
+    for bytes in [
+        &[][..],
+        &AVC[..AVC.len() - 10],
+        &wrapped_answer(&vec![0; 65537]),
+    ] {
+        assert!(matches!(
+            AvcPicture.confirm_answer(AUDIO, bytes, size),
+            Err(VncError::Protocol(_))
+        ));
+    }
 }

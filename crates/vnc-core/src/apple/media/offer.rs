@@ -132,12 +132,12 @@ fn property_list(mode: u64, call_id: &str, description: Fields) -> Result<Vec<u8
 
 fn audio_description(ssrc: u32) -> Fields {
     let mut stream = Fields::default();
-    // Field 4 is the observed payload mask, including AAC-ELD (101).
+    // Offer only the audio codec the receiver implements: AAC-ELD (PT 101).
     stream.numbers(&[
         (1, u64::from(ssrc)),
         (2, 0),
         (3, 0),
-        (4, 0x5e7f),
+        (4, 0x1000),
         (5, 0),
         (6, 0),
     ]);

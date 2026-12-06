@@ -395,7 +395,8 @@ rollover, replay rejection and tampering.
 It checks the ServerInit command bitmap before requesting one SDR virtual
 display, sends `SetDisplayConfiguration` before `SetEncodings`, and waits for
 both the virtual layout and the UDP port announcement. It writes one
-`0x1c` offer and keeps the framed AVConference answer for the media session.
+`0x1c` offer. Before starting the receiver it checks the AVConference audio
+capability, video payload, tile count and any dimensions in the answer.
 The contract fixture runs this exchange against an encrypted mock peer. The
 GPUI host editor offers Auto and Standard beside the VNC address. Auto is the default for new profiles and Quick Connect. It tries High Performance on a direct Apple connection with a compatible encrypted login. A missing capability, rejected offer or unavailable UDP stream can trigger one fresh Standard connection with the negotiated login method. Saved profiles retain their previous preference. Production binds
 both UDP legs to the same local and peer addresses as the authenticated TCP
@@ -407,7 +408,7 @@ connection. Media keys and replay state belong to that session.
 | Display and port order | Record captures show the display configuration first. The 4K backing, 1920×1080 logical mode and UDP announcement were observed on a physical Mac. The Mac returned the virtual layout only after DeskVNC advertised DisplayInfo (0x44d) alongside DisplayLayout (0x451). |
 | Encryption | The offer contains both directions' SRTP keys. DeskVNC writes it through the Apple record stream, including when a native viewer would use a cleartext session. |
 | Offer profile | After a local hardware decode probe, the viewer offers HEVC PT 100 with four strips. Other clients offer H.264 PT 123 with one picture. Each offer includes the audio leg. A rejected HEVC configuration or a sustained failure to produce a display can retry once with AVC on a fresh encrypted connection. |
-| Answer and media lifetime | DeskVNC checks answer framing, authenticates the video source, sends SRTCP receiver reports on both legs and requests an IDR after loss. A new port announcement requires fresh layout confirmation and new keys. Contract tests exercise repeated negotiation. A startup deadline covers missing ports, answer or first picture. |
+| Answer and media lifetime | DeskVNC checks answer framing, authenticates the video source, sends SRTCP receiver reports on both legs and requests an IDR after loss. A new port announcement requires fresh layout confirmation and new keys. Contract tests exercise repeated negotiation. A startup deadline covers missing ports, answer or first picture. Afterward, authenticated video RTP and SRTCP reports drive a separate timeout. A brief interruption can recover with a picture request. Sustained video loss reaches Standard in Auto. |
 
 The original Windows `remote-bench apple-media --profile <saved-host>` measurements used the pinned
 Apple RSA/SRP profile in view-only mode and OpenH264. The physical Mac sent a single 3840×2160 SDR stream whose

@@ -229,7 +229,7 @@ fn rtp_payload_start(packet: &[u8]) -> Result<usize, SrtpError> {
 /// Authenticate RTCP reports using the remote-to-local master key and a
 /// replay window independent of the corresponding RTP packets.
 pub struct SrtcpReceiver {
-    ssrc: u32,
+    ssrc: Option<u32>,
     keys: Keys,
     replay: ReplayWindow,
 }
@@ -237,10 +237,23 @@ pub struct SrtcpReceiver {
 impl SrtcpReceiver {
     pub fn new(master: &[u8; 46], ssrc: u32) -> Self {
         Self {
-            ssrc,
+            ssrc: Some(ssrc),
             keys: Keys::derive(master, 3),
             replay: ReplayWindow::default(),
         }
+    }
+
+    /// Bind to the first successfully authenticated and framed report.
+    pub fn discover(master: &[u8; 46]) -> Self {
+        Self {
+            ssrc: None,
+            keys: Keys::derive(master, 3),
+            replay: ReplayWindow::default(),
+        }
+    }
+
+    pub fn source(&self) -> Option<u32> {
+        self.ssrc
     }
 
     pub fn open<'a>(&mut self, datagram: &'a mut [u8]) -> Result<&'a [u8], SrtpError> {
@@ -251,7 +264,8 @@ impl SrtcpReceiver {
         let packet_len = authenticated.len() - 4;
         let trailer = read_u32(&authenticated[packet_len..]);
         let index = u64::from(trailer & !RTCP_ENCRYPTED);
-        if read_u32(&authenticated[4..8]) != self.ssrc {
+        let source = read_u32(&authenticated[4..8]);
+        if self.ssrc.is_some_and(|expected| expected != source) {
             return Err(SrtpError::WrongSource);
         }
         self.replay.check(index)?;
@@ -261,10 +275,11 @@ impl SrtcpReceiver {
             .map_err(|_| SrtpError::Authentication)?;
         let packet = &mut authenticated[..packet_len];
         if trailer & RTCP_ENCRYPTED != 0 {
-            self.keys.crypt(self.ssrc, index, &mut packet[8..]);
+            self.keys.crypt(source, index, &mut packet[8..]);
         }
-        self.replay.accept(index);
         validate_rtcp(packet)?;
+        self.ssrc = Some(source);
+        self.replay.accept(index);
         Ok(packet)
     }
 }

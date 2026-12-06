@@ -13,9 +13,8 @@ pub struct MediaPorts {
     pub video: NonZeroU16,
 }
 
-/// A framed answer to the single-display offer. Until the AVConference
-/// answer and corresponding streams are verified, this does not imply that
-/// either UDP leg is running.
+/// A confirmed single-display media format. UDP liveness and the first
+/// decoded picture are established separately.
 pub struct MediaAgreement {
     pub hevc: bool,
     pub ports: MediaPorts,
@@ -225,6 +224,18 @@ impl MediaSetup {
                         hevc,
                         ..
                     } = *offer;
+                    let profile = if hevc {
+                        super::VideoProfile::HevcStrips
+                    } else {
+                        super::VideoProfile::AvcPicture
+                    };
+                    profile
+                        .confirm_answer(audio, video, display.backing)
+                        .map_err(|error| match error {
+                            VncError::Protocol(reason) if hevc => VncError::AppleHevc(reason),
+                            VncError::Protocol(reason) => VncError::AppleMediaUnavailable(reason),
+                            error => error,
+                        })?;
                     self.state = State::Answered(Box::new(MediaAgreement {
                         hevc,
                         ports,

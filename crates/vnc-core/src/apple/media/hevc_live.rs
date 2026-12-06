@@ -40,6 +40,10 @@ impl HevcVideo {
         self.displayed
     }
 
+    pub fn first_source(&self) -> Option<u32> {
+        self.strips.first_source()
+    }
+
     pub fn refresh(&mut self) {
         self.worker.invalidate();
         self.displayed = false;
@@ -93,9 +97,9 @@ impl HevcVideo {
         data: &mut [u8],
         rate: &mut super::AppleRateFeedback,
         elapsed: Duration,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(ssrc) = data.get(8..12) else {
-            return Ok(());
+            return Ok(false);
         };
         let source = u32::from_be_bytes(ssrc.try_into().unwrap());
         // Unauthenticated sources cannot claim a slot. The replay counter for
@@ -105,15 +109,16 @@ impl HevcVideo {
             .iter()
             .position(|r| r.source() == Some(source))
             .or_else(|| self.receivers.iter().position(|r| r.source().is_none()));
-        let Some(index) = index else { return Ok(()) };
+        let Some(index) = index else { return Ok(false) };
         let Ok(packet) = self.receivers[index].open(data) else {
-            return Ok(());
+            return Ok(false);
         };
         let timestamp = packet.timestamp;
         rate.received(timestamp, elapsed);
         let synced = !self.strips.needs_keyframe();
         let strip = self.strips.push(source, packet);
-        self.submit(strip, synced)
+        self.submit(strip, synced)?;
+        Ok(true)
     }
 
     pub fn backpressured(&self) -> bool {

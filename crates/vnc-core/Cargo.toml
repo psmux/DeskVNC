@@ -17,7 +17,7 @@ tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 flate2 = { workspace = true }
-plist = { version = "1", default-features = false }
+plist = { version = "1", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 # The live input test saves the session's picture as a PNG for a person to check.
 image = { workspace = true }
 remote-video-hevc = { path = "../remote-video-hevc" }
