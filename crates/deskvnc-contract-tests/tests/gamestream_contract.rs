@@ -87,7 +87,9 @@ fn check_pixels(pixels: &[u8], size: (u16, u16), red: bool) {
     assert_eq!(pixels.len(), usize::from(size.0) * usize::from(size.1) * 4);
     let channel = if red { 0 } else { 2 };
     assert!(pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .all(|p| p[channel] > 180 && p[2 - channel] < 60 && p[3] == 255));
 }
 
