@@ -62,6 +62,11 @@
     "allow-unlock-credentials",
     "allow-credential-status",
 
+    "allow-secret-providers",
+    "allow-unlock-secret-provider",
+    "allow-lock-secret-provider",
+    "allow-search-secret-provider",
+
     "allow-start-discovery",
     "allow-stop-discovery",
     "allow-scan-network",

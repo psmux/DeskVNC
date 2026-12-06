@@ -1,5 +1,6 @@
 /** Small shared UI primitives: toasts, context menu, empty state, skeletons, dialog shell. */
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -269,6 +270,105 @@ export function TileSkeleton(): ReactNode {
 
 // -------------------------------------------------------------- dialog shell
 
+/**
+ * The modals that are open and answering the keyboard, oldest first.
+ *
+ * Each listens on the window in the capture phase, so with two open (the
+ * master password dialog over the host editor) one Escape reached both and
+ * closed the editor too, with whatever had been typed into it.
+ * `stopPropagation` does not stop a second listener on the same target. Only
+ * the modal opened last, the one on top, answers.
+ *
+ * Each is the number it was given when it was first rendered, see
+ * `useModalLayer`.
+ */
+const openDialogs: number[] = [];
+let modalsOpened = 0;
+
+/**
+ * The Escapes a modal has already answered.
+ *
+ * Being on top is not enough on its own. React can commit the close between
+ * two listeners on the window, and by the time the second one runs the modal
+ * that was underneath is the one on top and would close as well.
+ */
+const answeredEscapes = new WeakSet<Event>();
+
+/**
+ * Put a modal on the stack while `active`. The function it returns says
+ * whether that modal is the one on top right now.
+ *
+ * `Dialog` uses it, and so does a modal that is not a `Dialog` and has an
+ * Escape listener of its own (Preferences): off the stack, such a modal and
+ * a dialog opened over it both answered the one Escape.
+ */
+export function useModalLayer(active: boolean): () => boolean {
+  // Its place is decided when it is first rendered, not when the effect
+  // below runs. Effects run child first, so a dialog rendered inside a modal
+  // would go on the stack underneath it; and a dialog whose pane lost the
+  // focus and got it back would return on top of one opened after it.
+  const [order] = useState(() => ++modalsOpened);
+  useEffect(() => {
+    if (!active) return;
+    const above = openDialogs.findIndex((other) => other > order);
+    openDialogs.splice(above < 0 ? openDialogs.length : above, 0, order);
+    return () => {
+      const at = openDialogs.indexOf(order);
+      if (at >= 0) openDialogs.splice(at, 1);
+    };
+  }, [active, order]);
+  return useCallback(() => openDialogs[openDialogs.length - 1] === order, [order]);
+}
+
+/**
+ * Take an Escape for the modal on top. False when another modal already
+ * took this one, in which case the caller leaves it alone.
+ */
+export function claimEscape(e: KeyboardEvent): boolean {
+  if (answeredEscapes.has(e)) return false;
+  answeredEscapes.add(e);
+  return true;
+}
+
+/**
+ * Whether an Escape belongs to a modal rather than to what is under it.
+ *
+ * For the capture-phase Escape listeners that are not modals themselves: a
+ * disconnected session closes its window on Escape, and with the master
+ * password dialog open over it one Escape closed both, taking the Reconnect
+ * button away from somebody who had only meant to dismiss the dialog. True
+ * while a modal is open (this listener ran first) and for an Escape a modal
+ * has just answered (it ran second, and the stack is already empty).
+ */
+export function escapeIsForModal(e: KeyboardEvent): boolean {
+  return openDialogs.length > 0 || answeredEscapes.has(e);
+}
+
+/**
+ * Escape for a panel that closes on it: the file panel and the toolbar
+ * terminal. `onEscape` runs for an Escape pressed while `active` (the pane is
+ * the one in use) and not meant for a modal open over the panel.
+ *
+ * One hook for both panels, so that the rule is in one place and is what the
+ * tests exercise. It asks whether a dialog is open, so that one Escape closes
+ * the master password dialog and not the panel under it as well.
+ */
+export function usePanelEscape(active: boolean, onEscape: (e: KeyboardEvent) => void): void {
+  // The latest handler, read when the key arrives, so that a panel whose
+  // handler changes every render does not re-register on every render.
+  const handler = useRef(onEscape);
+  handler.current = onEscape;
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== "Escape" || escapeIsForModal(e)) return;
+      handler.current(e);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active]);
+}
+
 export function Dialog({
   title,
   onClose,
@@ -307,10 +407,14 @@ export function Dialog({
     target?.focus();
   }, [initialFocusSelector, owns]);
 
+  const onTop = useModalLayer(owns);
+
   useEffect(() => {
     if (!owns) return;
     const onKey = (e: KeyboardEvent): void => {
+      if (!onTop()) return;
       if (e.key === "Escape") {
+        if (!claimEscape(e)) return;
         e.stopPropagation();
         onClose();
       }
@@ -333,7 +437,7 @@ export function Dialog({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, owns]);
+  }, [onClose, owns, onTop]);
 
   const style: CSSProperties = { width, maxWidth: "calc(100vw - 32px)" };
 

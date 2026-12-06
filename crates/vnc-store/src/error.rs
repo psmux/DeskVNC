@@ -59,4 +59,13 @@ pub enum Error {
 
     #[error("could not determine the application data directory")]
     NoDataDir,
+
+    #[error("{provider} is locked; unlock it to use the passwords it holds")]
+    ProviderLocked { provider: String },
+
+    #[error("{provider}: {message}")]
+    Provider { provider: String, message: String },
+
+    #[error("this version of the app knows no password manager called {0:?}")]
+    UnknownProvider(String),
 }

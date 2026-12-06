@@ -461,7 +461,10 @@ fn hello(ctx: &Ctx, peer: &mut Peer, params: &Value) -> Result<Value, RpcError> 
 }
 
 /// Whether a saved host will connect without asking: its own password, or a
-/// saved credential it names that fits its protocol and holds a secret.
+/// saved credential it names that fits its protocol and holds a secret or is
+/// kept in a password manager. Only this boolean is sent; which item a
+/// credential is kept in is not. A locked password manager still fails that
+/// connect, since an agent cannot unlock one.
 fn credential_stored(
     host: &vnc_store::HostProfile,
     shared: &[vnc_store::CredentialProfile],
@@ -469,7 +472,9 @@ fn credential_stored(
     host.has_password
         || host.credential_id.as_deref().is_some_and(|id| {
             shared.iter().any(|c| {
-                c.id == id && c.has_secret && host.protocol_kind().is_some_and(|k| c.fits(k))
+                c.id == id
+                    && (c.has_secret || c.vault.is_some())
+                    && host.protocol_kind().is_some_and(|k| c.fits(k))
             })
         })
 }
@@ -2935,6 +2940,58 @@ mod tests {
             !stored("Boundary"),
             "a credential that does not fit counts for nothing"
         );
+    }
+
+    /// A credential kept in a password manager counts as stored, and the
+    /// listing names neither the item's id nor its name.
+    #[tokio::test]
+    async fn the_host_list_counts_a_vault_credential_as_stored_and_names_nothing() {
+        let fx = fixture();
+        let item_id = "0e9a1c2e-1111-4222-8333-444455556666";
+        let cred = vnc_store::CredentialProfile {
+            name: "vault-cred-name-sentinel".into(),
+            vault: Some(vnc_store::VaultRef {
+                provider: "bitwarden".into(),
+                item_id: item_id.into(),
+                item_name: Some("vault-item-name-sentinel".into()),
+            }),
+            ..Default::default()
+        };
+        fx.ctx.store.save_credential(&cred).unwrap();
+        let host = vnc_store::HostProfile {
+            friendly_name: "In vault".into(),
+            address: "192.0.2.12".into(),
+            port: 22,
+            protocol: "ssh".into(),
+            credential_id: Some(cred.id.clone()),
+            ..Default::default()
+        };
+        fx.ctx.store.save_host(&host).unwrap();
+
+        let Ok(listed) = hosts_list(&fx.ctx).await else {
+            panic!("hosts.list failed");
+        };
+        let text = listed.to_string();
+        for sentinel in [
+            "vault-cred-name-sentinel",
+            "vault-item-name-sentinel",
+            "bitwarden",
+            item_id,
+            &cred.id,
+        ] {
+            assert!(
+                !text.contains(sentinel),
+                "hosts.list leaked {sentinel}: {text}"
+            );
+        }
+        let entry = listed["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["label"] == "In vault")
+            .unwrap()
+            .clone();
+        assert_eq!(entry["credentialStored"], true);
     }
 
     /// A sidecar with a map behind it instead of a machine.

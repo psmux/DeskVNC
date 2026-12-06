@@ -42,9 +42,13 @@ import {
 import { MOCK_LOCAL_KEYS, useMockData } from "../lib/mock";
 import { portOnProtocolChange, portWasTouched, vncTakesUsername } from "../lib/hostDraft";
 import { parseConnectTarget } from "../lib/address";
+import { addressFromItem, type VaultItem, type VaultNear, type VaultRef } from "../lib/secretProviders";
+import { providerName } from "../lib/providerStore";
+import { VaultItemPicker, useProviders } from "./PasswordSource";
 import {
   blankSavedCredential,
   credentialFits,
+  credentialLabel,
   credentialsFor,
   describeCredential,
   listSavedCredentials,
@@ -611,7 +615,7 @@ export function HostDialog({
               <option value="">{t("Enter for this host only")}</option>
               {offered.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name}
+                  {credentialLabel(c)}
                 </option>
               ))}
               <option value={NEW_CREDENTIAL}>{t("New saved credential…")}</option>
@@ -1079,11 +1083,35 @@ export function HostDialog({
           <SavedCredentialDialog
             initial={blankSavedCredential(d.protocol === "ssh" && ssh.auth === "key-file" ? "ssh-key" : "password")}
             protocol={d.protocol}
+            // The host being edited, so a password manager lists its logins
+            // before anything is typed. With no address yet there is nothing
+            // to match, and the search waits for a name.
+            // The Port box keeps whatever is typed in it, and a port outside
+            // 1-65535 would make every search fail, so it goes as unknown.
+            near={
+              parsed.ok
+                ? {
+                    address: parsed.target.address,
+                    port: Number.isInteger(d.port) && d.port >= 1 && d.port <= 65535 ? d.port : null,
+                  }
+                : null
+            }
             onClose={() => setCreating(false)}
-            onSaved={(c) => {
+            onSaved={(c, picked) => {
               setCreating(false);
               setSaved((prev) => [...prev.filter((x) => x.id !== c.id), c]);
-              set({ credentialId: c.id });
+              const patch: Partial<HostDraft> = { credentialId: c.id };
+              // A host with no address yet takes the picked item's. One
+              // already typed is left alone, and the protocol never changes.
+              const at = picked && !d.address.trim() ? addressFromItem(picked, d.protocol) : null;
+              if (at) {
+                patch.address = at.address;
+                if (at.port !== null) {
+                  patch.port = at.port;
+                  patch.portTouched = true;
+                }
+              }
+              set(patch);
             }}
           />
         ) : null}
@@ -2077,26 +2105,56 @@ function Field({
  * an SSH key file with its passphrase. The secret is write only, like every
  * password box in this app: an empty box keeps what is saved.
  *
+ * A user name and password can instead be kept in a password manager
+ * ("Stored in"): then DeskVNC keeps only which item it is, and reads the
+ * login from the item each time a host connects.
+ *
  * Used from the host editor ("New saved credential…") and from Preferences.
- * `protocol`, from the editor, limits the kinds to what that host can use.
+ * `protocol`, from the editor, limits the kinds to what that host can use,
+ * and `near`, the host's address, lets a password manager list its logins
+ * first. `onSaved` is also given the item picked, if any, so the editor can
+ * fill an empty address from it.
  */
 export function SavedCredentialDialog({
   initial,
   protocol,
+  near,
   onSaved,
   onClose,
 }: {
   initial: SavedCredential;
   protocol?: ProtocolKind;
-  onSaved: (c: SavedCredential) => void;
+  near?: VaultNear | null;
+  onSaved: (c: SavedCredential, picked: VaultItem | null) => void;
   onClose: () => void;
 }): ReactNode {
   const [c, setC] = useState<SavedCredential>(initial);
   const [secret, setSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const providers = useProviders();
+  // Where the user name and password are kept: "" for DeskVNC, else a
+  // password manager's id.
+  const [store, setStore] = useState<string>(initial.vault?.provider ?? "");
+  const [vault, setVault] = useState<VaultRef | null>(initial.vault ?? null);
+  const [picked, setPicked] = useState<VaultItem | null>(null);
+  // The name last filled in from a picked item, so picking another replaces
+  // it, and a name the user typed is never replaced.
+  const [autoName, setAutoName] = useState<string | null>(null);
   const editing = initial.createdAt > 0;
   const isKey = c.kind === "ssh-key";
+  const inVault = store !== "";
+  const storeName = providers.find((p) => p.id === store)?.name ?? providerName(store);
+  // Offered for a password only (a key stays in DeskVNC), and only when
+  // there is a password manager, or the credential is already kept in one.
+  const showStore = c.kind === "password" && (providers.length > 0 || Boolean(initial.vault));
+  const stores: ReadonlyArray<readonly [string, string]> = [
+    ["", "DeskVNC"],
+    ...providers.map((p) => [p.id, p.name] as const),
+    ...(initial.vault && !providers.some((p) => p.id === initial.vault?.provider)
+      ? [[initial.vault.provider, t("{provider} (not available)", { provider: providerName(initial.vault.provider) })] as const]
+      : []),
+  ];
   const kinds: ReadonlyArray<readonly [SavedCredentialKind, string]> = [
     ["password", t("User name and password")],
     ["ssh-key", t("SSH key")],
@@ -2105,6 +2163,11 @@ export function SavedCredentialDialog({
   const patch = (p: Partial<SavedCredential>): void => setC((prev) => ({ ...prev, ...p }));
 
   const save = async (): Promise<void> => {
+    // The item first: picking it fills in the name.
+    if (inVault && !vault) {
+      setError(t("Choose the {provider} item to sign in with.", { provider: storeName }));
+      return;
+    }
     if (!c.name.trim()) {
       setError(t("Give it a name, so you can find it in the list."));
       return;
@@ -2115,13 +2178,26 @@ export function SavedCredentialDialog({
     }
     setBusy(true);
     try {
-      const { saved, outcome } = await saveSavedCredential(
-        { ...c, name: c.name.trim(), domain: isKey ? null : c.domain },
-        secret,
-      );
+      if (inVault && vault) {
+        // Only which item it is: no user name, no domain, and no secret.
+        const local: SavedCredential = {
+          ...c,
+          name: c.name.trim(),
+          kind: "password",
+          vault,
+          username: null,
+          domain: null,
+          keyPath: null,
+        };
+        const { saved } = await saveSavedCredential(local, "");
+        onSaved(saved ?? { ...local, hasSecret: false }, picked);
+        return;
+      }
+      const local: SavedCredential = { ...c, name: c.name.trim(), vault: null, domain: isKey ? null : c.domain };
+      const { saved, outcome } = await saveSavedCredential(local, secret);
       // A locked store keeps the secret and writes it on unlock; the row is
       // already saved, so the picker can use it now.
-      onSaved(saved ?? { ...c, hasSecret: c.hasSecret || Boolean(secret) });
+      onSaved(saved ?? { ...local, hasSecret: c.hasSecret || Boolean(secret) }, null);
       if (outcome === "waiting-for-unlock") setError(null);
     } catch (err) {
       setError(String(err));
@@ -2162,7 +2238,15 @@ export function SavedCredentialDialog({
                     "flex-1 rounded-sm px-3 py-1.5 text-sm",
                     c.kind === k ? "bg-accent/12 font-medium text-accent" : "text-secondary hover:text-primary",
                   )}
-                  onClick={() => patch({ kind: k })}
+                  onClick={() => {
+                    patch({ kind: k });
+                    // A key is kept in DeskVNC only.
+                    if (k === "ssh-key") {
+                      setStore("");
+                      setVault(null);
+                      setPicked(null);
+                    }
+                  }}
                 >
                   {label}
                 </button>
@@ -2170,6 +2254,62 @@ export function SavedCredentialDialog({
             </div>
           </Field>
         ) : null}
+        {showStore ? (
+          <Field label={t("Stored in")}>
+            <div className="flex gap-1 rounded-md border border-subtle p-0.5" role="radiogroup" aria-label={t("Credential storage")}>
+              {stores.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={store === id}
+                  className={classNames(
+                    "flex-1 rounded-sm px-3 py-1.5 text-sm",
+                    store === id ? "bg-accent/12 font-medium text-accent" : "text-secondary hover:text-primary",
+                  )}
+                  onClick={() => {
+                    setStore(id);
+                    // An item of one password manager is no item of another.
+                    if (id !== "" && vault && vault.provider !== id) {
+                      setVault(null);
+                      setPicked(null);
+                    }
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </Field>
+        ) : null}
+        {inVault ? (
+          <div className="space-y-1.5">
+            <VaultItemPicker
+              provider={store}
+              value={vault}
+              near={near}
+              onPick={(ref, item) => {
+                setVault(ref);
+                setPicked(item);
+                if (!c.name.trim() || c.name === autoName) {
+                  patch({ name: item.name });
+                  setAutoName(item.name);
+                }
+              }}
+              onClear={() => {
+                setVault(null);
+                setPicked(null);
+              }}
+            />
+            <p className="text-xs text-tertiary">
+              {t("The user name and password are read from {provider} each time you connect. DeskVNC keeps neither.", {
+                provider: storeName,
+              })}
+              {initial.hasSecret && !initial.vault ? ` ${t("Saving removes the password DeskVNC kept for it.")}` : null}
+            </p>
+          </div>
+        ) : (
+          <>
         <div className={isKey ? "" : "grid grid-cols-2 gap-3"}>
           <Field
             label={t("User name")}
@@ -2220,6 +2360,8 @@ export function SavedCredentialDialog({
             onChange={(e) => setSecret(e.target.value)}
           />
         </Field>
+          </>
+        )}
         {error ? (
           <p className="text-xs text-danger" role="alert">
             {error}

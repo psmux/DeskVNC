@@ -22,6 +22,7 @@ import {
   type Transfer,
 } from "../hooks/useFiles";
 import { usePaneVisible } from "./Pane";
+import { usePanelEscape } from "./primitives";
 import { pickLocalDirectory, pickLocalFiles } from "../lib/tauri";
 import { classNames, fingerprintMnemonic } from "../lib/util";
 import {
@@ -101,22 +102,19 @@ export function FilePanel({ files, hostName, onClose }: FilePanelProps): ReactNo
   // pane: the listener is on `window`, so neither hiding the pane nor sitting
   // beside the pane in use reaches it, and it would otherwise answer an Escape
   // meant for whichever session the user is actually working in.
-  useEffect(() => {
-    if (!owns) return;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== "Escape") return;
-      if (renaming || creating || confirmDelete) {
-        setRenaming(null);
-        setCreating(null);
-        setConfirmDelete(null);
-        e.stopPropagation();
-        return;
-      }
-      onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, owns, renaming, creating, confirmDelete]);
+  //
+  // An Escape for a dialog open over this panel (the master password dialog
+  // over a session) is the dialog's; `usePanelEscape` leaves those alone.
+  usePanelEscape(owns, (e) => {
+    if (renaming || creating || confirmDelete) {
+      setRenaming(null);
+      setCreating(null);
+      setConfirmDelete(null);
+      e.stopPropagation();
+      return;
+    }
+    onClose();
+  });
 
   const activePane = focused === "local" ? files.local : files.remote;
   const canTransfer = conn.state === "connected";
