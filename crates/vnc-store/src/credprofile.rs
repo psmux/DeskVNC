@@ -340,6 +340,17 @@ pub fn save_credential_profile(
         if v.provider.trim().is_empty() || v.item_id.trim().is_empty() {
             return Err(Error::InvalidData(VAULT_NEEDS_ITEM.into()));
         }
+        // The row is written by the webview, so what it names is checked
+        // here: a provider this build ships, and exactly one of its item ids
+        // (for Bitwarden a word would be a search by name at connect).
+        let entry = crate::catalog_entry(v.provider.trim())
+            .ok_or_else(|| Error::UnknownProvider(v.provider.trim().to_string()))?;
+        if !(entry.valid_item_id)(v.item_id.trim()) {
+            return Err(Error::InvalidData(format!(
+                "that is not a {} item id",
+                entry.name
+            )));
+        }
         row.username = None;
         row.domain = None;
         row.key_path = None;
@@ -361,17 +372,26 @@ pub fn save_credential_profile(
     } else if row.created_at <= 0 {
         row.created_at = now_ts();
     }
-    // The old password goes before the row says it is in a vault, so a failure
-    // here (the encrypted file is locked) leaves both exactly as they were,
-    // rather than a row that points at a vault and an orphan secret.
-    if in_vault && existing.as_ref().is_some_and(|e| e.has_secret) {
-        match creds.delete(&account) {
-            Ok(()) => {}
-            Err(Error::Locked) => return Err(Error::InvalidData(VAULT_MOVE_WHILE_LOCKED.into())),
-            Err(e) => return Err(e),
+    let drop_old_secret = in_vault && existing.as_ref().is_some_and(|e| e.has_secret);
+    // A locked encrypted file could not remove the old password, so the move
+    // is refused before anything changes.
+    if drop_old_secret && creds.is_locked() {
+        return Err(Error::InvalidData(VAULT_MOVE_WHILE_LOCKED.into()));
+    }
+    // The row first: a save that fails leaves the old password where it was,
+    // still the credential's, rather than deleted with nothing pointing
+    // elsewhere.
+    store.save_credential(&row)?;
+    if drop_old_secret {
+        // The row now says the vault; the old password is only an orphan.
+        // Not being able to remove it is still said, so it is not left
+        // behind unnoticed.
+        if let Err(e) = creds.delete(&account) {
+            return Err(Error::InvalidData(format!(
+                "the credential now uses the password manager, but the password DeskVNC kept for it could not be removed: {e}"
+            )));
         }
     }
-    store.save_credential(&row)?;
     if !in_vault {
         if kind_changed && secret.is_none() {
             creds.delete(&account)?;
@@ -1010,6 +1030,64 @@ mod tests {
         );
         creds.unlock(&master).unwrap();
         assert_eq!(secret_of(&creds, &saved.id).as_deref(), Some("pw"));
+    }
+
+    /// The row is written before the old password is removed, so a save
+    /// that fails loses nothing.
+    #[test]
+    fn a_move_to_a_vault_that_fails_to_save_keeps_the_password() {
+        let (dir, store, creds) = stores();
+        let saved = save_credential_profile(&store, &creds, &admin(), Some("pw")).unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("deskvnc.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON credentials
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+        let moved = CredentialProfile {
+            vault: Some(item()),
+            ..saved.clone()
+        };
+        assert!(save_credential_profile(&store, &creds, &moved, None).is_err());
+        assert_eq!(store.get_credential(&saved.id).unwrap(), Some(saved.clone()));
+        assert_eq!(secret_of(&creds, &saved.id).as_deref(), Some("pw"));
+    }
+
+    /// What a vault credential names comes from the webview: a provider this
+    /// build ships, and exactly one of its item ids.
+    #[test]
+    fn a_vault_credential_names_a_known_provider_and_a_real_item_id() {
+        let (_dir, store, creds) = stores();
+        let unknown = CredentialProfile {
+            vault: Some(VaultRef {
+                provider: "keepass".into(),
+                ..item()
+            }),
+            ..in_vault()
+        };
+        assert!(matches!(
+            save_credential_profile(&store, &creds, &unknown, None),
+            Err(Error::UnknownProvider(_))
+        ));
+        for bad in [
+            "github",
+            "--session",
+            "0e9a1c2e111142228333444455556666",
+            "{0e9a1c2e-1111-4222-8333-444455556666}",
+        ] {
+            let named = CredentialProfile {
+                vault: Some(VaultRef {
+                    item_id: bad.into(),
+                    ..item()
+                }),
+                ..in_vault()
+            };
+            let err = save_credential_profile(&store, &creds, &named, None)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("not a Bitwarden item id"), "{bad}: {err}");
+        }
+        assert!(store.list_credentials().unwrap().is_empty());
     }
 
     #[test]

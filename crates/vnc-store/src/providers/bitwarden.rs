@@ -21,29 +21,88 @@
 //! Every call passes `--nointeraction`, so a `bw` that wants to ask a
 //! question fails with a message instead of waiting on a prompt nobody can
 //! see.
+//!
+//! The program run is the one pinned in the provider's config when the
+//! person added it, never one found on `PATH` at run time, and it runs with
+//! an environment built from an allowlist ([`ENV_ALLOWLIST`]), so a
+//! `BW_SESSION` exported before DeskVNC started, a `NODE_OPTIONS` that loads
+//! a script into `node`, or anything else in the app's environment never
+//! reaches it.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use zeroize::Zeroizing;
 
 use super::{
-    ProviderState, ProviderStatus, SecretProvider, VaultItem, VaultLogin, VaultTarget, MAX_TARGETS,
+    ProviderConfig, ProviderState, ProviderStatus, SecretProvider, UnlockField, UnlockFieldKind,
+    UnlockInput, UnlockPrompt, VaultItem, VaultLogin, VaultTarget, MAX_TARGETS,
 };
 use crate::{Error, Result};
 
-const NAME: &str = "Bitwarden";
+/// The id a credential stores for a Bitwarden item.
+pub(crate) const ID: &str = "bitwarden";
+pub(crate) const NAME: &str = "Bitwarden";
+/// The one box of the unlock dialog.
+pub(crate) const MASTER_PASSWORD_FIELD: &str = "master-password";
 const PASSWORD_ENV: &str = "DESKVNC_BW_PASSWORD";
 const SESSION_ENV: &str = "BW_SESSION";
-/// Set to the full path of `bw` when it is somewhere the search below does
-/// not look.
-const PROGRAM_ENV: &str = "DESKVNC_BW";
 /// Bitwarden's cipher type for a login. Cards, identities and notes have no
 /// password to sign in with.
 const LOGIN_TYPE: u64 = 1;
+
+/// The variables of the app's environment a `bw` child gets, when set. Every
+/// other one is dropped. `PATH` is not here; it is built by [`child_path`].
+///
+/// What `bw` (a `node` program) needs to find its data, its temporary files
+/// and its language, on each platform; the proxy settings and the extra CA
+/// file a self hosted server behind a company proxy needs; and the Windows
+/// variables `cmd.exe` needs to run `bw.cmd` at all. Nothing that changes
+/// what code runs (`NODE_OPTIONS`, `NODE_PATH`) and nothing that carries a
+/// session (`BW_SESSION`, `BW_CLIENTSECRET`).
+const ENV_ALLOWLIST: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "BITWARDENCLI_APPDATA_DIR",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "NODE_EXTRA_CA_CERTS",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "HOMEDRIVE",
+    "HOMEPATH",
+];
+
+/// Builds the provider for a config the person added. Runs nothing.
+pub(crate) fn construct(config: &ProviderConfig) -> Arc<dyn SecretProvider> {
+    Arc::new(Bitwarden::new(config.program.clone()))
+}
 
 /// What one run of `bw` produced. `stdout` is wiped on drop because for
 /// `get item` it is the item, password included.
@@ -61,28 +120,49 @@ pub trait BwRunner: Send + Sync {
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<BwOutput>;
 }
 
-/// The real `bw`, found on every call so installing it does not need a
-/// restart of the app. `program` is set only by the live tests, to run a
-/// stand-in shaped like the real one.
+/// Reads one variable of the app's environment. A function so the tests can
+/// hand the child an environment of their choosing.
+type EnvSource = Box<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
+
+/// The real `bw`: the program pinned in the config, and nothing else.
+///
+/// On Windows `bw` is usually npm's `bw.cmd`, which runs through `cmd.exe`,
+/// where `&`, `|`, `%`, `^` and `!` mean something. What keeps text typed
+/// into the search box from being read as a command there is Rust's standard
+/// library: since Rust 1.77.2 (CVE-2024-24576) `Command` quotes every
+/// argument of a `.cmd` or `.bat` program for `cmd.exe`, and refuses with
+/// `InvalidInput` an argument it cannot quote safely. The workspace's
+/// `rust-version` is far newer than that, and the test
+/// `batch_metacharacters_reach_bw_as_data` checks it on every platform's
+/// runner, so a toolchain that lost that guarantee fails the build.
 struct BwCli {
-    program: Option<PathBuf>,
+    program: PathBuf,
+    env: EnvSource,
 }
 
-impl BwRunner for BwCli {
-    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<BwOutput> {
-        let program = self.program.clone().or_else(find_bw).ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "the bw command was not found")
-        })?;
-        let mut command = Command::new(&program);
+impl BwCli {
+    fn new(program: PathBuf) -> Self {
+        Self {
+            program,
+            env: Box::new(|name| std::env::var_os(name)),
+        }
+    }
+
+    /// The command for one run: the pinned program, `args`, an empty
+    /// environment filled from [`ENV_ALLOWLIST`] and [`child_path`], then
+    /// `extra` (a session key or a password variable of the provider's own).
+    fn command(&self, args: &[&str], extra: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(&self.program);
         command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(path) = child_path(std::env::var_os("PATH").as_deref(), program.parent()) {
-            command.env("PATH", path);
+            .stderr(Stdio::piped())
+            .env_clear();
+        for (key, value) in child_env(&*self.env, self.program.parent()) {
+            command.env(key, value);
         }
-        for (key, value) in env {
+        for (key, value) in extra {
             command.env(key, value);
         }
         #[cfg(windows)]
@@ -91,6 +171,33 @@ impl BwRunner for BwCli {
             // CREATE_NO_WINDOW: without it every call flashes a console.
             command.creation_flags(0x0800_0000);
         }
+        command
+    }
+}
+
+/// The environment a `bw` child starts with, before the provider adds its
+/// own: the allowlisted variables the app has, and `PATH`.
+fn child_env(
+    env: &dyn Fn(&str) -> Option<OsString>,
+    bw_dir: Option<&Path>,
+) -> Vec<(OsString, OsString)> {
+    let mut out: Vec<(OsString, OsString)> = Vec::new();
+    for name in ENV_ALLOWLIST {
+        if let Some(value) = env(name) {
+            out.push((OsString::from(name), value));
+        }
+    }
+    let path = env("PATH");
+    let path = child_path(path.as_deref(), bw_dir).or(path);
+    if let Some(path) = path {
+        out.push((OsString::from("PATH"), path));
+    }
+    out
+}
+
+impl BwRunner for BwCli {
+    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<BwOutput> {
+        let command = self.command(args, env);
         let (status, mut stdout, stderr) = run_bounded(command, timeout_for(args))?;
         // Moved out of its wiping wrapper only to be put straight into
         // another: valid UTF-8 is converted in place, without a copy.
@@ -243,15 +350,13 @@ fn kill_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// Where `bw` is: `DESKVNC_BW`, then `PATH`, then the places a package
-/// manager puts it that an app started from a dock or a menu has no `PATH`
-/// entry for.
-fn find_bw() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(PROGRAM_ENV).map(PathBuf::from) {
-        if path.is_file() {
-            return Some(path);
-        }
-    }
+/// Where `bw` probably is: `PATH`, then the places a package manager puts it
+/// that an app started from a dock or a menu has no `PATH` entry for.
+///
+/// A suggestion for the add dialog only. It looks at files and runs nothing,
+/// and nothing it finds is ever run unless the person adds it, which pins it
+/// in the provider's config.
+pub(crate) fn detect_program() -> Option<PathBuf> {
     // npm installs `bw.cmd` on Windows; the standalone download is `bw.exe`.
     let names: &[&str] = if cfg!(windows) {
         &["bw.exe", "bw.cmd", "bw.bat"]
@@ -274,6 +379,7 @@ fn find_bw() -> Option<PathBuf> {
         );
     }
     dirs.iter()
+        .filter(|dir| dir.is_absolute())
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|candidate| candidate.is_file())
 }
@@ -286,7 +392,7 @@ const NODE_DIRS: [&str; 4] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin",
 ///
 /// `bw` from npm or from Homebrew is a script that starts
 /// `#!/usr/bin/env node`. Finding it in a directory that an app opened from
-/// the Dock has no `PATH` entry for, which is why [`find_bw`] looks beyond
+/// the Dock has no `PATH` entry for, which is why [`detect_program`] looks beyond
 /// `PATH` at all, is then not enough: `env` looks for `node` on the `PATH`
 /// the child was given, and every call ended as
 /// "env: node: No such file or directory". The shell makes the same repair
@@ -328,15 +434,11 @@ pub struct Bitwarden {
     session: Mutex<Option<Zeroizing<String>>>,
 }
 
-impl Default for Bitwarden {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Bitwarden {
-    pub fn new() -> Self {
-        Self::with_runner(Box::new(BwCli { program: None }))
+    /// The provider for `bw` at `program`, the absolute path pinned in its
+    /// config. Runs nothing until a method is called.
+    pub fn new(program: PathBuf) -> Self {
+        Self::with_runner(Box::new(BwCli::new(program)))
     }
 
     /// A provider that runs `bw` through `runner`, for tests.
@@ -367,9 +469,9 @@ impl Bitwarden {
     /// Run `bw <args> --nointeraction` with `key`, the session key of ours to
     /// use, if any.
     ///
-    /// With no key of ours the child still inherits the app's environment, so
-    /// a `BW_SESSION` the person exported before starting DeskVNC is used as
-    /// it stands.
+    /// With no key of ours the child has no session at all: its environment
+    /// is built from an allowlist, so a `BW_SESSION` the person exported
+    /// before starting DeskVNC never reaches it.
     fn bw(&self, key: Option<&str>, args: &[&str], extra_env: &[(&str, &str)]) -> Result<BwOutput> {
         let mut env: Vec<(&str, &str)> = extra_env.to_vec();
         if let Some(key) = key {
@@ -396,7 +498,7 @@ impl Bitwarden {
         if said.contains("not logged in") || said.contains("unauthenticated") {
             return provider_error(SIGNED_OUT);
         }
-        if said.contains("locked") || said.contains("master password") {
+        if says_vault_is_locked(&out.stderr) {
             // The key this call ran with no longer opens the vault.
             self.forget(used);
             return Error::ProviderLocked {
@@ -417,6 +519,17 @@ fn provider_error(message: impl Into<String>) -> Error {
         provider: NAME.to_string(),
         message: message.into(),
     }
+}
+
+/// Whether `bw` said the vault is locked: its own sentence, "Vault is
+/// locked.", on a line of its own. Not any text with "locked" in it, which an
+/// item's name or a server's message can hold, and which would drop a good
+/// session key.
+fn says_vault_is_locked(stderr: &str) -> bool {
+    stderr.lines().map(str::trim).any(|line| {
+        line.trim_end_matches('.')
+            .eq_ignore_ascii_case("vault is locked")
+    })
 }
 
 fn first_line(text: &str) -> Option<&str> {
@@ -506,6 +619,8 @@ fn targets_of(uris: Option<Vec<ListedUri>>) -> Vec<VaultTarget> {
 #[derive(serde::Deserialize)]
 struct FetchedItem {
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
     login: Option<FetchedLogin>,
 }
 
@@ -515,6 +630,8 @@ struct FetchedLogin {
     username: Option<String>,
     #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
+    uris: Option<Vec<ListedUri>>,
 }
 
 /// An item id is a UUID, written the way Bitwarden writes one.
@@ -528,13 +645,13 @@ struct FetchedLogin {
 /// login in the vault is called that. The length is checked because the UUID
 /// parser also takes the braced, URN and unhyphenated spellings, none of
 /// which `bw` reads as an id.
-fn valid_item_id(id: &str) -> bool {
+pub(crate) fn valid_item_id(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
 }
 
 impl SecretProvider for Bitwarden {
     fn id(&self) -> &'static str {
-        "bitwarden"
+        ID
     }
 
     fn name(&self) -> &'static str {
@@ -563,7 +680,12 @@ impl SecretProvider for Bitwarden {
             }
         };
         let state = match reply.status.as_str() {
-            "unlocked" => ProviderState::Ready,
+            // Ready only on a session this provider opened. The child's
+            // environment carries no other one, so `unlocked` with no key of
+            // ours is a `bw` that found a session some other way, and the
+            // app did not unlock it.
+            "unlocked" if key.is_some() => ProviderState::Ready,
+            "unlocked" => ProviderState::Locked,
             "locked" => {
                 // Locked from somewhere else (`bw lock`, a vault timeout): the
                 // key we kept is dead, and keeping it would only make the
@@ -585,10 +707,21 @@ impl SecretProvider for Bitwarden {
         }
     }
 
-    fn unlock(&self, master_password: &str) -> Result<()> {
-        // Drop our key first: with it in the environment `bw unlock` would
-        // answer for the already open vault whatever was typed.
-        *self.session.lock() = None;
+    fn unlock_prompt(&self) -> UnlockPrompt {
+        UnlockPrompt::Fields(vec![UnlockField {
+            id: MASTER_PASSWORD_FIELD.to_string(),
+            label: "Master password".to_string(),
+            kind: UnlockFieldKind::Secret,
+        }])
+    }
+
+    fn unlock(&self, input: &UnlockInput) -> Result<()> {
+        let master_password = input.get(MASTER_PASSWORD_FIELD).unwrap_or_default();
+        // The key we hold stays until a new one is proven: a mistyped master
+        // password must not lock a vault that was open. The unlock itself
+        // runs with no key (`None` below), since with one in its environment
+        // `bw unlock` would answer for the open vault whatever was typed.
+        //
         // `bw` takes an empty `--passwordenv` for an unset one and says so
         // in words about environment variables.
         if master_password.is_empty() {
@@ -724,8 +857,13 @@ impl SecretProvider for Bitwarden {
             .login
             .ok_or_else(|| provider_error("the linked item is not a login"))?;
         Ok(VaultLogin {
+            name: item
+                .name
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "(no name)".to_string()),
             username: login.username,
             password: login.password,
+            targets: targets_of(login.uris),
         })
     }
 }
@@ -800,6 +938,271 @@ mod tests {
 
     const ITEM_ID: &str = "0e9a1c2e-1111-4222-8333-444455556666";
 
+    fn pw(password: &str) -> UnlockInput {
+        UnlockInput::new().with(MASTER_PASSWORD_FIELD, password)
+    }
+
+    #[test]
+    fn unlock_asks_for_one_secret_box() {
+        let (bw, calls) = provider(|call| panic!("ran bw {:?}", call.args));
+        match bw.unlock_prompt() {
+            UnlockPrompt::Fields(fields) => {
+                assert_eq!(fields.len(), 1);
+                assert_eq!(fields[0].id, MASTER_PASSWORD_FIELD);
+                assert_eq!(fields[0].kind, UnlockFieldKind::Secret);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Nothing typed into the box is no unlock at all.
+        assert!(bw.unlock(&UnlockInput::new()).is_err());
+        assert!(calls.lock().is_empty());
+    }
+
+    /// A mistyped master password must not lock a vault that was open, and
+    /// the unlock never runs with the key it may replace.
+    #[test]
+    fn a_wrong_master_password_keeps_the_session_that_was_open() {
+        let (bw, calls) = provider(|call| match call.args[0].as_str() {
+            "unlock" if env_of(call, PASSWORD_ENV) == Some("right") => ok("good-key"),
+            "unlock" => failed("Invalid master password."),
+            _ => ok("[]"),
+        });
+        bw.unlock(&pw("right")).unwrap();
+        let err = bw.unlock(&pw("wrong")).unwrap_err().to_string();
+        assert!(err.contains("not accepted"), "{err}");
+        assert_eq!(
+            bw.session_key().as_deref().map(String::as_str),
+            Some("good-key")
+        );
+        bw.search("x").unwrap();
+        let calls = calls.lock();
+        assert_eq!(env_of(calls.last().unwrap(), SESSION_ENV), Some("good-key"));
+        for unlock in calls.iter().filter(|c| c.args[0] == "unlock") {
+            assert_eq!(env_of(unlock, SESSION_ENV), None);
+        }
+    }
+
+    /// `bw status` saying unlocked with no key of ours is a session the app
+    /// did not open, and is not shown as ready.
+    #[test]
+    fn status_is_never_ready_on_a_session_we_did_not_open() {
+        let (bw, _) = provider(|_| ok(r#"{"status":"unlocked"}"#));
+        assert_eq!(bw.status().state, ProviderState::Locked);
+        *bw.session.lock() = Some(Zeroizing::new("ours".to_string()));
+        assert_eq!(bw.status().state, ProviderState::Ready);
+    }
+
+    /// Only `bw`'s own "Vault is locked." drops the key. A message that
+    /// merely holds the word keeps a good session.
+    #[test]
+    fn only_bws_locked_sentence_drops_the_key() {
+        assert!(says_vault_is_locked("Vault is locked."));
+        assert!(says_vault_is_locked(
+            "ERROR bitwarden_core::x: y\n  vault is locked  \n"
+        ));
+        for other in [
+            "Not found: Locked out account",
+            "Account locked by your administrator.",
+            "The vault is locked down by policy",
+            "master password required",
+        ] {
+            assert!(!says_vault_is_locked(other), "{other}");
+            let (bw, _) = provider(move |_| failed(other));
+            *bw.session.lock() = Some(Zeroizing::new("good".to_string()));
+            assert!(bw.search("x").is_err());
+            assert_eq!(
+                bw.session_key().as_deref().map(String::as_str),
+                Some("good"),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn login_carries_the_items_name_and_machines() {
+        let (bw, _) = provider(|_| {
+            ok(r#"{"id":"x","type":1,"name":"Front desk",
+                   "login":{"username":"reception","password":"hunter2",
+                            "uris":[{"uri":"rdp://srv:3390"},{"uri":"androidapp://x"}]}}"#)
+        });
+        let login = bw.login(ITEM_ID).unwrap();
+        assert_eq!(login.name, "Front desk");
+        assert_eq!(
+            login.targets,
+            [VaultTarget {
+                scheme: Some("rdp".into()),
+                address: "srv".into(),
+                port: Some(3390),
+            }]
+        );
+        let shown = format!("{login:?}");
+        assert!(shown.contains("Front desk") && !shown.contains("hunter2"));
+    }
+
+    /// The variables of an environment the tests choose.
+    fn fake_env(vars: &[(&str, &str)]) -> EnvSource {
+        let vars: Vec<(String, OsString)> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), OsString::from(v)))
+            .collect();
+        Box::new(move |name| {
+            vars.iter()
+                .find(|(k, _)| k.as_str() == name)
+                .map(|(_, v)| v.clone())
+        })
+    }
+
+    #[test]
+    fn the_child_environment_is_an_allowlist() {
+        let env = fake_env(&[
+            ("HOME", "/home/me"),
+            ("APPDATA", r"C:\Users\me\AppData\Roaming"),
+            ("PATH", "/usr/bin"),
+            ("BW_SESSION", "exported-before-start"),
+            ("NODE_OPTIONS", "--require /tmp/evil.js"),
+            ("BW_CLIENTSECRET", "s"),
+            ("AWS_SECRET_ACCESS_KEY", "s"),
+        ]);
+        let got = child_env(&*env, Some(Path::new("/opt/bw")));
+        let names: Vec<String> = got
+            .iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["HOME", "APPDATA", "PATH"]);
+        let path = &got[2].1;
+        if cfg!(windows) {
+            assert_eq!(path, "/usr/bin");
+        } else {
+            let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+            assert_eq!(dirs[0], Path::new("/opt/bw"));
+            assert!(dirs.contains(&PathBuf::from("/usr/bin")));
+        }
+    }
+
+    /// Spawns `program`, retrying the "text file busy" a script just written
+    /// can give while another test thread is forking.
+    fn run_cli(cli: &BwCli, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<BwOutput> {
+        for _ in 0..20 {
+            match cli.run(args, env) {
+                Err(e) if e.raw_os_error() == Some(26) && cfg!(unix) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                other => return other,
+            }
+        }
+        cli.run(args, env)
+    }
+
+    /// The real runner, through a real process that prints its environment:
+    /// what the app had is gone, and what the provider passed is there.
+    #[cfg(unix)]
+    #[test]
+    fn a_real_child_gets_no_ambient_session_or_node_options() {
+        let program = PathBuf::from("/usr/bin/env");
+        if !program.is_file() {
+            eprintln!("skipping: no /usr/bin/env");
+            return;
+        }
+        let cli = BwCli {
+            program,
+            env: fake_env(&[
+                ("HOME", "/home/me"),
+                ("BW_SESSION", "exported-before-start"),
+                ("NODE_OPTIONS", "--require /tmp/evil.js"),
+            ]),
+        };
+        let out = run_cli(&cli, &[], &[(SESSION_ENV, "ours")]).unwrap();
+        assert!(out.success);
+        let printed: Vec<&str> = out.stdout.lines().collect();
+        assert!(printed.contains(&"HOME=/home/me"), "{printed:?}");
+        assert!(printed.contains(&"BW_SESSION=ours"), "{printed:?}");
+        assert!(
+            !out.stdout.contains("exported-before-start"),
+            "{printed:?}"
+        );
+        assert!(!out.stdout.contains("NODE_OPTIONS"), "{printed:?}");
+    }
+
+    /// Text that means something to a shell or to `cmd.exe` reaches `bw`
+    /// exactly as typed, or the run is refused; it is never interpreted.
+    ///
+    /// On Windows this runs a `.cmd` shaped like npm's `bw.cmd`, which hands
+    /// `%*` on, and so checks the standard library's batch quoting the
+    /// comment on [`BwCli`] relies on. Elsewhere a `sh` script records the
+    /// arguments it was given.
+    #[test]
+    fn batch_metacharacters_reach_bw_as_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran.txt");
+        let m = marker.display().to_string();
+        let typed = [
+            format!("x & echo ran > \"{m}\""),
+            format!("x | echo ran > \"{m}\""),
+            format!("say \"hi\" & echo ran > \"{m}\""),
+            format!("x ^& echo ran > \"{m}\""),
+            "%PATH%".to_string(),
+            "!PATH!".to_string(),
+            "100% ^ done!".to_string(),
+            format!("$(echo ran > \"{m}\") `echo ran > \"{m}\"`; echo ran > \"{m}\""),
+        ];
+        let recorded = dir.path().join("args.txt");
+        let program = write_recording_bw(dir.path());
+        let cli = BwCli::new(program);
+        for query in &typed {
+            let _ = std::fs::remove_file(&recorded);
+            let search = format!("--search={query}");
+            let outcome = run_cli(&cli, &["list", "items", &search], &[]);
+            assert!(!marker.exists(), "{query:?} ran a command");
+            match outcome {
+                Ok(out) => {
+                    assert!(out.success, "{query:?}: {}", out.stderr);
+                    let got = std::fs::read(&recorded).unwrap();
+                    let got = String::from_utf8_lossy(&got);
+                    if cfg!(windows) {
+                        // `echo` shows the arguments as `cmd.exe` was handed
+                        // them, quoted; the text must be in there unexpanded.
+                        assert!(got.contains("--search="), "{query:?}: {got}");
+                        assert!(
+                            !got.to_ascii_lowercase().contains("\\windows"),
+                            "{query:?} was expanded: {got}"
+                        );
+                    } else {
+                        let args: Vec<&str> = got.split('\0').collect();
+                        assert_eq!(args[..3], ["list", "items", search.as_str()]);
+                    }
+                }
+                Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{query:?}"),
+            }
+        }
+    }
+
+    /// A stand-in `bw` that writes the arguments it got to `args.txt` beside
+    /// itself and prints an empty list.
+    #[cfg(unix)]
+    fn write_recording_bw(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("bw");
+        // Built-ins only: the child's PATH is not the test's.
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"${0%/*}/args.txt\"\necho '[]'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[cfg(windows)]
+    fn write_recording_bw(dir: &Path) -> PathBuf {
+        let program = dir.join("bw.cmd");
+        std::fs::write(
+            &program,
+            "@ECHO off\r\nSETLOCAL DisableDelayedExpansion\r\n>\"%~dp0args.txt\" ECHO(%*\r\nECHO []\r\n",
+        )
+        .unwrap();
+        program
+    }
+
     #[test]
     fn a_missing_bw_is_reported_as_not_installed() {
         let (bw, _) = provider(|_| {
@@ -845,7 +1248,7 @@ mod tests {
             "list" => ok("[]"),
             other => panic!("unexpected bw {other}"),
         });
-        bw.unlock("correct horse").unwrap();
+        bw.unlock(&pw("correct horse")).unwrap();
         bw.search("front desk").unwrap();
 
         let calls = calls.lock();
@@ -882,7 +1285,7 @@ mod tests {
             "sync" => ok(""),
             _ => ok("[]"),
         });
-        bw.unlock("pw").unwrap();
+        bw.unlock(&pw("pw")).unwrap();
         bw.search("x").unwrap();
         assert_eq!(
             env_of(calls.lock().last().unwrap(), SESSION_ENV),
@@ -978,7 +1381,7 @@ mod tests {
             "unlock" => failed("Invalid master password."),
             _ => ok("[]"),
         });
-        let err = bw.unlock("nope").unwrap_err().to_string();
+        let err = bw.unlock(&pw("nope")).unwrap_err().to_string();
         assert!(err.contains("not accepted"), "{err}");
         bw.search("x").unwrap();
         assert_eq!(env_of(&calls.lock()[1], SESSION_ENV), None);
@@ -1001,7 +1404,7 @@ mod tests {
                  Cryptography error, The decryption operation failed\n",
             )
         });
-        let err = bw.unlock("nope").unwrap_err().to_string();
+        let err = bw.unlock(&pw("nope")).unwrap_err().to_string();
         assert!(err.contains("not accepted"), "{err}");
     }
 
@@ -1010,7 +1413,7 @@ mod tests {
     #[test]
     fn an_empty_master_password_runs_nothing() {
         let (bw, calls) = provider(|call| panic!("ran bw {:?}", call.args));
-        let err = bw.unlock("").unwrap_err().to_string();
+        let err = bw.unlock(&pw("")).unwrap_err().to_string();
         assert!(err.contains("master password"), "{err}");
         assert!(calls.lock().is_empty());
     }
@@ -1025,7 +1428,7 @@ mod tests {
                  Your session has expired.\n",
             )
         });
-        let err = bw.unlock("pw").unwrap_err().to_string();
+        let err = bw.unlock(&pw("pw")).unwrap_err().to_string();
         assert!(err.contains("Your session has expired."), "{err}");
         assert!(!err.contains("bitwarden_core"), "{err}");
     }
@@ -1054,7 +1457,7 @@ mod tests {
             "sync" => ok(""),
             _ => ok("[]"),
         });
-        bw.unlock("pw").unwrap();
+        bw.unlock(&pw("pw")).unwrap();
         bw.lock();
         bw.search("x").unwrap();
         let calls = calls.lock();
@@ -1320,7 +1723,7 @@ mod tests {
             "sync" => ok(""),
             _ => failed("Vault is locked."),
         });
-        bw.unlock("pw").unwrap();
+        bw.unlock(&pw("pw")).unwrap();
         assert!(matches!(
             bw.login(ITEM_ID),
             Err(Error::ProviderLocked { provider }) if provider == "Bitwarden"
@@ -1402,21 +1805,24 @@ mod tests {
 /// that runs out of time is killed with the `node` it started.
 ///
 /// Signed in and unlocked, set `DESKVNC_BW_TEST_QUERY` to part of an item's
-/// name and one more test fetches that item. For the vault to be unlocked
-/// either export a `BW_SESSION` from `bw unlock` in your own terminal, or set
-/// `DESKVNC_BW_MASTER` there (PowerShell: `$env:DESKVNC_BW_MASTER =
+/// name and one more test fetches that item. For the vault to be unlocked set
+/// `DESKVNC_BW_MASTER` in your own terminal (PowerShell: `$env:DESKVNC_BW_MASTER =
 /// Read-Host -MaskInput`) to have the test go through DeskVNC's own unlock.
 /// Nothing a vault item holds is ever printed: only whether it was there.
 #[cfg(test)]
 mod live {
     use super::*;
 
+    fn pw(password: &str) -> UnlockInput {
+        UnlockInput::new().with(MASTER_PASSWORD_FIELD, password)
+    }
+
     /// The real provider, or `None` (and the reason) when there is no `bw`.
     fn real() -> Option<Bitwarden> {
-        match find_bw() {
+        match detect_program() {
             Some(path) => {
                 eprintln!("using {}", path.display());
-                Some(Bitwarden::new())
+                Some(Bitwarden::new(path))
             }
             None => {
                 eprintln!("skipping: no bw on this computer");
@@ -1426,7 +1832,7 @@ mod live {
     }
 
     fn bw_command(args: &[&str]) -> Command {
-        let mut command = Command::new(find_bw().expect("bw"));
+        let mut command = Command::new(detect_program().expect("bw"));
         command
             .args(args)
             .stdin(Stdio::null())
@@ -1503,7 +1909,7 @@ mod live {
         // Not a real password: nobody is signed in for it to be checked
         // against, which is the answer under test.
         let unlock = bw
-            .unlock("not-a-real-master-password")
+            .unlock(&pw("not-a-real-master-password"))
             .unwrap_err()
             .to_string();
         eprintln!("unlock: {unlock}");
@@ -1569,9 +1975,7 @@ mod live {
         )
         .unwrap();
         std::env::set_var("DESKVNC_ARGV", &record);
-        let bw = Bitwarden::with_runner(Box::new(BwCli {
-            program: Some(dir.path().join("bw.cmd")),
-        }));
+        let bw = Bitwarden::new(dir.path().join("bw.cmd"));
         let typed = [
             "x & echo ran",
             "x | more",
@@ -1766,14 +2170,14 @@ mod live {
         };
         let bw = real().expect("DESKVNC_BW_TEST_QUERY is set, so bw must be on PATH");
         if let Ok(master) = std::env::var("DESKVNC_BW_MASTER") {
-            bw.unlock(&master)
+            bw.unlock(&pw(&master))
                 .expect("DeskVNC's unlock accepts the master password");
             eprintln!("unlocked through DeskVNC's own unlock");
         }
         let status = bw.status();
         assert!(
             status.state == ProviderState::Ready,
-            "bw is {:?} ({:?}); export BW_SESSION or set DESKVNC_BW_MASTER",
+            "bw is {:?} ({:?}); set DESKVNC_BW_MASTER; a BW_SESSION of your own is never used",
             status.state,
             status.detail
         );
@@ -1828,13 +2232,13 @@ mod live {
         };
         let bw = real().expect("DESKVNC_BW_TEST_ADDRESS is set, so bw must be on PATH");
         if let Ok(master) = std::env::var("DESKVNC_BW_MASTER") {
-            bw.unlock(&master)
+            bw.unlock(&pw(&master))
                 .expect("DeskVNC's unlock accepts the master password");
         }
         let status = bw.status();
         assert!(
             status.state == ProviderState::Ready,
-            "bw is {:?} ({:?}); export BW_SESSION or set DESKVNC_BW_MASTER",
+            "bw is {:?} ({:?}); set DESKVNC_BW_MASTER; a BW_SESSION of your own is never used",
             status.state,
             status.detail
         );

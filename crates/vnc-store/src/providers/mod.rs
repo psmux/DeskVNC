@@ -7,32 +7,41 @@
 //! profile database or to the keychain; the login is fetched when a session
 //! connects and dropped when the handshake has it.
 //!
-//! One trait, [`SecretProvider`], and a [`ProviderRegistry`] that holds every
-//! implementation this build ships:
+//! One trait, [`SecretProvider`], a static [`catalog`] of every
+//! implementation this build ships, and a [`ProviderRegistry`] that holds
+//! only the ones this person has added:
 //!
 //! - [`Bitwarden`], through the official `bw` command line client.
 //!
-//! The list in Preferences, the picker in the credential editor and the stored
-//! `provider` id are written against more than one provider, so adding one
-//! is one file implementing the trait and one line in
-//! [`ProviderRegistry::with_defaults`].
+//! Nothing here runs for somebody who has added none. The registry starts
+//! empty, reads which providers were added from a record in the
+//! [`crate::CredentialStore`] (never the profile database, which the webview
+//! can write), and refuses every call for a provider that is not in it
+//! before any process starts. See `docs/CREDENTIAL_PROVIDERS.md`.
 //!
 //! All calls block (a provider usually runs a child process or talks to a
 //! local agent). Callers on an async runtime wrap them in
 //! `tokio::task::spawn_blocking`, like every other call into this crate.
 
 mod bitwarden;
+mod registry;
 
-use std::sync::Arc;
+use std::collections::HashMap;
 
 use remote_core::ProtocolKind;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    normalize_address, CredentialKind, Error, HostProfile, Result, Store, StoredCredentials,
+    normalize_address, CredentialKind, HostProfile, Result, Store, StoredCredentials,
 };
 
 pub use bitwarden::{Bitwarden, BwOutput, BwRunner};
+pub use registry::{
+    catalog, catalog_entry, ApprovedBinding, CatalogEntry, CatalogInfo, Clock, Dialed,
+    EnabledProvider, ProviderConfig, ProviderFactory, ProviderRegistry, Resolution, SystemClock,
+    CLOCK_JUMP_SLACK, DEFAULT_IDLE_LOCK_MINUTES, MAX_IDLE_LOCK_MINUTES, PROVIDERS_RECORD,
+    TICK_INTERVAL,
+};
 
 /// What a provider can do right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -184,12 +193,7 @@ pub struct VaultNear {
 /// same host on another port. `None` for another host. The scheme is not
 /// looked at: an `https://` link to a machine still names that machine.
 fn host_rank(t: &VaultTarget, near: &VaultNear) -> Option<u8> {
-    let near_addr = near.address.trim();
-    let near_addr = near_addr
-        .strip_prefix('[')
-        .and_then(|a| a.strip_suffix(']'))
-        .unwrap_or(near_addr);
-    if normalize_address(&t.address) != normalize_address(near_addr) {
+    if !same_host(&t.address, &near.address) {
         return None;
     }
     Some(match (t.port, near.port) {
@@ -235,18 +239,30 @@ pub fn rank_near(
 
 /// A login fetched from a vault. Deliberately not `Serialize`: it stays in
 /// Rust, exactly like [`StoredCredentials`] loaded from the keychain.
+///
+/// Besides the sign in it carries what the item says about itself, the name
+/// and the machines its login URIs name, because the registry decides from
+/// those whether this item may sign in to the host being dialed
+/// ([`ProviderRegistry::resolve_for_host`]).
 #[derive(Default)]
 pub struct VaultLogin {
+    /// The item's name as the vault has it now. Not a secret.
+    pub name: String,
     pub username: Option<String>,
     pub password: Option<String>,
+    /// Machines the item's login URIs name, in item order, deduplicated, at
+    /// most 10. Not secret.
+    pub targets: Vec<VaultTarget>,
 }
 
 impl std::fmt::Debug for VaultLogin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let redact = |v: &Option<String>| if v.is_some() { "Some(***)" } else { "None" };
         f.debug_struct("VaultLogin")
+            .field("name", &self.name)
             .field("username", &redact(&self.username))
             .field("password", &redact(&self.password))
+            .field("targets", &self.targets)
             .finish()
     }
 }
@@ -300,22 +316,123 @@ impl VaultLogin {
     }
 }
 
+/// What one box of an unlock dialog asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnlockFieldKind {
+    /// A password: a masked box, never echoed, never remembered.
+    Secret,
+    /// Plain text, such as an account name.
+    Text,
+    /// A path to a file on this computer, such as a key file.
+    FilePath,
+}
+
+/// One box of an unlock dialog.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlockField {
+    /// The key its value is sent back under, in [`UnlockInput`].
+    pub id: String,
+    /// What the box is labelled with.
+    pub label: String,
+    pub kind: UnlockFieldKind,
+}
+
+/// How a provider is unlocked.
+///
+/// Serialized for the webview as `{"kind":"delegated"}` or
+/// `{"kind":"fields","fields":[...]}`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", content = "fields", rename_all = "kebab-case")]
+pub enum UnlockPrompt {
+    /// The provider asks the person itself (its own app or the system's
+    /// prompt); DeskVNC shows no boxes and calls
+    /// [`SecretProvider::unlock`] with an empty [`UnlockInput`].
+    Delegated,
+    /// DeskVNC shows these boxes and passes what was typed to
+    /// [`SecretProvider::unlock`].
+    Fields(Vec<UnlockField>),
+}
+
+/// What was typed into an unlock dialog, by [`UnlockField::id`]. Every value
+/// is wiped when this is dropped, and `Debug` prints only the ids.
+#[derive(Default)]
+pub struct UnlockInput {
+    fields: HashMap<String, Zeroizing<String>>,
+}
+
+impl UnlockInput {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The value typed for `id`, when one was.
+    pub fn get(&self, id: &str) -> Option<&str> {
+        self.fields.get(id).map(|v| v.as_str())
+    }
+
+    pub fn insert(&mut self, id: impl Into<String>, value: Zeroizing<String>) {
+        self.fields.insert(id.into(), value);
+    }
+
+    /// `self` with `value` under `id`.
+    pub fn with(mut self, id: impl Into<String>, value: impl Into<String>) -> Self {
+        self.insert(id, Zeroizing::new(value.into()));
+        self
+    }
+}
+
+/// The map a Tauri command deserializes, moved in without a copy, so each
+/// typed value is wiped when the input is dropped.
+impl From<HashMap<String, String>> for UnlockInput {
+    fn from(fields: HashMap<String, String>) -> Self {
+        Self {
+            fields: fields
+                .into_iter()
+                .map(|(id, value)| (id, Zeroizing::new(value)))
+                .collect(),
+        }
+    }
+}
+
+impl std::fmt::Debug for UnlockInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut ids: Vec<&str> = self.fields.keys().map(String::as_str).collect();
+        ids.sort_unstable();
+        f.debug_struct("UnlockInput").field("ids", &ids).finish()
+    }
+}
+
 /// A password manager.
 ///
 /// Implementations are `Send + Sync` and keep whatever session they hold
 /// behind their own lock; every method may be called from any blocking thread.
+///
+/// An implementation is built by its [`CatalogEntry::construct`] from the
+/// [`ProviderConfig`] the person added, and must not start a process, open a
+/// socket or touch a file until one of the methods below is called.
 pub trait SecretProvider: Send + Sync {
     /// The stable id stored in a credential's [`VaultRef`]. Lower case,
-    /// never shown, never changed once shipped.
+    /// never shown, never changed once shipped. The same as its
+    /// [`CatalogEntry::id`].
     fn id(&self) -> &'static str;
 
     /// The name people know it by.
     fn name(&self) -> &'static str;
 
+    /// What state it is in. Must never say [`ProviderState::Ready`] for a
+    /// session this provider did not open itself through
+    /// [`SecretProvider::unlock`] (one exported in the environment, say).
     fn status(&self) -> ProviderStatus;
 
-    /// Unlock the vault for this run of the app.
-    fn unlock(&self, master_password: &str) -> Result<()>;
+    /// The boxes the unlock dialog shows, if any.
+    fn unlock_prompt(&self) -> UnlockPrompt;
+
+    /// Unlock the vault for this run of the app, with what was typed into
+    /// the boxes [`SecretProvider::unlock_prompt`] asked for. A failed
+    /// unlock keeps any session that was already open.
+    fn unlock(&self, input: &UnlockInput) -> Result<()>;
 
     /// Forget whatever [`SecretProvider::unlock`] obtained.
     fn lock(&self);
@@ -366,43 +483,33 @@ pub fn linked_vault_item(store: &Store, host: &HostProfile) -> Result<Option<Vau
     Ok(cred.vault)
 }
 
-/// Every provider this build knows, in the order they are listed.
-pub struct ProviderRegistry {
-    providers: Vec<Arc<dyn SecretProvider>>,
+/// An address as a person or a URI may write it, ready to compare: spaces
+/// and IPv6 brackets gone.
+pub(crate) fn bare_address(address: &str) -> &str {
+    let address = address.trim();
+    address
+        .strip_prefix('[')
+        .and_then(|a| a.strip_suffix(']'))
+        .unwrap_or(address)
+        .trim()
 }
 
-impl ProviderRegistry {
-    /// The providers DeskVNC ships.
-    pub fn with_defaults() -> Self {
-        Self::new(vec![Arc::new(Bitwarden::new())])
+/// The form two addresses are compared in: an IP address in its one
+/// canonical spelling (so `FE80:0::1` is `fe80::1`), anything else through
+/// [`normalize_address`] (case, a trailing dot).
+pub(crate) fn address_key(address: &str) -> String {
+    let bare = bare_address(address);
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => normalize_address(bare),
     }
+}
 
-    pub fn new(providers: Vec<Arc<dyn SecretProvider>>) -> Self {
-        Self { providers }
-    }
-
-    pub fn all(&self) -> &[Arc<dyn SecretProvider>] {
-        &self.providers
-    }
-
-    pub fn get(&self, id: &str) -> Result<Arc<dyn SecretProvider>> {
-        self.providers
-            .iter()
-            .find(|p| p.id() == id)
-            .cloned()
-            .ok_or_else(|| Error::UnknownProvider(id.to_string()))
-    }
-
-    /// The login a credential's [`VaultRef`] points at.
-    pub fn resolve(&self, item: &VaultRef) -> Result<VaultLogin> {
-        self.get(&item.provider)?.login(&item.item_id)
-    }
-
-    pub fn lock_all(&self) {
-        for provider in &self.providers {
-            provider.lock();
-        }
-    }
+/// Whether two addresses name the same machine, by [`address_key`]. No short
+/// name folding: `srv01` is not `srv01.corp.example`.
+pub(crate) fn same_host(a: &str, b: &str) -> bool {
+    let (a, b) = (address_key(a), address_key(b));
+    !a.is_empty() && a == b
 }
 
 #[cfg(test)]
@@ -414,6 +521,7 @@ mod tests {
         VaultLogin {
             username: user.map(str::to_string),
             password: password.map(str::to_string),
+            ..Default::default()
         }
     }
 
@@ -827,25 +935,45 @@ mod tests {
     }
 
     #[test]
-    fn the_default_registry_lists_bitwarden_and_refuses_an_unknown_provider() {
-        let registry = ProviderRegistry::with_defaults();
-        let ids: Vec<&str> = registry.all().iter().map(|p| p.id()).collect();
-        assert_eq!(ids, ["bitwarden"]);
-        assert!(matches!(
-            registry.get("keepass"),
-            Err(Error::UnknownProvider(id)) if id == "keepass"
-        ));
+    fn ip_addresses_compare_in_their_canonical_spelling() {
+        assert!(same_host("FE80:0::1", "[fe80::1]"));
+        assert!(same_host("2001:db8:0:0:0:0:0:7", "2001:db8::7"));
+        assert!(same_host("Srv.Example.", "srv.example"));
+        assert!(!same_host("10.0.0.7", "10.0.0.70"));
+        assert!(!same_host("", ""));
+        assert!(!same_host("  ", "[]"));
+    }
 
-        // An item in a provider this build does not ship (a credential from a
-        // newer version) is an error at connect, not a silent fallback.
-        let item = VaultRef {
-            provider: "keepass".into(),
-            item_id: "x".into(),
-            item_name: None,
-        };
-        assert!(matches!(
-            registry.resolve(&item),
-            Err(Error::UnknownProvider(_))
-        ));
+    #[test]
+    fn unlock_input_is_wiped_and_never_printed() {
+        let typed: HashMap<String, String> =
+            [("master-password".to_string(), "hunter2".to_string())].into();
+        let input = UnlockInput::from(typed);
+        assert_eq!(input.get("master-password"), Some("hunter2"));
+        assert_eq!(input.get("other"), None);
+        let shown = format!("{input:?}");
+        assert!(shown.contains("master-password"), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+    }
+
+    #[test]
+    fn an_unlock_prompt_serializes_for_the_webview() {
+        let prompt = UnlockPrompt::Fields(vec![UnlockField {
+            id: "master-password".into(),
+            label: "Master password".into(),
+            kind: UnlockFieldKind::Secret,
+        }]);
+        assert_eq!(
+            serde_json::to_string(&prompt).unwrap(),
+            r#"{"kind":"fields","fields":[{"id":"master-password","label":"Master password","kind":"secret"}]}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UnlockPrompt::Delegated).unwrap(),
+            r#"{"kind":"delegated"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&UnlockFieldKind::FilePath).unwrap(),
+            r#""file-path""#
+        );
     }
 }
