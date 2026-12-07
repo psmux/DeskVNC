@@ -477,7 +477,7 @@
   "Pass system shortcuts to the remote": "将系统快捷键传给远程电脑",
   "Password": "密码",
   "Password saved": "已保存密码",
-  "Passwords are stored in your operating system keychain, never in plain text.": "密码保存在操作系统的凭据存储中，从不以明文保存。",
+  "Checking where saved passwords are kept.": "正在确认已保存密码的存放位置。",
   "Passwords are stored in your operating system keychain.": "密码保存在操作系统的凭据存储中。",
   "Paste": "粘贴",
   "Pick a saved credential, or enter a user name and password for this host only.": "选择一个已保存的凭据，或仅为此主机输入用户名和密码。",

@@ -10944,6 +10944,7 @@ dependencies = [
  "rand 0.10.3",
  "remote-core",
  "rusqlite",
+ "secret-service",
  "serde",
  "serde_json",
  "tempfile",

@@ -62,7 +62,9 @@ export async function saveCredentials(
 
 /** One plain sentence about where passwords are kept, for Preferences. */
 export function describeCredentialStore(status: CredentialStatus | null): string {
-  if (!status) return t("Passwords are stored in your operating system keychain, never in plain text.");
+  // Not known yet (or the shell could not say): no claim about the keychain,
+  // which may turn out to be missing.
+  if (!status) return t("Checking where saved passwords are kept.");
   switch (status.backend) {
     case "OsKeychain":
       return t("Passwords are stored in your operating system keychain.");
