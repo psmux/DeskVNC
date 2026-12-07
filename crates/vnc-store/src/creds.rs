@@ -361,10 +361,8 @@ impl CredentialStore {
             // below only reads, and on a desktop with no default keyring a
             // read succeeds while every write fails, so trusting it here
             // would hide the file and every password in it after a restart.
-            inner.backend = choose_backend(
-                self.data_dir.join(CRED_FILE).exists(),
-                keychain_available,
-            );
+            inner.backend =
+                choose_backend(self.data_dir.join(CRED_FILE).exists(), keychain_available);
             if inner.backend == Backend::File {
                 tracing::info!("no usable OS keychain; using encrypted-file credential fallback");
             }
