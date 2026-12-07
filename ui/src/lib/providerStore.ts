@@ -2,8 +2,9 @@
  * The password manager list, shared by everything in this window that shows
  * it.
  *
- * Each read of `secret_providers` starts a `bw status` in the shell, which is
- * a Node process and about a second. Preferences and the saved credential
+ * With no provider added, `secret_providers` answers [] and the shell starts
+ * nothing. For each provider that was added, a read starts its status check
+ * (for Bitwarden a `bw status`, a Node process and about a second). Preferences and the saved credential
  * editor's "Stored in" choice (on every remount) both need it, and both again
  * on every change, so reads are shared:
  *

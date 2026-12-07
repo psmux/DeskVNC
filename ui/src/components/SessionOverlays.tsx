@@ -14,9 +14,12 @@ import { authMethodLabel } from "../hooks/useSession";
 import {
   diagnose,
   isAuthFailure,
+  needsProviderUnlock,
   opensSecuritySettings,
   retriesWithoutPrompt,
 } from "../lib/diagnose";
+import { safeListen } from "../lib/tauri";
+import { SECRET_PROVIDERS_CHANGED } from "../lib/providerStore";
 import type { SessionState } from "../lib/types";
 
 // -------------------------------------------------------- connecting overlay
@@ -176,6 +179,27 @@ export function DisconnectedOverlay({
   // something to press. That reconnect does not ask for a password
   // (`authFailure` is false for it).
   const retryable = canRetry || authFailure || retriesWithoutPrompt(text);
+  const unlock = needsProviderUnlock(text);
+  const reconnectRef = useRef(onReconnect);
+  reconnectRef.current = onReconnect;
+
+  // The vault was locked. When a person started the connect, the shell has
+  // already opened the password manager's own unlock window; once it reports
+  // a change (the unlock), try again by itself, once. The master password is
+  // never asked for in this window.
+  useEffect(() => {
+    if (!unlock) return;
+    let done = false;
+    const off = safeListen(SECRET_PROVIDERS_CHANGED, () => {
+      if (done) return;
+      done = true;
+      reconnectRef.current();
+    });
+    return () => {
+      done = true;
+      void off.then((f) => f());
+    };
+  }, [unlock]);
 
   return (
     <div className="fade-in absolute inset-0 z-30 flex items-center justify-center bg-scrim">
@@ -243,7 +267,8 @@ export function DisconnectedOverlay({
               className="btn-primary"
               onClick={() => onReconnect(authFailure ? { reprompt: true } : undefined)}
             >
-              Reconnect
+              {/* A reconnect that still finds it locked has the shell open the unlock window again. */}
+              {unlock ? "Unlock and retry" : "Reconnect"}
             </button>
           ) : null}
         </div>

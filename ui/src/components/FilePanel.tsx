@@ -103,8 +103,8 @@ export function FilePanel({ files, hostName, onClose }: FilePanelProps): ReactNo
   // beside the pane in use reaches it, and it would otherwise answer an Escape
   // meant for whichever session the user is actually working in.
   //
-  // An Escape for a dialog open over this panel (the master password dialog
-  // over a session) is the dialog's; `usePanelEscape` leaves those alone.
+  // An Escape for a dialog open over this panel (a prompt over a
+  // session) is the dialog's; `usePanelEscape` leaves those alone.
   usePanelEscape(owns, (e) => {
     if (renaming || creating || confirmDelete) {
       setRenaming(null);
