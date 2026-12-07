@@ -1302,6 +1302,12 @@ pub async fn connect_session(
         }
         None => None,
     };
+    // Stored secrets follow the saved host's address, never the caller's:
+    // see `saved_host_for_dial`. From here `profile_id` is the id of a host
+    // that matches what is dialled, or nothing, so the credential lookup,
+    // the SSH key credential and the tunnel below all read a checked id.
+    let profile = saved_host_for_dial(profile, &address, port)?;
+    let profile_id = profile.as_ref().map(|p| p.id.clone());
     let kind = resolve_protocol(protocol.as_deref(), profile.as_ref())?;
     let driver = state
         .protocols
@@ -2381,8 +2387,52 @@ pub fn session_credential_state(
 /// somewhere else, with somebody else's password, so this is checked rather
 /// than trusted from the webview.
 fn host_matches_session(profile: &vnc_store::HostProfile, address: &str, port: u16) -> bool {
-    vnc_store::normalize_address(&profile.address) == vnc_store::normalize_address(address)
-        && profile.port == port
+    same_address(&profile.address, address) && profile.port == port
+}
+
+/// Whether two spellings of an address name the same machine: case, a
+/// trailing dot and surrounding space as `vnc_store::normalize_address` has
+/// it, plus the square brackets an IPv6 literal may or may not carry.
+pub(crate) fn same_address(a: &str, b: &str) -> bool {
+    fn key(address: &str) -> String {
+        let normal = vnc_store::normalize_address(address);
+        match normal.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            Some(inner) => inner.to_string(),
+            None => normal,
+        }
+    }
+    key(a) == key(b)
+}
+
+/// The saved host a connect may take its stored secrets and its settings
+/// from, given the address and port it was asked to dial.
+///
+/// The webview names both the host and the endpoint, and the two used to be
+/// trusted to agree. They are now checked: a saved host's password, gateway
+/// password, key passphrase and tunnel are for that host's own address and
+/// port and nowhere else. Every legitimate caller resolves the endpoint FROM
+/// the profile (`open_session_window`, the agent plane), so they always
+/// agree, and the only honest mismatch is a host edited while one of its
+/// sessions was open. That connect is refused rather than quietly dialled
+/// without the profile: a refusal says what happened, where an ad hoc
+/// connect would drop the host's settings and could offer to save the old
+/// address as a second host. Reopening the host from the library dials the
+/// new address.
+///
+/// A named host that no longer exists has no address to check and no
+/// secrets worth reading, so the connect goes ahead as an ad hoc one.
+fn saved_host_for_dial(
+    profile: Option<vnc_store::HostProfile>,
+    address: &str,
+    port: u16,
+) -> Result<Option<vnc_store::HostProfile>, String> {
+    match profile {
+        Some(p) if !host_matches_session(&p, address, port) => Err(format!(
+            "The saved host \"{}\" is now set to a different address or port. Open it again from the library to connect.",
+            p.friendly_name
+        )),
+        other => Ok(other),
+    }
 }
 
 /// What [`bind_session_to_host`] did.
@@ -3463,6 +3513,69 @@ mod save_session_as_host_tests {
         assert!(host_matches_session(&host, "studio.example", 5900));
         assert!(!host_matches_session(&host, "studio.example", 5901));
         assert!(!host_matches_session(&host, "other.example", 5900));
+    }
+
+    fn saved(address: &str, port: u16) -> vnc_store::HostProfile {
+        vnc_store::HostProfile {
+            id: "h1".to_string(),
+            friendly_name: "Studio".to_string(),
+            address: address.to_string(),
+            port,
+            ..Default::default()
+        }
+    }
+
+    /// The saved host's own endpoint, however it is spelled, keeps the
+    /// profile and so its stored secrets.
+    #[test]
+    fn a_connect_to_the_saved_address_keeps_the_saved_host() {
+        for (address, port) in [
+            ("studio.example", 5900),
+            ("STUDIO.example.", 5900),
+            ("  studio.example  ", 5900),
+        ] {
+            let kept = saved_host_for_dial(Some(saved("Studio.Example", 5900)), address, port);
+            assert_eq!(kept.unwrap().map(|p| p.id).as_deref(), Some("h1"), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_connect_to_another_address_is_refused() {
+        let refused = saved_host_for_dial(Some(saved("studio.example", 5900)), "elsewhere.example", 5900);
+        assert!(refused.is_err());
+        assert!(refused.unwrap_err().contains("Studio"));
+    }
+
+    #[test]
+    fn a_connect_to_another_port_is_refused() {
+        assert!(saved_host_for_dial(Some(saved("studio.example", 5900)), "studio.example", 5901).is_err());
+        // An RDP host's port is its own too.
+        assert!(saved_host_for_dial(Some(saved("10.0.0.5", 3389)), "10.0.0.5", 3390).is_err());
+    }
+
+    /// A Boundary machine ID is an address like any other, port 0 included.
+    #[test]
+    fn a_boundary_id_matches_itself() {
+        let host = saved("123 456 789", 0);
+        assert!(saved_host_for_dial(Some(host.clone()), "123 456 789", 0).unwrap().is_some());
+        assert!(saved_host_for_dial(Some(host), "987 654 321", 0).is_err());
+    }
+
+    /// An IPv6 literal matches with or without its brackets, and a
+    /// different literal still does not.
+    #[test]
+    fn an_ipv6_address_matches_with_or_without_brackets() {
+        assert!(same_address("[2001:db8::1]", "2001:db8::1"));
+        assert!(same_address("2001:DB8::1", "[2001:db8::1]"));
+        assert!(!same_address("[2001:db8::1]", "2001:db8::2"));
+        assert!(host_matches_session(&saved("[::1]", 5900), "::1", 5900));
+    }
+
+    /// Quick connect names no host, and a host deleted since its window
+    /// opened has nothing left to check: both connect ad hoc.
+    #[test]
+    fn no_saved_host_connects_ad_hoc() {
+        assert!(saved_host_for_dial(None, "anything.example", 5900).unwrap().is_none());
     }
 }
 
