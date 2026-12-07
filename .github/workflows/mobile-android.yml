@@ -168,9 +168,76 @@ jobs:
       # below where it starts, and falls back to the parent of src-tauri when
       # it finds none. Started in mobile/src-tauri, `--prefix ../ui` built the
       # desktop UI at the repository root instead of the phone one.
+      # Gradle's downloads and wrapper are kept between runs, keyed on the
+      # build files, so a warm run fetches nothing. Runs on a pull request
+      # save under that pull request's ref, so a re-run starts warm too.
+      - name: Restore the Gradle cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('mobile/src-tauri/gen/android/**/*.gradle', 'mobile/src-tauri/gen/android/**/*.gradle.kts', 'mobile/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      # Maven Central answers bursts from shared runner addresses with 429.
+      # The init script puts Google's Maven Central mirror ahead of every
+      # repository list Gradle reads: plugin resolution, settings level
+      # repositories, buildscript classpaths and project dependencies, in the
+      # main build and in buildSrc alike. It lives outside the generated
+      # project, so `tauri android init` cannot undo it. The usual
+      # repositories stay behind it as fallbacks, and Gradle retries
+      # transient HTTP failures with backoff before it gives up.
+      - name: Point Gradle at a Maven Central mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-central-mirror.gradle <<'EOF'
+          def mirrorUrl = new URI('https://maven-central.storage-download.googleapis.com/maven2/')
+          def addMirror = { RepositoryHandler repos ->
+              repos.maven { r -> r.name = 'MavenCentralMirror'; r.url = mirrorUrl }
+          }
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories { repos ->
+                  addMirror(repos)
+                  repos.gradlePluginPortal()
+                  repos.google()
+                  repos.mavenCentral()
+              }
+              settings.dependencyResolutionManagement.repositories { repos ->
+                  addMirror(repos)
+              }
+          }
+          allprojects { project ->
+              addMirror(project.buildscript.repositories)
+              addMirror(project.repositories)
+          }
+          EOF
+          cat >> ~/.gradle/gradle.properties <<'EOF'
+          systemProp.org.gradle.internal.repository.max.retries=6
+          systemProp.org.gradle.internal.repository.initial.backoff=2000
+          EOF
+          touch "$RUNNER_TEMP/gradle-build-start"
+
       - name: Build the AAB and APK
         working-directory: mobile
         run: cargo tauri android build --ci --aab --apk --config "${{ steps.version.outputs.config }}"
+
+      # Stop the daemon so the cache is saved from files nobody holds open,
+      # and count what this run had to download. A warm run shows 0.
+      - name: Settle the Gradle cache
+        if: always()
+        shell: bash
+        run: |
+          android=mobile/src-tauri/gen/android
+          [ -x "$android/gradlew" ] && (cd "$android" && ./gradlew --stop) || true
+          rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
+          if [ -f "$RUNNER_TEMP/gradle-build-start" ] && [ -d ~/.gradle/caches/modules-2/files-2.1 ]; then
+            n=$(find ~/.gradle/caches/modules-2/files-2.1 -type f -newer "$RUNNER_TEMP/gradle-build-start" | wc -l)
+            echo "Files Gradle downloaded in this run: $n"
+            find ~/.gradle/caches/modules-2/files-2.1 -type f -newer "$RUNNER_TEMP/gradle-build-start" | head -n 20
+          fi
 
       - name: Collect the build outputs
         shell: bash
