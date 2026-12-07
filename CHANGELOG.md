@@ -49,6 +49,13 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ### Security
 
+* Hardening: a saved host's password, RD Gateway password, SSH key
+  passphrase and SSH tunnel are now used only when the address and port
+  being dialled are that host's own. A host edited while one of its sessions
+  is open is refused on Reconnect, with a message asking to open it again
+  from the library. The Files panel, the terminal and the WSL Detect button
+  check the address the same way and sign in without the stored secret when
+  it differs.
 * An agent never sees an unlock window or an approval dialog and cannot
   approve a login for a host. Its connect fails instead, and `hosts.list`
   only reports a Bitwarden credential as stored while Bitwarden is unlocked.

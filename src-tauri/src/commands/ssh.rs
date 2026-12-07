@@ -36,7 +36,9 @@ use ssh_transport::{Error as SshError, SshConfig};
 use std::path::Path;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::commands::files::{build_auth, local_username, AuthKind, FilesState};
+use crate::commands::files::{
+    build_auth, local_username, profile_for_address, AuthKind, FilesState,
+};
 
 /// Per-session terminal traffic. Flat JSON, `sessionId` beside `type`.
 pub const SSH_EVENT: &str = "ssh://event";
@@ -202,11 +204,13 @@ pub async fn ssh_list_wsl_distros(
     files: State<'_, FilesState>,
     config: SshConnectRequest,
 ) -> Result<Vec<String>, String> {
+    // The saved host's secret only for the saved host's own address.
+    let profile_id = profile_for_address(&app, config.profile_id.as_deref(), &config.host).await;
     let auth = build_auth(
         &app,
         config.auth,
         config.key_path.as_deref(),
-        config.profile_id.as_deref(),
+        profile_id.as_deref(),
     )
     .await?;
     let username = if config.username.trim().is_empty() {
@@ -263,11 +267,13 @@ pub async fn ssh_connect(
         tauri::async_runtime::spawn(async move { session.shutdown().await });
     }
 
+    // The saved host's secret only for the saved host's own address.
+    let profile_id = profile_for_address(&app, config.profile_id.as_deref(), &config.host).await;
     let auth = build_auth(
         &app,
         config.auth,
         config.key_path.as_deref(),
-        config.profile_id.as_deref(),
+        profile_id.as_deref(),
     )
     .await?;
 

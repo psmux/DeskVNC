@@ -304,6 +304,9 @@ pub async fn files_connect(
         disconnect_entry(&state, &session_id).await;
     }
 
+    // The saved host is only used at its own address (see `profile_for_address`),
+    // for its vault item and for the secret DeskVNC keeps alike.
+    let profile_id = profile_for_address(&app, config.profile_id.as_deref(), &config.host).await;
     // A saved SSH host whose saved credential is kept in a password manager
     // signs in with that item here too, as its terminal does, by the same rule
     // (`vnc_store::linked_vault_item`). Only for the panel's "stored" sign in:
@@ -314,7 +317,7 @@ pub async fn files_connect(
             &super::providers::Asker::Person {
                 window_label: window.label().to_string(),
             },
-            config.profile_id.as_deref(),
+            profile_id.as_deref(),
             &config.host,
             config.port,
         )
@@ -329,7 +332,7 @@ pub async fn files_connect(
                 &app,
                 config.auth,
                 config.key_path.as_deref(),
-                config.profile_id.as_deref(),
+                profile_id.as_deref(),
             )
             .await?,
             None,
@@ -1232,6 +1235,48 @@ fn vault_sign_in(login: vnc_store::StoredCredentials) -> (SshAuth, Option<String
     (auth, user)
 }
 
+/// `profile_id` when that saved host lives at `host`, and nothing otherwise.
+///
+/// The Files panel, the terminal and the WSL Detect button all name a host
+/// profile for its stored SSH secret and an address to dial, both from the
+/// webview. The secret is only for the saved host's own address, so a
+/// mismatch drops the profile and the connect goes on without stored
+/// secrets: the agent, or a key file with no passphrase, and otherwise a
+/// failed sign in. That is gentler than a refusal on purpose, because the
+/// host editor's Detect button sends the address field as typed, and a host
+/// whose address is being changed should not have its old password sent to
+/// the new one before anybody pressed Save.
+///
+/// The port is not compared. These side channels ride SSH on the saved
+/// tunnel port or 22, never on the profile's own VNC or RDP port, and the
+/// address is what decides which machine receives the secret.
+pub(crate) async fn profile_for_address(
+    app: &AppHandle,
+    profile_id: Option<&str>,
+    host: &str,
+) -> Option<String> {
+    let profile_id = profile_id?;
+    let state = app.try_state::<crate::state::AppState>()?;
+    let store = state.store.clone();
+    let lookup = profile_id.to_string();
+    let saved = super::blocking(move || store.get_host(&lookup))
+        .await
+        .ok()??;
+    if profile_matches_address(&saved, host) {
+        Some(saved.id)
+    } else {
+        tracing::warn!(
+            profile = %profile_id,
+            "a saved host's SSH secret was asked for at another address; connecting without it"
+        );
+        None
+    }
+}
+
+fn profile_matches_address(profile: &vnc_store::HostProfile, host: &str) -> bool {
+    super::session::same_address(&profile.address, host)
+}
+
 /// The SSH user saved for a host profile, when somebody typed one.
 async fn stored_ssh_user(app: &AppHandle, profile_id: Option<&str>) -> Option<String> {
     let profile_id = profile_id?;
@@ -1506,6 +1551,27 @@ mod tests {
         let (auth, user) = vault_sign_in(login);
         assert_eq!(user, None);
         assert!(matches!(auth, vnc_files::SshAuth::Agent));
+    }
+
+    /// The Files panel, the terminal and Detect use a saved host's SSH secret
+    /// only at that host's address. Any port is fine: SSH rides the tunnel
+    /// port or 22, never the host's own VNC or RDP port.
+    #[test]
+    fn a_side_channel_uses_the_saved_secret_only_at_the_saved_address() {
+        let host = vnc_store::HostProfile {
+            address: "Studio.Example.".to_string(),
+            port: 5900,
+            ..Default::default()
+        };
+        assert!(profile_matches_address(&host, "studio.example"));
+        assert!(!profile_matches_address(&host, "elsewhere.example"));
+        // A host editor whose address field is being changed.
+        assert!(!profile_matches_address(&host, "studio2.example"));
+        let v6 = vnc_store::HostProfile {
+            address: "[2001:db8::7]".to_string(),
+            ..Default::default()
+        };
+        assert!(profile_matches_address(&v6, "2001:db8::7"));
     }
 
     #[test]
