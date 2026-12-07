@@ -274,7 +274,7 @@ export function TileSkeleton(): ReactNode {
  * The modals that are open and answering the keyboard, oldest first.
  *
  * Each listens on the window in the capture phase, so with two open (the
- * master password dialog over the host editor) one Escape reached both and
+ * saved credential editor over the host editor) one Escape reached both and
  * closed the editor too, with whatever had been typed into it.
  * `stopPropagation` does not stop a second listener on the same target. Only
  * the modal opened last, the one on top, answers.
@@ -351,7 +351,7 @@ export function escapeIsForModal(e: KeyboardEvent): boolean {
  *
  * One hook for both panels, so that the rule is in one place and is what the
  * tests exercise. It asks whether a dialog is open, so that one Escape closes
- * the master password dialog and not the panel under it as well.
+ * a dialog and not the panel under it as well.
  */
 export function usePanelEscape(active: boolean, onEscape: (e: KeyboardEvent) => void): void {
   // The latest handler, read when the key arrives, so that a panel whose

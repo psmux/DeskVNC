@@ -609,6 +609,20 @@ export function importRdpFile(path: string): Promise<RdpImport> {
   return mustInvoke<RdpImport>("import_rdp_file", { path });
 }
 
+/**
+ * Ask the person for one file: a password manager's program in the add
+ * form, or a file an unlock window asks for. `null` when they cancelled.
+ */
+export async function pickOneFile(title: string, defaultPath?: string): Promise<string | null> {
+  const picked = await nativeOpen({
+    multiple: false,
+    directory: false,
+    title,
+    defaultPath: defaultPath || undefined,
+  });
+  return picked[0] ?? null;
+}
+
 /** Pick files to upload. */
 export function pickLocalFiles(title = "Choose files to send"): Promise<string[]> {
   return nativeOpen({ multiple: true, directory: false, title });

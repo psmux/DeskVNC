@@ -2082,10 +2082,9 @@ function SessionView({
   useEffect(() => {
     if (!terminal || !owns) return;
     const onKey = (e: KeyboardEvent): void => {
-      // An Escape for a dialog open over this view is the dialog's. The
-      // master password dialog opens over a session that has just failed on
-      // a locked vault, and dismissing it must not close the window with
-      // the Reconnect button the person is about to need.
+      // An Escape for a dialog open over this view is the dialog's. Dismissing
+      // a dialog must not close the window with the Reconnect button the
+      // person is about to need.
       if (e.key !== "Escape" || escapeIsForModal(e)) return;
       e.preventDefault();
       e.stopPropagation();

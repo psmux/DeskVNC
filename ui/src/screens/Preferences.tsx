@@ -10,7 +10,7 @@ import {
 } from "../lib/credentialStore";
 import { CREDENTIALS_UNLOCKED, OPEN_CREDENTIAL_UNLOCK } from "../components/CredentialUnlock";
 import { SavedCredentialsSection } from "../components/SavedCredentials";
-import { ProviderList } from "../components/PasswordSource";
+import { PasswordManagers } from "../components/PasswordSource";
 import { claimEscape, useModalLayer } from "../components/primitives";
 import {
   PREF_CLIPBOARD_AUTO,
@@ -295,9 +295,8 @@ export function Preferences({
   // Escape closes, like every other modal in the app (the X was the only way out).
   //
   // On the same stack as the dialogs, so that an Escape goes to whichever is
-  // on top. The Unlock button under Security opens a master password dialog
-  // over this, and off the stack one Escape closed that dialog and
-  // Preferences with it.
+  // on top. The Add password manager dialog opens over this, and off the
+  // stack one Escape closed that dialog and Preferences with it.
   const onTop = useModalLayer(true);
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -698,7 +697,7 @@ export function Preferences({
                   ) : null}
                 </div>
                 <SavedCredentialsSection />
-                <ProviderList />
+                <PasswordManagers />
                 <Toggle
                   label={t("Strict certificate pinning")}
                   description={t("Refuse to connect when a server's certificate changes, until you explicitly re-trust it")}

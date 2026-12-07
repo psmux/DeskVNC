@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { SettingsProvider, useSettings } from "./state/SettingsContext";
 import { ToastProvider, useToasts } from "./state/ToastContext";
 import { CredentialUnlockHost } from "./components/CredentialUnlock";
-import { ProviderUnlockHost } from "./components/PasswordSource";
+import { ProviderUnlockWindow } from "./components/ProviderUnlockWindow";
+import { unlockWindowProvider, windowKind } from "./lib/secretProviders";
 import { HostsProvider, useHosts } from "./state/HostsContext";
 import { DiscoveryProvider } from "./state/DiscoveryContext";
 import { SessionsProvider } from "./state/SessionsContext";
@@ -67,9 +68,6 @@ function SessionWindow(): ReactNode {
   return (
     <>
       <Session />
-      {/* A session in a window of its own is where a locked vault is found
-          out, so it is where the master password is asked for. */}
-      <ProviderUnlockHost />
       {aboutOpen ? <About onClose={() => setAboutOpen(false)} /> : null}
     </>
   );
@@ -92,6 +90,21 @@ export default function App(): ReactNode {
    */
   useEffect(() => installContextMenuSuppressor(), []);
 
+  // A password manager's unlock window (`request_secret_provider_unlock`)
+  // shows its unlock form and nothing else: no library, no sessions, no
+  // toasts from elsewhere. It is the only window a master password is typed in.
+  // A malformed id still makes this an unlock window, just an empty one,
+  // never the main window.
+  const unlockProvider = useMemo(() => unlockWindowProvider(), []);
+  const isUnlockWindow = useMemo(() => windowKind() === "unlock", []);
+  if (isUnlockWindow) {
+    return unlockProvider ? (
+      <SettingsProvider>
+        <ProviderUnlockWindow provider={unlockProvider} />
+      </SettingsProvider>
+    ) : null;
+  }
+
   return (
     <SettingsProvider>
       <ToastProvider>
@@ -110,7 +123,6 @@ export default function App(): ReactNode {
                   <TabsProvider>
                     <MainShell />
                     <CredentialUnlockHost />
-                    <ProviderUnlockHost />
                     <ToastShelf />
                   </TabsProvider>
                 </AgentActivityProvider>

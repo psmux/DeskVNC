@@ -46,7 +46,7 @@ export function isAuthFailure(reason: string): boolean {
     // installed. Every one of those sentences says "password", and asking
     // to be prompted is exactly wrong: a connect that prompts skips the
     // vault, so Reconnect would never use the link again.
-    r.includes(PROVIDER_LINK)
+    providerSymbol(r) !== null
   ) {
     return false;
   }
@@ -54,20 +54,92 @@ export function isAuthFailure(reason: string): boolean {
   return r.includes("auth") || r.includes("password") || r.includes("credential");
 }
 
-/** `commands::providers::LINK_ERROR`, the start of a failed vault lookup. */
+/** `commands::providers::LINK_ERROR`, the older start of a failed vault lookup. */
 const PROVIDER_LINK = "password-manager-link";
+
+/**
+ * The password manager symbols a connect can fail with, most specific
+ * first. `password-manager-link` is the general one an older shell sent.
+ */
+const PROVIDER_SYMBOLS = [
+  "provider-locked",
+  "provider-binding-refused",
+  "provider-removed",
+  "provider-not-enabled",
+  PROVIDER_LINK,
+] as const;
+export type ProviderSymbol = (typeof PROVIDER_SYMBOLS)[number];
+
+/** Which password manager failure this is, if any. */
+export function providerSymbol(reason: string): ProviderSymbol | null {
+  const r = reason.toLowerCase();
+  return PROVIDER_SYMBOLS.find((s) => r.includes(s)) ?? null;
+}
 
 /**
  * Is this a failure the person fixes outside the app and then tries again?
  *
- * A password manager item that could not be read. `isAuthFailure` is false
+ * A password manager item that could not be used. `isAuthFailure` is false
  * for it on purpose, so that Reconnect does not ask for a password, and the
  * core may report it with `can_retry: false`, which means "do not reconnect
  * automatically". This says the button belongs there anyway, as the plain
  * reconnect: the vault link is kept, and the item is simply asked for again.
  */
 export function retriesWithoutPrompt(reason: string): boolean {
-  return reason.toLowerCase().includes(PROVIDER_LINK);
+  return providerSymbol(reason) !== null;
+}
+
+/**
+ * A connect that found the password manager locked. The shell has already
+ * opened its unlock window when a person started the connect; the panel
+ * offers "Unlock and retry", and retries by itself once it is unlocked.
+ */
+export function needsProviderUnlock(reason: string): boolean {
+  return providerSymbol(reason) === "provider-locked";
+}
+
+/** The plain sentence for a password manager failure. */
+function diagnoseProvider(symbol: ProviderSymbol, text: string): string {
+  switch (symbol) {
+    case "provider-locked":
+      return (
+        "This computer signs in with a login kept in a password manager, and the " +
+        "password manager is locked. Unlock it, then retry."
+      );
+    case "provider-binding-refused":
+      return (
+        "The password manager login was not used. Its links do not name this " +
+        "address, and it was not allowed for this computer. Connect by hand and " +
+        "allow it when asked, or choose another login in the saved credential."
+      );
+    case "provider-removed":
+      return (
+        "This computer signs in with a login kept in a password manager that was " +
+        "removed from DeskVNC. Add it again in Preferences, Security, or edit the " +
+        "saved credential to keep the login in DeskVNC."
+      );
+    case "provider-not-enabled":
+      return (
+        "This computer signs in with a login kept in a password manager that is not " +
+        "set up in DeskVNC. Add it in Preferences, Security, Password managers."
+      );
+    case PROVIDER_LINK: {
+      // What follows the symbol is the provider's own sentence, written for
+      // a person, and shown as it is.
+      const at = text.toLowerCase().indexOf(PROVIDER_LINK);
+      const detail = text.slice(at + PROVIDER_LINK.length).replace(/^[:\s]+/, "").trim();
+      const sentence = detail ? detail[0].toUpperCase() + detail.slice(1) : "";
+      if (/is locked; unlock it/i.test(detail)) {
+        return `${sentence}, then reconnect.`;
+      }
+      return (
+        "This computer signs in with a login kept in a password manager, and " +
+        "it could not be read" +
+        (sentence ? `: ${sentence}` : "") +
+        (/[.!?]$/.test(sentence) ? "" : ".")
+      );
+    }
+  }
 }
 
 export function diagnose(reason: unknown): string {
@@ -77,20 +149,9 @@ export function diagnose(reason: unknown): string {
   // provider's own sentence, written for a person and shown as it is, and
   // it routinely contains words the arms below would read as something else
   // ("password" for a locked vault).
-  const linkAt = r.indexOf(PROVIDER_LINK);
-  if (linkAt >= 0) {
-    const detail = text.slice(linkAt + PROVIDER_LINK.length).replace(/^[:\s]+/, "").trim();
-    const sentence = detail ? detail[0].toUpperCase() + detail.slice(1) : "";
-    if (/is locked; unlock it/i.test(detail)) {
-      return `${sentence}, then reconnect.`;
-    }
-    return (
-      "This computer signs in with a login kept in a password manager, and " +
-      "it could not be read" +
-      (sentence ? `: ${sentence}` : "") +
-      (/[.!?]$/.test(sentence) ? "" : ".")
-    );
-  }
+  // `provider-binding-refused` would otherwise read as a refused port.
+  const provider = providerSymbol(r);
+  if (provider) return diagnoseProvider(provider, text);
   // Ordered: "cancelled" must win over the generic auth match below, or
   // dismissing the password prompt would be reported as a failed login.
   if (r.includes("cancel")) return "Authentication was cancelled. Reconnect to try again.";

@@ -3,9 +3,13 @@ import {
   addressFromItem,
   canUnlock,
   describeProvider,
+  inMainWindow,
+  isCancelled,
   isProviderLockedError,
   itemLabel,
+  unlockWindowProvider,
   vaultRefFromItem,
+  windowKind,
   type ProviderInfo,
   type VaultItem,
   type VaultTarget,
@@ -92,7 +96,7 @@ describe("a picked vault item", () => {
 describe("what a provider's state means to the person", () => {
   it("offers Unlock only for a locked provider", () => {
     expect(canUnlock(provider({ state: "locked" }))).toBe(true);
-    for (const state of ["ready", "signed-out", "not-installed", "error"] as const) {
+    for (const state of ["ready", "signedOut", "notInstalled", "error"] as const) {
       expect(canUnlock(provider({ state }))).toBe(false);
     }
   });
@@ -105,7 +109,7 @@ describe("what a provider's state means to the person", () => {
   });
 
   it("prefers the shell's own sentence where it has one", () => {
-    expect(describeProvider(provider({ state: "signed-out", detail: "Run `bw login` once." }))).toBe(
+    expect(describeProvider(provider({ state: "signedOut", detail: "Run `bw login` once." }))).toBe(
       "Run `bw login` once.",
     );
     expect(describeProvider(provider({ state: "error", detail: "boom" }))).toBe("It could not be read: boom");
@@ -122,5 +126,52 @@ describe("small things", () => {
     // The text of `vnc_store::Error::ProviderLocked`.
     expect(isProviderLockedError("Bitwarden is locked; unlock it to use the passwords it holds")).toBe(true);
     expect(isProviderLockedError("Bitwarden: that master password was not accepted")).toBe(false);
+  });
+});
+
+describe("the shell's symbols", () => {
+  it("recognises a locked provider by its symbol", () => {
+    expect(isProviderLockedError("provider-locked: Bitwarden is locked")).toBe(true);
+    expect(isProviderLockedError(new Error("provider-locked"))).toBe(true);
+    expect(isProviderLockedError("provider-binding-refused")).toBe(false);
+  });
+
+  it("treats a cancelled native confirmation as a quiet no", () => {
+    expect(isCancelled("provider-add-cancelled")).toBe(true);
+    expect(isCancelled(new Error("provider-remove-cancelled"))).toBe(true);
+    expect(isCancelled("provider-locked")).toBe(false);
+    expect(isCancelled("the program is not an absolute path")).toBe(false);
+  });
+
+  it("states the auto lock time of an unlocked provider", () => {
+    expect(describeProvider(provider({ state: "ready", idleLockMinutes: 15 }))).toContain(
+      "It locks itself after 15 minutes unused.",
+    );
+    expect(describeProvider(provider({ state: "ready", idleLockMinutes: 1 }))).toContain("after a minute unused");
+  });
+});
+
+describe("which window this is", () => {
+  it("is the unlock window only with its query parameter", () => {
+    expect(windowKind("?providerUnlock=bitwarden")).toBe("unlock");
+    expect(windowKind("?sessionId=abc")).toBe("session");
+    expect(windowKind("")).toBe("main");
+    expect(windowKind("?other=1")).toBe("main");
+  });
+
+  it("accepts only a plain provider id", () => {
+    expect(unlockWindowProvider("?providerUnlock=bitwarden")).toBe("bitwarden");
+    expect(unlockWindowProvider("?providerUnlock=Bit%20warden")).toBeNull();
+    expect(unlockWindowProvider("?providerUnlock=../x")).toBeNull();
+    expect(unlockWindowProvider("?providerUnlock=")).toBeNull();
+    expect(unlockWindowProvider("")).toBeNull();
+    // A bad id is still not the main window.
+    expect(windowKind("?providerUnlock=../x")).toBe("unlock");
+  });
+
+  it("searches a vault from the main window only", () => {
+    expect(inMainWindow("")).toBe(true);
+    expect(inMainWindow("?sessionId=abc")).toBe(false);
+    expect(inMainWindow("?providerUnlock=bitwarden")).toBe(false);
   });
 });

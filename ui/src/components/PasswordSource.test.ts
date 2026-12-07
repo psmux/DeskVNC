@@ -3,14 +3,11 @@ import { act, createElement, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 
-// The shell, faked at the IPC boundary. `listen` is the one every window
-// hears; the webview window's own `listen` is the one only this window does.
-// The two are kept apart because which of them a component uses is the thing
-// under test.
+// The shell, faked at the IPC boundary. Every command the UI sends is
+// recorded, so a test can say what was never asked.
 const calls: { cmd: string; args: unknown }[] = [];
 const answers: Record<string, (args: unknown) => unknown> = {};
-const heardByEveryWindow: Record<string, (e: { payload: unknown }) => void> = {};
-const heardByThisWindow: Record<string, (e: { payload: unknown }) => void> = {};
+const heard: Record<string, (e: { payload: unknown }) => void> = {};
 
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
@@ -23,21 +20,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (event: string, handler: (e: { payload: unknown }) => void) => {
-    heardByEveryWindow[event] = handler;
-    return () => delete heardByEveryWindow[event];
+    heard[event] = handler;
+    return () => delete heard[event];
   },
 }));
-vi.mock("@tauri-apps/api/webviewWindow", () => ({
-  getCurrentWebviewWindow: () => ({
-    label: "session-1",
-    listen: async (event: string, handler: (e: { payload: unknown }) => void) => {
-      heardByThisWindow[event] = handler;
-      return () => delete heardByThisWindow[event];
-    },
-  }),
-}));
 
-const { ProviderUnlockHost } = await import("./PasswordSource");
+const { PasswordManagers, parseIdleMinutes, bindingTarget } = await import("./PasswordSource");
 const { HostDialog, SavedCredentialDialog, draftFromHost } = await import("./HostDialog");
 const { blankSavedCredential } = await import("../lib/savedCredentials");
 const { Dialog, claimEscape, escapeIsForModal, useModalLayer, usePanelEscape } = await import(
@@ -45,7 +33,6 @@ const { Dialog, claimEscape, escapeIsForModal, useModalLayer, usePanelEscape } =
 );
 const { resetProvidersForTests } = await import("../lib/providerStore");
 const { ToastProvider } = await import("../state/ToastContext");
-const { OPEN_PROVIDER_UNLOCK, SECRET_PROVIDER_LOCKED } = await import("../lib/secretProviders");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -55,8 +42,7 @@ beforeEach(() => {
   resetProvidersForTests();
   calls.length = 0;
   for (const k of Object.keys(answers)) delete answers[k];
-  for (const k of Object.keys(heardByEveryWindow)) delete heardByEveryWindow[k];
-  for (const k of Object.keys(heardByThisWindow)) delete heardByThisWindow[k];
+  for (const k of Object.keys(heard)) delete heard[k];
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 });
 afterEach(() => {
@@ -73,7 +59,7 @@ function mount(node: ReactNode): void {
 }
 
 async function flush(): Promise<void> {
-  for (let i = 0; i < 5; i++) await act(async () => await Promise.resolve());
+  for (let i = 0; i < 8; i++) await act(async () => await Promise.resolve());
 }
 
 /** One Escape on the window, as the capture-phase listeners see it. */
@@ -83,34 +69,252 @@ function escape(): void {
   });
 }
 
-function unlockDialogIsOpen(): boolean {
-  return /Unlock Bitwarden/.test(document.body.textContent ?? "");
+function button(text: string, scope: ParentNode = document): HTMLButtonElement {
+  const b = [...scope.querySelectorAll<HTMLButtonElement>("button")].find((x) => x.textContent?.trim() === text);
+  if (!b) throw new Error(`no ${text} button`);
+  return b;
 }
 
-function askToUnlock(): void {
+function maybeButton(text: string): HTMLButtonElement | undefined {
+  return [...document.querySelectorAll<HTMLButtonElement>("button")].find((x) => x.textContent?.trim() === text);
+}
+
+function commands(): string[] {
+  return calls.map((c) => c.cmd);
+}
+
+function typeInto(input: HTMLInputElement, value: string): void {
   act(() => {
-    window.dispatchEvent(
-      new CustomEvent(OPEN_PROVIDER_UNLOCK, { detail: { provider: "bitwarden", name: "Bitwarden" } }),
-    );
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
 
-describe("ProviderUnlockHost", () => {
-  it("hears a locked vault from its own window only", async () => {
-    mount(createElement(ProviderUnlockHost));
-    // The shell sends this to the window that connected. A listener every
-    // window shares would open the dialog in all of them.
-    await vi.waitFor(() => expect(heardByThisWindow[SECRET_PROVIDER_LOCKED]).toBeTypeOf("function"));
-    expect(heardByEveryWindow[SECRET_PROVIDER_LOCKED]).toBeUndefined();
+// ------------------------------------------------------------ test dialog
 
-    expect(unlockDialogIsOpen()).toBe(false);
-    act(() =>
-      heardByThisWindow[SECRET_PROVIDER_LOCKED]({ payload: { provider: "bitwarden", name: "Bitwarden" } }),
+/** A dialog opened over something, standing in for any modal on top. */
+let openOver: (open: boolean) => void = () => undefined;
+function Over(): ReactNode {
+  const [open, setOpen] = useState(false);
+  openOver = (o) => act(() => setOpen(o));
+  return open ? createElement(Dialog, { title: "Over", onClose: () => setOpen(false), children: "over" }) : null;
+}
+function overIsOpen(): boolean {
+  return document.querySelector('[role="dialog"][aria-label="Over"]') !== null;
+}
+
+// ------------------------------------------------------------ none added
+
+describe("with no password manager added", () => {
+  beforeEach(() => {
+    answers.secret_providers = () => [];
+  });
+
+  it("shows one quiet line with Add, and asks the shell for nothing but the empty list", async () => {
+    mount(createElement(PasswordManagers));
+    await flush();
+    const section = document.querySelector('[data-testid="password-managers"]')!;
+    expect(section.textContent).toContain("Password managers");
+    expect(button("Add", section)).toBeTruthy();
+    expect(document.querySelector('[data-testid="provider-list"]')).toBeNull();
+    expect(maybeButton("Unlock")).toBeUndefined();
+    expect(maybeButton("Lock")).toBeUndefined();
+    expect(maybeButton("Remove")).toBeUndefined();
+    // No catalog, no status, no bindings, no program detection, no search.
+    expect(new Set(commands())).toEqual(new Set(["secret_providers"]));
+  });
+
+  it("offers no Stored in choice in the saved credential editor, and searches nothing", async () => {
+    mount(
+      createElement(SavedCredentialDialog, {
+        initial: blankSavedCredential(),
+        onSaved: () => undefined,
+        onClose: () => undefined,
+      }),
     );
     await flush();
-    expect(unlockDialogIsOpen()).toBe(true);
+    // The DeskVNC field hints say "Stored in your system keychain", which is not the choice.
+    expect(document.querySelector('[role="radiogroup"][aria-label="Credential storage"]')).toBeNull();
+    expect([...document.querySelectorAll('[role="radio"]')].map((r) => r.textContent)).not.toContain("Bitwarden");
+    expect(document.querySelector('[data-testid="vault-item-picker"]')).toBeNull();
+    for (const cmd of ["search_secret_provider", "secret_provider_catalog", "secret_provider_bindings"]) {
+      expect(commands()).not.toContain(cmd);
+    }
   });
 });
+
+// ------------------------------------------------------------ add flow
+
+describe("adding a password manager", () => {
+  beforeEach(() => {
+    answers.secret_providers = () => [];
+    answers.secret_provider_catalog = () => [{ id: "bitwarden", name: "Bitwarden" }];
+    answers.detect_secret_provider_program = () => "/usr/local/bin/bw";
+  });
+
+  async function openAdd(): Promise<void> {
+    mount(createElement(PasswordManagers));
+    await flush();
+    act(() => button("Add").click());
+    await flush();
+  }
+
+  function radio(name: string): HTMLButtonElement {
+    const b = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+      (x) => x.textContent?.trim() === name,
+    );
+    if (!b) throw new Error(`no ${name} choice`);
+    return b;
+  }
+
+  function dialog(): Element | null {
+    return document.querySelector('[role="dialog"][aria-label="Add a password manager"]');
+  }
+
+  it("reads the catalog only when Add is pressed, then fills the program it found", async () => {
+    mount(createElement(PasswordManagers));
+    await flush();
+    expect(commands()).not.toContain("secret_provider_catalog");
+    act(() => button("Add").click());
+    await flush();
+    expect(commands()).toContain("secret_provider_catalog");
+    expect(commands()).not.toContain("detect_secret_provider_program");
+
+    act(() => radio("Bitwarden").click());
+    await flush();
+    expect(calls.find((c) => c.cmd === "detect_secret_provider_program")?.args).toEqual({ provider: "bitwarden" });
+    const program = document.querySelector<HTMLInputElement>('input[aria-label="Bitwarden program"]')!;
+    expect(program.value).toBe("/usr/local/bin/bw");
+    const minutes = document.querySelector<HTMLInputElement>('input[aria-label="Minutes before it locks itself"]')!;
+    expect(minutes.value).toBe("15");
+    expect(maybeButton("Browse…")).toBeTruthy();
+  });
+
+  it("sends the provider, program and auto lock time, and closes once added", async () => {
+    let added = false;
+    answers.add_secret_provider = () => {
+      added = true;
+      return null;
+    };
+    await openAdd();
+    act(() => radio("Bitwarden").click());
+    await flush();
+    const minutes = document.querySelector<HTMLInputElement>('input[aria-label="Minutes before it locks itself"]')!;
+    typeInto(minutes, "30");
+    act(() => button("Add", dialog()!).click());
+    await flush();
+    expect(added).toBe(true);
+    expect(calls.find((c) => c.cmd === "add_secret_provider")?.args).toEqual({
+      provider: "bitwarden",
+      program: "/usr/local/bin/bw",
+      idleLockMinutes: 30,
+    });
+    expect(dialog()).toBeNull();
+  });
+
+  it("stays open and says nothing when the shell's confirmation is cancelled", async () => {
+    answers.add_secret_provider = () => {
+      throw "provider-add-cancelled";
+    };
+    await openAdd();
+    act(() => radio("Bitwarden").click());
+    await flush();
+    act(() => button("Add", dialog()!).click());
+    await flush();
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("shows any other refusal", async () => {
+    answers.add_secret_provider = () => {
+      throw "the program must be an absolute path to a file";
+    };
+    await openAdd();
+    act(() => radio("Bitwarden").click());
+    await flush();
+    act(() => button("Add", dialog()!).click());
+    await flush();
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toContain("absolute path");
+  });
+
+  it("will not add with an auto lock time out of range", async () => {
+    await openAdd();
+    act(() => radio("Bitwarden").click());
+    await flush();
+    const minutes = document.querySelector<HTMLInputElement>('input[aria-label="Minutes before it locks itself"]')!;
+    typeInto(minutes, "0");
+    expect(button("Add", dialog()!).disabled).toBe(true);
+    expect(parseIdleMinutes("1441")).toBeNull();
+    expect(parseIdleMinutes("1.5")).toBeNull();
+    expect(parseIdleMinutes(" 15 ")).toBe(15);
+  });
+});
+
+// ------------------------------------------------------------ one added
+
+describe("a password manager that was added", () => {
+  const binding = { provider: "bitwarden", itemId: "item-1", itemName: "Front desk", address: "192.0.2.7", port: 3389 };
+
+  beforeEach(() => {
+    answers.secret_providers = () => [
+      { id: "bitwarden", name: "Bitwarden", state: "locked", account: null, detail: null, idleLockMinutes: 15 },
+    ];
+    answers.secret_provider_bindings = () => [binding];
+    answers.request_secret_provider_unlock = () => null;
+    answers.remove_secret_provider = () => null;
+    answers.revoke_secret_provider_binding = () => null;
+  });
+
+  it("asks the shell for its unlock window and never shows a master password box", async () => {
+    mount(createElement(PasswordManagers));
+    await flush();
+    act(() => button("Unlock").click());
+    await flush();
+    expect(calls.find((c) => c.cmd === "request_secret_provider_unlock")?.args).toEqual({ provider: "bitwarden" });
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    expect(commands()).not.toContain("unlock_secret_provider");
+  });
+
+  it("lists the logins allowed on other computers, and revokes one", async () => {
+    mount(createElement(PasswordManagers));
+    await flush();
+    expect(document.body.textContent).toContain("Front desk");
+    expect(document.body.textContent).toContain("192.0.2.7:3389");
+    act(() => button("Revoke").click());
+    await flush();
+    expect(calls.find((c) => c.cmd === "revoke_secret_provider_binding")?.args).toEqual({
+      provider: "bitwarden",
+      itemId: "item-1",
+      address: "192.0.2.7",
+      port: 3389,
+    });
+  });
+
+  it("removes it through the shell, which confirms on its own", async () => {
+    mount(createElement(PasswordManagers));
+    await flush();
+    act(() => button("Remove").click());
+    await flush();
+    expect(calls.find((c) => c.cmd === "remove_secret_provider")?.args).toEqual({ provider: "bitwarden" });
+  });
+
+  it("reads the list again when the shell says it changed", async () => {
+    mount(createElement(PasswordManagers));
+    await flush();
+    const before = commands().filter((c) => c === "secret_providers").length;
+    expect(heard["secret-providers-changed"]).toBeTypeOf("function");
+    act(() => heard["secret-providers-changed"]({ payload: { provider: "bitwarden" } }));
+    await flush();
+    expect(commands().filter((c) => c === "secret_providers").length).toBeGreaterThan(before);
+  });
+
+  it("writes an IPv6 address in brackets", () => {
+    expect(bindingTarget({ address: "fe80::1", port: 22 })).toBe("[fe80::1]:22");
+  });
+});
+
+// ------------------------------------------------------------ escape
 
 describe("Escape with a dialog open", () => {
   /**
@@ -127,15 +331,15 @@ describe("Escape with a dialog open", () => {
     return { dismissed: () => count, stop: () => window.removeEventListener("keydown", onKey, true) };
   }
 
-  it("closes the master password dialog and not the session it opened over", () => {
+  it("closes the dialog and not the session it opened over", () => {
     // Registered before the dialog exists, so it runs first.
     const session = sessionUnderneath();
-    mount(createElement(ProviderUnlockHost));
-    askToUnlock();
-    expect(unlockDialogIsOpen()).toBe(true);
+    mount(createElement(Over));
+    openOver(true);
+    expect(overIsOpen()).toBe(true);
 
     escape();
-    expect(unlockDialogIsOpen()).toBe(false);
+    expect(overIsOpen()).toBe(false);
     expect(session.dismissed()).toBe(0);
 
     // With no dialog left, Escape is the session's again.
@@ -145,14 +349,12 @@ describe("Escape with a dialog open", () => {
   });
 
   it("does the same when the session's listener runs after the dialog's", () => {
-    mount(createElement(ProviderUnlockHost));
-    askToUnlock();
-    // Registered after the dialog's listener: by the time it runs the dialog
-    // may already be gone, and it must still leave this Escape alone.
+    mount(createElement(Over));
+    openOver(true);
     const session = sessionUnderneath();
 
     escape();
-    expect(unlockDialogIsOpen()).toBe(false);
+    expect(overIsOpen()).toBe(false);
     expect(session.dismissed()).toBe(0);
     session.stop();
   });
@@ -173,10 +375,10 @@ describe("Escape with a dialog open", () => {
         children: "lower",
       });
     }
-    // The master password dialog, with a host of its own. Its close is
-    // committed before the lower dialog's listener runs, as React does
-    // between two listeners of a real key press, which leaves the lower
-    // dialog on top by the time its listener asks.
+    // A dialog with a host of its own. Its close is committed before the
+    // lower dialog's listener runs, as React does between two listeners of
+    // a real key press, which leaves the lower dialog on top by the time
+    // its listener asks.
     function Upper(): ReactNode {
       const [open, setOpen] = useState(true);
       closeUpper = () => {
@@ -212,12 +414,12 @@ describe("Escape with a dialog open", () => {
       }, [onTop]);
       return dialog
         ? createElement(Dialog, {
-            title: "Unlock",
+            title: "Add",
             onClose: () => {
               closed.push("dialog");
               setDialog(false);
             },
-            children: "unlock",
+            children: "add",
           })
         : null;
     }
@@ -257,23 +459,14 @@ describe("Escape in the file panel and the toolbar terminal", () => {
     return createElement("div", null, "files");
   }
 
-  // An Escape that closes the master password dialog must not also close
-  // the file panel or the terminal under it.
   it("leaves an Escape meant for a dialog open over the panel alone", () => {
     const closed: string[] = [];
-    mount(
-      createElement(
-        "div",
-        null,
-        createElement(Panel, { closed }),
-        createElement(ProviderUnlockHost),
-      ),
-    );
-    askToUnlock();
-    expect(unlockDialogIsOpen()).toBe(true);
+    mount(createElement("div", null, createElement(Panel, { closed }), createElement(Over)));
+    openOver(true);
+    expect(overIsOpen()).toBe(true);
 
     escape();
-    expect(unlockDialogIsOpen()).toBe(false);
+    expect(overIsOpen()).toBe(false);
     expect(closed).toEqual([]);
 
     // With the dialog gone, Escape is the panel's again.
@@ -283,8 +476,8 @@ describe("Escape in the file panel and the toolbar terminal", () => {
 
   it("does the same when the dialog was listening before the panel was", () => {
     const closed: string[] = [];
-    mount(createElement(ProviderUnlockHost));
-    askToUnlock();
+    mount(createElement(Over));
+    openOver(true);
     // A panel opened while the dialog is up listens after it, and by the
     // time its listener runs the dialog may already have closed.
     const lateHost = document.createElement("div");
@@ -293,7 +486,7 @@ describe("Escape in the file panel and the toolbar terminal", () => {
     act(() => lateRoot.render(createElement(Panel, { closed })));
 
     escape();
-    expect(unlockDialogIsOpen()).toBe(false);
+    expect(overIsOpen()).toBe(false);
     expect(closed).toEqual([]);
     act(() => lateRoot.unmount());
     lateHost.remove();
@@ -315,6 +508,8 @@ describe("Escape in the file panel and the toolbar terminal", () => {
     expect(closed).toEqual([]);
   });
 });
+
+// ------------------------------------------------------------ item search
 
 describe("the vault item search in the saved credential editor", () => {
   function oneReadyBitwarden(): void {
@@ -363,6 +558,27 @@ describe("the vault item search in the saved credential editor", () => {
     });
     expect(letter.defaultPrevented).toBe(false);
     expect(saved).toEqual([]);
+  });
+
+  it("offers Unlock for a locked provider through the shell's unlock window", async () => {
+    answers.secret_providers = () => [
+      { id: "bitwarden", name: "Bitwarden", state: "locked", account: null, detail: null },
+    ];
+    answers.request_secret_provider_unlock = () => null;
+    mount(
+      createElement(SavedCredentialDialog, {
+        initial: blankSavedCredential(),
+        onSaved: () => undefined,
+        onClose: () => undefined,
+      }),
+    );
+    await vi.waitFor(() => radio("Bitwarden"));
+    act(() => radio("Bitwarden").click());
+    act(() => button("Unlock").click());
+    await flush();
+    expect(calls.find((c) => c.cmd === "request_secret_provider_unlock")?.args).toEqual({ provider: "bitwarden" });
+    expect(commands()).not.toContain("search_secret_provider");
+    expect(document.querySelector('input[type="password"]')).toBeNull();
   });
 
   it("closes only the saved-credential dialog on Escape while the item search is open", async () => {
