@@ -12,27 +12,43 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ### Added
 
-* A saved credential can be kept in Bitwarden instead of DeskVNC. Choose
+* Password managers, Bitwarden first. Nothing changes unless you add one:
+  passwords you type into DeskVNC are still kept in the system keychain, or
+  in the encrypted file where there is none, and with no password manager
+  added DeskVNC runs nothing to do with them.
+* Preferences, Security, Password managers: Add Bitwarden. DeskVNC suggests
+  where the `bw` program is, you confirm the path in a system dialog, and
+  from then on it only ever runs that program. The list of added managers is
+  kept with your saved passwords, not in the settings database.
+* A saved credential can then be kept in Bitwarden instead of DeskVNC. Choose
   Stored in: Bitwarden when you add or edit one and pick the item; DeskVNC
   keeps only which item it is and reads the user name and password from
-  Bitwarden each time you connect, so a password changed in Bitwarden is the
-  one that is used. Hosts pick it with the same Credential picker as any
-  saved credential, and it works for VNC, RDP and SSH hosts that sign in with
-  a password, and for the Files panel of such an SSH host.
+  Bitwarden each time you connect. It works for VNC, RDP and SSH hosts that
+  sign in with a password, and for the Files panel of such an SSH host.
+  `bw` has to be installed and signed in once with `bw login`.
 * When you add a saved credential from a host's editor, logins whose address
   matches the host are listed before you type, and picking one for a host
   with no address fills the address (and the port, when the item's link is
   for this protocol or names none).
-* Bitwarden is reached through its command line client, `bw`, which has to be
-  installed and signed in once with `bw login`. DeskVNC asks for the master
-  password in the window that needs it and keeps the vault unlocked until the
-  app closes or you lock it under Preferences, Security. The master password
-  is handed to `bw` and is not saved.
-* Unlocking or locking a password manager in one window shows in every
-  window.
 * On a host whose saved credential is kept in Bitwarden, ticking Remember
   after a failed sign in saves what you typed for that host, but the next
   connect still uses the Bitwarden item until you pick another credential.
+* A Bitwarden login only goes to the computers its own URIs name, on the port
+  they name. Used for any other address or port, DeskVNC asks first in a
+  system dialog ("Use the Bitwarden login ... for host:port?") and remembers
+  a yes. Preferences lists what you approved and lets you take it back.
+* Connecting while Bitwarden is locked opens a small unlock window over the
+  one you are using. The master password goes to `bw` and is not saved.
+  Bitwarden locks again after 15 minutes unused (you can change it), when the
+  computer sleeps and when DeskVNC quits.
+
+### Security
+
+* An agent never sees an unlock window or an approval dialog and cannot
+  approve a login for a host. Its connect fails instead, and `hosts.list`
+  only reports a Bitwarden credential as stored while Bitwarden is unlocked.
+* A connect whose Bitwarden item cannot be read fails and says why. It never
+  falls back to a password DeskVNC keeps or to a prompt.
 
 ### Fixed
 
@@ -44,11 +60,10 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 * The toolbar terminal, an SSH tunnel's own login, the WSL list and the phone
   app do not read password managers; they ask.
-* An agent cannot unlock Bitwarden. A connect it starts while the vault is
-  locked fails and says so.
 * An SSH key credential is kept in DeskVNC only.
 * A credential kept in Bitwarden cannot be copied onto its hosts when you
   delete it; its hosts ask instead. Nothing in Bitwarden is changed.
+* The add, remove and approval dialogs are in English for now.
 * Bitwarden's master password reprompt on an item is not honoured.
 
 ## [0.36.14] (2026-12-05)

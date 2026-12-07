@@ -376,9 +376,11 @@ their next connect. A credential kept in a password manager has nothing to
 copy, so `keepOnHosts: true` on one is refused before anything changes.
 Deleting it never changes anything in the password manager.
 
-The agent plane's `hosts.list` counts a saved credential with a secret, or
-one kept in a password manager, in `credentialStored` and sends nothing else
-about it: not which item, nor its name.
+The agent plane's `hosts.list` counts a saved credential with a secret in
+`credentialStored`, and one kept in a password manager only while that
+provider is added and unlocked (an agent cannot unlock one, so a locked or
+removed provider means the connect would fail). It sends nothing else about
+it: not which item, nor its name.
 
 ### Saved credentials kept in a password manager
 
@@ -388,8 +390,9 @@ place, `vnc_store::linked_vault_item`, and every connect path asks it. It
 returns the item when the credential the host names fits the host's protocol
 (so never on a Boundary computer) and is a password credential with a
 `vault`; for anything else, including a dangling id, it returns none and the
-host resolves as described above. A store error while deciding is logged and
-read as none, so that connect asks; it never signs in as someone else.
+host resolves as described above. A store error while deciding fails the
+connect with `password-manager-link: `; it is never read as "no vault item",
+which would sign in with a password DeskVNC keeps, or prompt.
 
 A credential kept in a password manager is a password credential, so an SSH
 host that picks one signs in with a password, exactly as with a password
@@ -414,37 +417,80 @@ A connect that asks to be prompted (`ignoreStoredCredentials: true`) does not
 read the item, and still leaves those sign in fields out, so the prompt opens
 without a user name rather than with an account saved before.
 
-When the item cannot be fetched the connect fails, and the error begins
-`password-manager-link: ` followed by the provider's sentence; an item that
-is gone reads `password-manager-link: Bitwarden: the linked item is no longer
-in the vault; choose it again in the saved credential`. That prefix is a
-contract: `diagnose.ts` keys on it so that a locked vault is not read as a
-rejected password, and the Reconnect it offers does not ask for one. A locked
-provider also sends [`secret-provider-locked`](#secret-provider-locked-a-connect-that-needed-a-locked-vault)
-to the window that asked, which asks for the master password.
+The item signs in only to the machine this connect actually dials: the
+`address` and `port` `connect_session` was given (after the default port is
+filled in) or `files_connect`'s `config.host` and `config.port`, never the
+profile's address or a name the server reports. It may when one of the
+item's login URIs names that host (and that port, when the URI names one),
+or when the person approved exactly this provider, item, address and port
+before. See `docs/CREDENTIAL_PROVIDERS.md`, "The binding rule".
+
+Every failure fails the connect. Nothing falls back to a password DeskVNC
+keeps or to a prompt. The error is a symbol, a colon and a sentence:
+
+| Symbol | When | A person's connect | An agent's connect |
+|---|---|---|---|
+| `provider-locked` | the provider is locked | Rust opens the unlock window (as `request_secret_provider_unlock` does) over the window that connected, then fails. Retrying after the unlock works. | fails, opens nothing |
+| `provider-binding-refused` | the item's URIs do not name the dialed host and nothing approved it | Rust asks in a native dialog: "Use the Bitwarden login <item> (<username>) for <address>:<port>?". Yes stores the approval and the connect goes on; No fails. | fails, never asks; the person connects once by hand |
+| `provider-removed` | the credential names a provider that is not added (any more) | fails | fails |
+| `password-manager-link` | anything else: the store, the provider's program, an item that is gone | fails | fails |
+
+`diagnose.ts` keys on these symbols, so a locked vault is not read as a
+rejected password. A connect is an agent's when the agent plane opened its
+session, or asked to open that machine in the last 60 seconds
+(`Providers::note_agent_dial`); a Files sidecar an agent opens is always the
+agent's.
 
 The Files panel of an SSH host (`files_connect` and an agent's sidecar) takes
 the same user name and password. No other protocol has one.
 
 Not covered: the toolbar terminal (`ssh_connect`), an SSH tunnel's own login
 (`tunnel::establish`), the WSL distro list and the phone app read DeskVNC's
-own store only, so they ask. An agent cannot unlock a password manager; a
-connect it starts while one is locked fails with the error above.
-Bitwarden's master password reprompt on an item is not honoured.
+own store only, so they ask. Bitwarden's master password reprompt on an item
+is not honoured.
 
 ## Password managers, `commands/providers.rs`
 
-| Command | JS call | Returns |
-|---|---|---|
-| `secret_providers` | `invoke("secret_providers")` | `ProviderInfo[]`: `{ id, name, state, account, detail }`. `state` is `"ready" \| "locked" \| "signed-out" \| "not-installed" \| "error"`; `account` and `detail` are `string \| null`. |
-| `unlock_secret_provider` | `invoke("unlock_secret_provider", { provider, masterPassword })` | `void`. Rejects with the provider's sentence on a wrong master password. Also granted to session windows. |
-| `lock_secret_provider` | `invoke("lock_secret_provider", { provider })` | `void` |
-| `search_secret_provider` | `invoke("search_secret_provider", { provider, query, near? })` | `VaultItem[]`, at most 50. Never a password. |
+Opt in. Nothing here runs until a person adds a provider: the registry starts
+empty, which providers were added is read from a record in the credential
+store (never SQLite, which the webview can write through `set_app_setting`),
+and with none added every command answers from memory, starts no process and
+no timer runs. While the encrypted file fallback is locked no provider is
+enabled; `unlock_credentials` loads them again.
+
+| Command | JS call | Windows | Returns |
+|---|---|---|---|
+| `secret_provider_catalog` | `invoke("secret_provider_catalog")` | main | `{ id, name }[]`, every provider this build ships. Static, starts nothing. |
+| `secret_providers` | `invoke("secret_providers")` | main | `ProviderInfo[]` for ADDED providers only: `{ id, name, state, account, detail, idleLockMinutes }`. `state` is `"ready" \| "locked" \| "signedOut" \| "notInstalled" \| "error"`; `account` and `detail` are `string \| null`. With none added, `[]` and no process starts. |
+| `detect_secret_provider_program` | `invoke("detect_secret_provider_program", { provider })` | main | `string \| null`, a suggested program path for the add dialog. Looks at files only. |
+| `add_secret_provider` | `invoke("add_secret_provider", { provider, program, idleLockMinutes })` | main | `void`. `program` must be an absolute path to an existing file, `idleLockMinutes` 1 to 1440. Rust then shows a NATIVE confirmation naming the provider and the program; Cancel rejects with `provider-add-cancelled: …`. Adding one already added replaces its program and idle time and locks it. |
+| `remove_secret_provider` | `invoke("remove_secret_provider", { provider })` | main | `void`, after a NATIVE confirmation that says how many saved credentials use it; Cancel rejects with `provider-remove-cancelled: …`. Its approvals are deleted. Credentials that name its items are kept and fail with `provider-removed` until edited. |
+| `request_secret_provider_unlock` | `invoke("request_secret_provider_unlock", { provider })` | main, `session-*` | `void`. Opens (or focuses) the window `provider-unlock-<provider>` at `index.html?providerUnlock=<provider>`, 420 by 320, centred, owned by the calling window. Rejects with `provider-removed: …` for a provider that is not added. |
+| `secret_provider_unlock_prompt` | `invoke("secret_provider_unlock_prompt", { provider })` | `provider-unlock-<provider>` only | `{ kind: "delegated" } \| { kind: "fields", fields: { id, label, kind: "secret" \| "text" \| "filePath" }[] }` |
+| `unlock_secret_provider` | `invoke("unlock_secret_provider", { provider, fields })` | `provider-unlock-<provider>` only | `void`. `fields` is `{ [id]: string }`, keyed by the prompt's field ids. Rejects with the provider's sentence on a wrong master password. On success `secret-providers-changed` is emitted and the page closes its own window. |
+| `lock_secret_provider` | `invoke("lock_secret_provider", { provider })` | main | `void` |
+| `search_secret_provider` | `invoke("search_secret_provider", { provider, query, near? })` | main | `VaultItem[]`, at most 50. Never a password. |
+| `secret_provider_bindings` | `invoke("secret_provider_bindings")` | main | `{ provider, itemId, itemName, address, port }[]`, the approvals a person gave in the native dialog. `itemName` is the name a saved credential recorded for the item, or `null`; nothing is read from the vault. `address` is lower case, no brackets, canonical for an IP. |
+| `revoke_secret_provider_binding` | `invoke("revoke_secret_provider_binding", { provider, itemId, address, port })` | main | `void`. Revoking one that is not there is not an error. |
+
+The Windows column is enforced twice: by the capability files
+(`default.json` for main, `session.json` for `session-*`,
+`provider-unlock.json` for `provider-unlock-*`) and again in Rust from the
+calling window's label, so a capability edited by mistake does not widen it.
+The unlock pair answers only the unlock window of that very provider.
+
+There is deliberately no command that approves an item for a host. An
+approval is stored only after a Yes in the native dialog a person's connect
+shows; neither the webview nor the agent plane can reach it.
 
 `provider` is a provider id: `"bitwarden"` is the only one this version
-ships. As with the keychain, **no password from a
-provider is ever returned to the webview**: there is no command that fetches a
-login, only the connect paths do, in Rust.
+ships. An unknown or not added id rejects with `provider-removed: …`. As with
+the keychain, **no password from a provider is ever returned to the webview**:
+there is no command that fetches a login, only the connect paths do, in Rust.
+
+The shell locks a provider after `idleLockMinutes` unused, every provider
+when the computer slept or the clock jumped (a timer every 30 seconds that
+starts only once a provider is added), and every provider when the app exits.
 
 `VaultItem` is `{ id, name, username, targets, matchesHost }`. `username` is
 `string | null`. `targets` are the machines the item's login URIs name, in
@@ -896,23 +942,16 @@ while it was locked. The shell keeps the credential in memory and writes it
 when `unlock_credentials` succeeds; the main window asks for the master
 password. Payload: `{ "hostId": "…" }`.
 
-### `secret-provider-locked`, a connect that needed a locked vault
+### `secret-providers-changed`, a provider changed
 
-Emitted when a host signs in with a password manager item and that provider
-is locked, to the window of the connect that needed the vault: the window that
-called `connect_session` (the main window for a tabbed session, the
-`session-*` window otherwise) or `files_connect`, or, when an agent opened a
-session's Files sidecar, that session's window, even though nobody there
-started a connect. The connect has already failed with a
-`password-manager-link: ` error; the window asks for the master password and
-the person connects again. Payload:
-`{ "provider": "bitwarden", "name": "Bitwarden" }`.
+Emitted to every window when a provider was unlocked, locked (by hand, by the
+idle timer or after a sleep), added or removed, and for each added provider
+after the list is loaded, so each window re-reads `secret_providers` rather
+than showing the state it last saw. Payload: `{ "provider": "bitwarden" }`.
 
-### `secret-providers-changed`, a provider was unlocked or locked
-
-Emitted to every window after `unlock_secret_provider` or
-`lock_secret_provider` succeeds, so each window re-reads `secret_providers`
-rather than showing the state it last saw. Payload: `{ "provider": "bitwarden" }`.
+There is no `secret-provider-locked` event any more. A connect that needs a
+locked provider opens the unlock window itself and fails with
+`provider-locked`.
 
 ### `session://event`, per-session control (JSON)
 
