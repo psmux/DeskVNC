@@ -1227,6 +1227,8 @@ mod tests {
                     r#"{{"serverUrl":null,"userEmail":"me@example.com","status":"{said}"}}"#
                 ))
             });
+            // A session of our own, as after an unlock here.
+            *bw.session.lock() = Some(Zeroizing::new("ours".to_string()));
             let status = bw.status();
             assert_eq!(status.state, state, "{said}");
             assert_eq!(status.account.as_deref(), Some("me@example.com"));
