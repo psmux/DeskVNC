@@ -258,7 +258,7 @@ What the shell must do:
 * `add` must take a program the person picked or confirmed in a native file
   dialog opened by Rust, not a path string the webview supplies on its own.
   The add and remove commands should be confirmed outside the webview too.
-* `approve_binding` must only follow a yes in a native dialog shown by Rust
+* `approve_binding` must only follow Use it in a native dialog shown by Rust
   (for example `tauri-plugin-dialog`), which shows the item name, user name,
   address and port from `NeedsApproval`, and the gateway when `via` is set.
   Text from the vault is printed on one line (control characters become

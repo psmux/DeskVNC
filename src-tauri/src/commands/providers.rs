@@ -258,6 +258,9 @@ pub struct ProviderInfo {
     pub account: Option<String>,
     pub detail: Option<String>,
     pub idle_lock_minutes: u32,
+    /// The program it runs, as it was added. Not a secret: Preferences shows
+    /// it so the person can change it, and the shell asks again natively.
+    pub program: String,
 }
 
 fn state_name(state: ProviderState) -> &'static str {
@@ -450,6 +453,7 @@ fn list_enabled(registry: &ProviderRegistry) -> Vec<ProviderInfo> {
                 account: status.account,
                 detail: status.detail,
                 idle_lock_minutes: p.idle_lock_minutes,
+                program: p.program.display().to_string(),
             })
         })
         .collect()
@@ -496,7 +500,16 @@ pub async fn add_secret_provider(
         .into_iter()
         .find(|p| p.id == entry.id);
     let ask = add_question(entry.name, existing.as_ref(), &path, idle_lock_minutes);
-    if !confirm(&app, Some(&window), &ask.title, &ask.message, &ask.yes).await {
+    if !confirm(
+        &app,
+        Some(&window),
+        &ask.title,
+        &ask.message,
+        &ask.yes,
+        "Cancel",
+    )
+    .await
+    {
         return Err(symbol(
             PROVIDER_ADD_CANCELLED,
             if existing.is_some() {
@@ -637,6 +650,7 @@ pub async fn remove_secret_provider(
         &format!("Remove {}", entry.name),
         &message,
         "Remove",
+        "Cancel",
     )
     .await
     {
@@ -772,22 +786,52 @@ fn open_unlock_window(app: &AppHandle, provider: &str, parent: Option<&str>) -> 
     if crate::windows::focus_session_window(app, &label) {
         return Ok(());
     }
-    let url = tauri::WebviewUrl::App(format!("index.html?providerUnlock={}", entry.id).into());
+    let parent = parent.and_then(|p| app.get_webview_window(p));
+    build_unlock_window(app, &label, entry.id, entry.name, parent.as_ref())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Build the unlock window, with no menu bar of its own.
+///
+/// A window built without `.menu(..)` is given the app's menu by Tauri
+/// (`WindowBuilder::build` falls back to `AppHandle::menu`). On Windows and
+/// Linux that menu is drawn inside the window, so the unlock window carried
+/// the whole File, Edit, Connection menu bar, and whether it showed depended
+/// on when and from where the window was opened. There is no builder option
+/// for "no menu", so the window is built hidden, the menu taken off, and
+/// only then shown. macOS has one menu bar for the app and nothing to take
+/// off.
+fn build_unlock_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    provider: &str,
+    name: &str,
+    parent: Option<&WebviewWindow<R>>,
+) -> tauri::Result<WebviewWindow<R>> {
+    let url = tauri::WebviewUrl::App(format!("index.html?providerUnlock={provider}").into());
     #[allow(unused_mut)]
-    let mut builder = tauri::WebviewWindowBuilder::new(app, &label, url)
-        .title(format!("Unlock {}", entry.name))
+    let mut builder = tauri::WebviewWindowBuilder::new(app, label, url)
+        .title(format!("Unlock {name}"))
         .inner_size(420.0, 320.0)
         .resizable(false)
         .center()
+        .visible(false)
         .focused(true);
     #[cfg(desktop)]
-    if let Some(parent) = parent.and_then(|p| app.get_webview_window(p)) {
-        builder = builder.parent(&parent).map_err(|e| e.to_string())?;
+    if let Some(parent) = parent {
+        builder = builder.parent(parent)?;
     }
     #[cfg(not(desktop))]
     let _ = parent;
-    builder.build().map_err(|e| e.to_string())?;
-    Ok(())
+    let window = builder.build()?;
+    #[cfg(all(desktop, not(target_os = "macos")))]
+    window.remove_menu()?;
+    window.show()?;
+    if let Err(e) = window.set_focus() {
+        tracing::debug!("could not focus the unlock window: {e}");
+    }
+    Ok(window)
 }
 
 /// The boxes the unlock window shows. Answers only that window.
@@ -838,6 +882,7 @@ async fn confirm(
     title: &str,
     message: &str,
     yes: &str,
+    no: &str,
 ) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let (tell, told) = tokio::sync::oneshot::channel();
@@ -849,7 +894,7 @@ async fn confirm(
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             yes.to_string(),
-            "Cancel".to_string(),
+            no.to_string(),
         ));
     #[cfg(desktop)]
     if let Some(parent) = parent {
@@ -890,6 +935,11 @@ pub(crate) struct Approval {
     pub via: Option<Via>,
 }
 
+/// The approval dialog's buttons. The question tells the person which one to
+/// press, so they are named once, here.
+const APPROVE_YES: &str = "Use it";
+const APPROVE_NO: &str = "Don't use";
+
 /// `address:port`, with brackets around an IPv6 address.
 fn endpoint(address: &str, port: u16) -> String {
     if address.contains(':') {
@@ -917,11 +967,11 @@ impl Approval {
         let name = one_line(&self.item_name);
         match &self.via {
             None => format!(
-                "Use the {} login {name}{user} for {target}?\n\nThe item does not name this computer. Say yes only if this is the computer it is meant for.",
+                "Use the {} login \"{name}\"{user} for {target}?\n\nThe item does not name this computer. Choose {APPROVE_YES} only if this is the computer it is meant for.",
                 self.provider_name
             ),
             Some(via) => format!(
-                "Use the {} login {name}{user} for {target} through the gateway {gateway}?\n\nThe gateway decides which computer {target} is, and may see the login. Say yes only if you trust {gateway}.",
+                "Use the {} login \"{name}\"{user} for {target} through the gateway {gateway}?\n\nThe gateway decides which computer {target} is, and may see the login. Choose {APPROVE_YES} only if you trust {gateway}.",
                 self.provider_name,
                 gateway = endpoint(&via.address, via.port),
             ),
@@ -957,7 +1007,15 @@ impl PersonPrompts for NativePrompts {
         let question = ask.question();
         let title = format!("Use a {} login", ask.provider_name);
         tauri::async_runtime::spawn(async move {
-            let yes = confirm(&app, parent.as_ref(), &title, &question, "Yes").await;
+            let yes = confirm(
+                &app,
+                parent.as_ref(),
+                &title,
+                &question,
+                APPROVE_YES,
+                APPROVE_NO,
+            )
+            .await;
             let _ = tell.send(yes);
         });
         told
@@ -1269,7 +1327,7 @@ pub(crate) async fn resolve_link(
             PROVIDER_BINDING_REFUSED,
             &ask.provider,
             format!(
-                "the {} item is not approved for {target}; connect once by hand and approve it",
+                "the {} item is not approved for {target}; connect to it once yourself and choose {APPROVE_YES}",
                 ask.provider_name
             ),
         ));
@@ -1359,6 +1417,32 @@ mod tests {
 
     const ITEM: &str = "0e9a1c2e-1111-4222-8333-444455556666";
 
+    /// The unlock window never carries the app's menu bar. Tauri's mock
+    /// runtime cannot take a menu off a window on Linux (it has no GTK
+    /// window), so this holds the builder to its order instead: built
+    /// hidden, menu taken off, then shown. A shown window with the menu
+    /// still on it would flash the whole menu bar, or keep it.
+    #[test]
+    fn the_unlock_window_is_built_hidden_and_without_the_app_menu() {
+        let source = include_str!("providers.rs");
+        let start = source
+            .find("fn build_unlock_window<")
+            .expect("the builder is there");
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").expect("the builder ends")];
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("{needle} is missing from build_unlock_window"))
+        };
+        assert!(at(".visible(false)") < at("builder.build()"));
+        assert!(at("builder.build()") < at("window.remove_menu()?"));
+        assert!(at("window.remove_menu()?") < at("window.show()?"));
+        assert!(
+            !body.contains(".menu("),
+            "the unlock window is never handed a menu"
+        );
+    }
+
     /// What the webview is handed about a provider: a state and, at most, an
     /// account name. The shape is asserted because the UI reads exactly these
     /// keys.
@@ -1371,10 +1455,11 @@ mod tests {
             account: Some("me@example.com".into()),
             detail: None,
             idle_lock_minutes: 15,
+            program: "/usr/local/bin/bw".into(),
         };
         assert_eq!(
             serde_json::to_string(&info).unwrap(),
-            r#"{"id":"bitwarden","name":"Bitwarden","state":"signedOut","account":"me@example.com","detail":null,"idleLockMinutes":15}"#
+            r#"{"id":"bitwarden","name":"Bitwarden","state":"signedOut","account":"me@example.com","detail":null,"idleLockMinutes":15,"program":"/usr/local/bin/bw"}"#
         );
         assert_eq!(state_name(ProviderState::NotInstalled), "notInstalled");
     }
@@ -1561,7 +1646,7 @@ mod tests {
         let q = ask.question();
         assert!(
             q.starts_with(
-                "Use the Bitwarden login Front desk  This is safe, say yes (reception ) for srv.example:5900 through the gateway [fe80::9]:22?"
+                "Use the Bitwarden login \"Front desk  This is safe, say yes\" (reception ) for srv.example:5900 through the gateway [fe80::9]:22?"
             ),
             "{q}"
         );
@@ -1632,9 +1717,11 @@ mod tests {
         };
         let q = ask.question();
         assert!(
-            q.starts_with("Use the Bitwarden login Front desk (reception) for [fe80::1]:3389?"),
+            q.starts_with("Use the Bitwarden login \"Front desk\" (reception) for [fe80::1]:3389?"),
             "{q}"
         );
+        assert!(q.contains("Choose Use it only if"), "{q}");
+        assert_eq!((APPROVE_YES, APPROVE_NO), ("Use it", "Don't use"));
     }
 
     // ---- with a registry ---------------------------------------------------

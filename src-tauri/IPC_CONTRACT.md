@@ -466,7 +466,7 @@ and an empty one reads `unknown`. `password-manager-link` carries no id:
 | Symbol | When | A person's connect | An agent's connect |
 |---|---|---|---|
 | `provider-locked` | the provider is locked | Rust opens the unlock window (as `request_secret_provider_unlock` does) over the window that connected, then fails. Retrying after the unlock works. | fails, opens nothing |
-| `provider-binding-refused` | the item's URIs do not name the dialed host, or the connect goes through a gateway, and nothing approved it | Rust asks in a native dialog: "Use the Bitwarden login <item> (<username>) for <address>:<port>?", or with a gateway "... for <address>:<port> through the gateway <gateway>:<port>?". Yes stores the approval and the connect goes on; No fails. | fails, never asks, and the message does not name the item; the person connects once by hand |
+| `provider-binding-refused` | the item's URIs do not name the dialed host, or the connect goes through a gateway, and nothing approved it | Rust asks in a native dialog: `Use the Bitwarden login "<item>" (<username>) for <address>:<port>?`, or with a gateway `... for <address>:<port> through the gateway <gateway>:<port>?`, with the buttons "Use it" and "Don't use". Use it stores the approval and the connect goes on; Don't use fails. | fails, never asks, and the message does not name the item; the person connects once and chooses Use it |
 | `provider-removed` | the credential names a provider that is not added (any more) | fails | fails |
 | `password-manager-link` | anything else: the store, the provider's program, an item that is gone | fails | fails |
 
@@ -498,11 +498,11 @@ enabled; `unlock_credentials` loads them again.
 | Command | JS call | Windows | Returns |
 |---|---|---|---|
 | `secret_provider_catalog` | `invoke("secret_provider_catalog")` | main | `{ id, name }[]`, every provider this build ships. Static, starts nothing. |
-| `secret_providers` | `invoke("secret_providers")` | main | `ProviderInfo[]` for ADDED providers only: `{ id, name, state, account, detail, idleLockMinutes }`. `state` is `"ready" \| "locked" \| "signedOut" \| "notInstalled" \| "error"`; `account` and `detail` are `string \| null`. With none added, `[]` and no process starts. |
+| `secret_providers` | `invoke("secret_providers")` | main | `ProviderInfo[]` for ADDED providers only: `{ id, name, state, account, detail, idleLockMinutes, program }`. `program` is the absolute path the provider was added with (not a secret), so Preferences can offer Change prefilled. `state` is `"ready" \| "locked" \| "signedOut" \| "notInstalled" \| "error"`; `account` and `detail` are `string \| null`. With none added, `[]` and no process starts. |
 | `detect_secret_provider_program` | `invoke("detect_secret_provider_program", { provider })` | main | `string \| null`, a suggested program path for the add dialog. Looks at files only. |
-| `add_secret_provider` | `invoke("add_secret_provider", { provider, program, idleLockMinutes })` | main | `void`. `program` must be an absolute path to an existing file, with no line break or other control character. `idleLockMinutes` is clamped to 1 to 1440. Rust then shows a NATIVE confirmation naming the provider, the program and the idle time; Cancel rejects with `provider-add-cancelled: …`. For a provider already added the dialog is titled "Change", its button says "Change", and it shows the old and new program and idle time where they differ; a yes replaces them and locks it. |
+| `add_secret_provider` | `invoke("add_secret_provider", { provider, program, idleLockMinutes })` | main | `void`. `program` must be an absolute path to an existing file, with no line break or other control character. `idleLockMinutes` is clamped to 1 to 1440. Rust then shows a NATIVE confirmation naming the provider, the program and the idle time; Cancel rejects with `provider-add-cancelled: …`. For a provider already added the dialog is titled "Change", its button says "Change", and it shows the old and new program and idle time where they differ; a yes replaces them and locks it. Preferences reaches this through each added provider's Change button. |
 | `remove_secret_provider` | `invoke("remove_secret_provider", { provider })` | main | `void`, after a NATIVE confirmation that says how many saved credentials use it; Cancel rejects with `provider-remove-cancelled: …`. Its approvals are deleted. Credentials that name its items are kept and fail with `provider-removed` until edited. |
-| `request_secret_provider_unlock` | `invoke("request_secret_provider_unlock", { provider })` | main, `session-*` | `void`. Opens (or focuses) the window `provider-unlock-<provider>` at `index.html?providerUnlock=<provider>`, 420 by 320, centred, owned by the calling window. Rejects with `provider-removed: …` for a provider that is not added. |
+| `request_secret_provider_unlock` | `invoke("request_secret_provider_unlock", { provider })` | main, `session-*` | `void`. Opens (or focuses) the window `provider-unlock-<provider>` at `index.html?providerUnlock=<provider>`, 420 by 320, centred, owned by the calling window, with no menu bar (built hidden, the app menu taken off on Windows and Linux, then shown). Rejects with `provider-removed: …` for a provider that is not added. |
 | `secret_provider_unlock_prompt` | `invoke("secret_provider_unlock_prompt", { provider })` | `provider-unlock-<provider>` only | `{ name, kind: "delegated" } \| { name, kind: "fields", fields: { id, label, kind: "secret" \| "text" \| "filePath" }[] }`. `name` is the provider's display name, e.g. `"Bitwarden"`. |
 | `unlock_secret_provider` | `invoke("unlock_secret_provider", { provider, fields })` | `provider-unlock-<provider>` only | `void`. `fields` is `{ [id]: string }`, keyed by the prompt's field ids. Rejects with the provider's sentence on a wrong master password. On success `secret-providers-changed` is emitted and the page closes its own window. |
 | `lock_secret_provider` | `invoke("lock_secret_provider", { provider })` | main | `void` |
@@ -527,7 +527,7 @@ No to a native confirmation rejects with `provider-add-cancelled: …` or
 `provider-*-cancelled` as a quiet cancel.
 
 There is deliberately no command that approves an item for a host. An
-approval is stored only after a Yes in the native dialog a person's connect
+approval is stored only after Use it in the native dialog a person's connect
 shows; neither the webview nor the agent plane can reach it.
 
 `provider` is a provider id: `"bitwarden"` is the only one this version
