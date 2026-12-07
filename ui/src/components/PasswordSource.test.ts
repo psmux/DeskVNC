@@ -134,8 +134,9 @@ describe("with no password manager added", () => {
       }),
     );
     await flush();
-    expect(document.body.textContent).not.toContain("Stored in");
-    expect(document.querySelector('[role="radio"]')?.textContent ?? "").not.toBe("Bitwarden");
+    // The DeskVNC field hints say "Stored in your system keychain", which is not the choice.
+    expect(document.querySelector('[role="radiogroup"][aria-label="Credential storage"]')).toBeNull();
+    expect([...document.querySelectorAll('[role="radio"]')].map((r) => r.textContent)).not.toContain("Bitwarden");
     expect(document.querySelector('[data-testid="vault-item-picker"]')).toBeNull();
     for (const cmd of ["search_secret_provider", "secret_provider_catalog", "secret_provider_bindings"]) {
       expect(commands()).not.toContain(cmd);

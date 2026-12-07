@@ -237,25 +237,30 @@ describe("a session that found the vault locked", () => {
   });
 });
 
-// Every source file's text, read by Vite at test time.
-const SOURCES = import.meta.glob<string>(["../**/*.tsx", "../**/*.ts", "!../**/*.test.ts"], {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
+// Every source file's text, read by Vite at test time, keyed by its path
+// under `ui/src` (Vite names files beside this one "./X.tsx").
+const SOURCES = Object.fromEntries(
+  Object.entries(
+    import.meta.glob<string>(["../**/*.tsx", "../**/*.ts", "!../**/*.test.ts"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }),
+  ).map(([file, text]) => [file.startsWith("./") ? `components/${file.slice(2)}` : file.replace(/^\.\.\//, ""), text]),
+);
 
 describe("where a master password can be typed", () => {
   it("is sent to the shell from the unlock window only", () => {
     const senders = Object.entries(SOURCES)
       .filter(([, text]) => /\bunlockSecretProvider\(|["']unlock_secret_provider["']/.test(text))
-      .map(([file]) => file.replace(/^\.\.\//, ""))
+      .map(([file]) => file)
       .sort();
     // secretProviders.ts defines the call; ProviderUnlockWindow.tsx is the one user.
     expect(senders).toEqual(["components/ProviderUnlockWindow.tsx", "lib/secretProviders.ts"]);
   });
 
   it("is never asked for by a session window's screens", () => {
-    for (const file of ["../screens/Session.tsx", "../screens/SshSession.tsx", "../components/SessionOverlays.tsx"]) {
+    for (const file of ["screens/Session.tsx", "screens/SshSession.tsx", "components/SessionOverlays.tsx"]) {
       const text = SOURCES[file];
       expect(text, file).toBeDefined();
       expect(text, file).not.toMatch(/ProviderUnlockWindow|unlockSecretProvider|master password/i);
