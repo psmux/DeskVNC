@@ -3535,20 +3535,31 @@ mod save_session_as_host_tests {
             ("  studio.example  ", 5900),
         ] {
             let kept = saved_host_for_dial(Some(saved("Studio.Example", 5900)), address, port);
-            assert_eq!(kept.unwrap().map(|p| p.id).as_deref(), Some("h1"), "{address}");
+            assert_eq!(
+                kept.unwrap().map(|p| p.id).as_deref(),
+                Some("h1"),
+                "{address}"
+            );
         }
     }
 
     #[test]
     fn a_connect_to_another_address_is_refused() {
-        let refused = saved_host_for_dial(Some(saved("studio.example", 5900)), "elsewhere.example", 5900);
+        let refused = saved_host_for_dial(
+            Some(saved("studio.example", 5900)),
+            "elsewhere.example",
+            5900,
+        );
         assert!(refused.is_err());
         assert!(refused.unwrap_err().contains("Studio"));
     }
 
     #[test]
     fn a_connect_to_another_port_is_refused() {
-        assert!(saved_host_for_dial(Some(saved("studio.example", 5900)), "studio.example", 5901).is_err());
+        assert!(
+            saved_host_for_dial(Some(saved("studio.example", 5900)), "studio.example", 5901)
+                .is_err()
+        );
         // An RDP host's port is its own too.
         assert!(saved_host_for_dial(Some(saved("10.0.0.5", 3389)), "10.0.0.5", 3390).is_err());
     }
@@ -3557,7 +3568,9 @@ mod save_session_as_host_tests {
     #[test]
     fn a_boundary_id_matches_itself() {
         let host = saved("123 456 789", 0);
-        assert!(saved_host_for_dial(Some(host.clone()), "123 456 789", 0).unwrap().is_some());
+        assert!(saved_host_for_dial(Some(host.clone()), "123 456 789", 0)
+            .unwrap()
+            .is_some());
         assert!(saved_host_for_dial(Some(host), "987 654 321", 0).is_err());
     }
 
@@ -3575,7 +3588,9 @@ mod save_session_as_host_tests {
     /// opened has nothing left to check: both connect ad hoc.
     #[test]
     fn no_saved_host_connects_ad_hoc() {
-        assert!(saved_host_for_dial(None, "anything.example", 5900).unwrap().is_none());
+        assert!(saved_host_for_dial(None, "anything.example", 5900)
+            .unwrap()
+            .is_none());
     }
 }
 

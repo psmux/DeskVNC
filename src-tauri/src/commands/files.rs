@@ -1119,7 +1119,9 @@ pub(crate) async fn profile_for_address(
     let state = app.try_state::<crate::state::AppState>()?;
     let store = state.store.clone();
     let lookup = profile_id.to_string();
-    let saved = super::blocking(move || store.get_host(&lookup)).await.ok()??;
+    let saved = super::blocking(move || store.get_host(&lookup))
+        .await
+        .ok()??;
     if profile_matches_address(&saved, host) {
         Some(saved.id)
     } else {
