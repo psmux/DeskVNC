@@ -3186,6 +3186,42 @@ mod stored_credentials_tests {
         let got = stored_credentials_for(ProtocolKind::Rdp, stored, Some(String::new()), false);
         assert_eq!(got.domain.as_deref(), Some("STORED"));
     }
+
+    /// Issue #124. A blank saved on purpose reaches the driver as a blank,
+    /// which CredSSP signs in with. Nothing saved stays nothing, which is what
+    /// makes the driver ask, exactly as before.
+    #[test]
+    fn rdp_keeps_an_explicit_blank_password_and_nothing_saved_still_asks() {
+        let blank = StoredCredentials {
+            rdp_user: Some("alice".into()),
+            rdp_password: Some(String::new()),
+            ..Default::default()
+        };
+        let got = stored_credentials_for(ProtocolKind::Rdp, blank, None, false);
+        assert_eq!(got.username.as_deref(), Some("alice"));
+        assert_eq!(got.password.as_deref(), Some(""));
+
+        let nothing = StoredCredentials {
+            rdp_user: Some("alice".into()),
+            ..Default::default()
+        };
+        let got = stored_credentials_for(ProtocolKind::Rdp, nothing, None, false);
+        assert_eq!(got.password, None);
+
+        // The blank survives the keychain's serialized form, and a blob
+        // written before this change, which has no `rdpPassword` key, still
+        // reads as nothing saved.
+        let json = r#"{"rdpUser":"alice","rdpPassword":""}"#;
+        let read: StoredCredentials = serde_json::from_str(json).unwrap();
+        assert_eq!(read.rdp_password.as_deref(), Some(""));
+        assert!(read.has_for(ProtocolKind::Rdp));
+        let round = serde_json::to_string(&read).unwrap();
+        let again: StoredCredentials = serde_json::from_str(&round).unwrap();
+        assert_eq!(again.rdp_password.as_deref(), Some(""));
+        let old: StoredCredentials = serde_json::from_str(r#"{"rdpUser":"alice"}"#).unwrap();
+        assert_eq!(old.rdp_password, None);
+        assert!(!old.has_for(ProtocolKind::Rdp));
+    }
 }
 
 /// Issue #9: what was typed into a prompt survives a connection that failed.

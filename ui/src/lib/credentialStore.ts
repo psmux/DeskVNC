@@ -50,9 +50,15 @@ export type SaveOutcome = "saved" | "waiting-for-unlock";
 export async function saveCredentials(
   hostId: string,
   creds: object,
+  options: { forgetRdpPassword?: boolean } = {},
 ): Promise<SaveOutcome> {
   try {
-    await mustInvoke("save_password", { hostId, creds });
+    // `forgetRdpPassword` goes only when asked for, so every other save
+    // sends exactly what it always did.
+    const args = options.forgetRdpPassword
+      ? { hostId, creds, forgetRdpPassword: true }
+      : { hostId, creds };
+    await mustInvoke("save_password", args);
     return "saved";
   } catch (err) {
     if (isLockedError(err)) return "waiting-for-unlock";

@@ -745,6 +745,9 @@ export interface SavedUserNames {
   rdpUser: string | null;
   rdpDomain: string | null;
   sshUser: string | null;
+  /** The saved RDP password is the explicit blank of issue #124. Absent from
+   *  a shell older than that, which reads as false. */
+  rdpBlankPassword?: boolean;
 }
 
 export function savedUserNames(hostId: string): Promise<SavedUserNames | null> {

@@ -307,10 +307,14 @@ pub fn client_info(
 
     // `INFO_AUTOLOGON` belongs on a PDU that carries a full credential and on
     // no other, which is why `InfoPacket::DEFAULT_FLAGS` leaves it out: a
-    // server told to log the user on automatically with an empty password
-    // answers with a logon failure rather than with its own logon screen.
+    // server told to log the user on automatically with no password answers
+    // with a logon failure rather than with its own logon screen.
+    //
+    // "No password" is `None`, not the empty string. `Some("")` is the blank
+    // the person chose on purpose for an account that has none (issue #124),
+    // and that account signs in automatically like any other.
     let mut flags = InfoPacket::DEFAULT_FLAGS;
-    if !user.is_empty() && !password.is_empty() {
+    if !user.is_empty() && creds.password.is_some() {
         flags |= info_flags::AUTOLOGON;
     }
 
@@ -869,6 +873,20 @@ mod tests {
         assert_eq!(full.info.user_name, "alice");
         assert_eq!(full.info.domain, "CORP");
         assert_eq!(full.info.password.expose(), "pw");
+
+        // A user name with no password at all still lands on the server's
+        // own logon screen.
+        let no_password = Credentials {
+            username: Some("alice".into()),
+            ..Credentials::default()
+        };
+        let no_password = client_info(&opts, &no_password, None);
+        assert_eq!(no_password.info.flags & info_flags::AUTOLOGON, 0);
+
+        // The explicit blank of issue #124 is a full credential.
+        let blank = client_info(&opts, &Credentials::user_pass("alice", ""), None);
+        assert_ne!(blank.info.flags & info_flags::AUTOLOGON, 0);
+        assert_eq!(blank.info.password.expose(), "");
     }
 
     /// The Client Info PDU and the CredSSP identity have to name the same

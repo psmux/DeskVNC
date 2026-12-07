@@ -10,6 +10,10 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* An RDP host whose Windows account has no password can now connect: tick "This account has no password" in the host editor or at the sign in prompt, and if Windows refuses it by policy the message names the setting to change (#124).
+
 ## [0.36.14] (2026-12-05)
 
 ### Changed
