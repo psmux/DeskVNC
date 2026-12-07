@@ -721,6 +721,7 @@ pub async fn secret_provider_bindings(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // the invoke surface is the contract
 pub async fn revoke_secret_provider_binding(
     window: WebviewWindow,
     providers: State<'_, Providers>,
