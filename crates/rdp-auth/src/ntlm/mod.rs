@@ -697,7 +697,10 @@ mod tests {
         let key = crypto::ntowf_v2("", "User", "Domain");
         assert_eq!(&*crypto::nt_proof_str(&key, &server_challenge, temp), proof);
         let other = crypto::ntowf_v2("Password", "User", "Domain");
-        assert_ne!(&*crypto::nt_proof_str(&other, &server_challenge, temp), proof);
+        assert_ne!(
+            &*crypto::nt_proof_str(&other, &server_challenge, temp),
+            proof
+        );
     }
 
     #[test]
