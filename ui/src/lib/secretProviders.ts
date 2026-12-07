@@ -51,6 +51,8 @@ export interface ProviderBinding {
   itemName: string | null;
   address: string;
   port: number;
+  /** The gateway (an SSH tunnel's, or an RD Gateway) the approval was given through; null for a direct connect. */
+  via?: { address: string; port: number } | null;
 }
 
 /** One box of the unlock window. */
@@ -202,6 +204,7 @@ export async function revokeSecretProviderBinding(b: ProviderBinding): Promise<v
     itemId: b.itemId,
     address: b.address,
     port: b.port,
+    via: b.via ?? null,
   });
 }
 

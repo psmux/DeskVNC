@@ -153,8 +153,33 @@ async fn supervise(
     // while disconnected, and the reconnected PTY must open at the size the
     // window is now, not the size it was when the link died.
     let mut terminal = options.terminal.clone();
+    let mut first = true;
 
     loop {
+        // Every attempt after the first asks whether the password it holds
+        // may still sign in (`remote_core::CredentialGate`).
+        if !std::mem::replace(&mut first, false) {
+            if let Some(gate) = &options.credential_gate {
+                let verdict = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    verdict = gate.check() => verdict,
+                };
+                if let Err(why) = verdict {
+                    tracing::warn!(endpoint = %options.ssh.endpoint(), "not signing in again: {why}");
+                    let _ = emit_state(
+                        &events,
+                        TerminalState::Disconnected {
+                            reason: why,
+                            can_retry: true,
+                            symbol: None,
+                        },
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
         let mut connected_at: Option<Instant> = None;
         let result = run_once(
             &options,

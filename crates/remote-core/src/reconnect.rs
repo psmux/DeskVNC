@@ -196,6 +196,13 @@ pub trait ConnectOnce: Send {
     /// `ReconnectNow`, `Disconnect` and channel closure are handled by the
     /// supervisor and never reach here.
     fn absorb_while_disconnected(&mut self, cmd: &ClientCommand);
+
+    /// What to ask before an automatic reconnect signs in again, from
+    /// [`crate::ConnectOptions::credential_gate`]. Never asked before the
+    /// first attempt.
+    fn credential_gate(&self) -> Option<crate::options::CredentialGate> {
+        None
+    }
 }
 
 /// Classify a connection failure against the reconnect policy.
@@ -301,8 +308,35 @@ pub async fn supervise<C: ConnectOnce>(
     let mut attempts_made: u32 = 0;
     let mut chained: u32 = 0;
     let mut ever_connected = false;
+    let mut first = true;
 
     loop {
+        // Every attempt after the first asks whether the credentials it
+        // holds may still sign in: a password manager may have been locked
+        // or removed, or an approval revoked, since they were fetched.
+        if !std::mem::replace(&mut first, false) {
+            if let Some(gate) = conn.credential_gate() {
+                let verdict = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    verdict = gate.check() => verdict,
+                };
+                if let Err(why) = verdict {
+                    tracing::warn!(session = %id, "not signing in again: {why}");
+                    let _ = crate::driver::emit(&events, SessionEvent::Error(why.clone())).await;
+                    let _ = emit_state(
+                        &events,
+                        SessionState::Disconnected {
+                            reason: why,
+                            can_retry: true,
+                            symbol: None,
+                        },
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
         let mut connected_at: Option<Instant> = None;
         let result = conn
             .run_once(&events, &mut commands, &cancel, &mut connected_at)
@@ -557,6 +591,7 @@ mod tests {
         /// How long each attempt stayed connected before it failed, if it
         /// connected at all.
         held: Option<Duration>,
+        gate: Option<crate::options::CredentialGate>,
     }
 
     impl ConnectOnce for Scripted {
@@ -585,6 +620,61 @@ mod tests {
         fn absorb_while_disconnected(&mut self, _cmd: &ClientCommand) {
             self.absorbed += 1;
         }
+
+        fn credential_gate(&self) -> Option<crate::options::CredentialGate> {
+            self.gate.clone()
+        }
+    }
+
+    /// A password manager locked while the session was up: the reconnect
+    /// asks the gate, which says no, and the session stops there without
+    /// another attempt. The first attempt never asks.
+    #[tokio::test]
+    async fn a_reconnect_asks_the_credential_gate_and_stops_on_no() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        let gate = crate::options::CredentialGate(Arc::new(move || {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if n == 0 {
+                    Ok(())
+                } else {
+                    Err("provider-locked:bitwarden Bitwarden is locked".to_string())
+                }
+            })
+        }));
+        let (tx, mut rx) = mpsc::channel(64);
+        let (_cmd_tx, cmd_rx) = mpsc::channel(8);
+        let conn = Scripted {
+            policy: ReconnectPolicy {
+                max_attempts: Some(5),
+                ..fast_policy()
+            },
+            script: vec![
+                Err(TestError::Transient),
+                Err(TestError::Transient),
+                Err(TestError::Transient),
+            ],
+            absorbed: 0,
+            held: Some(Duration::from_millis(500)),
+            gate: Some(gate),
+        };
+        supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
+        let states = states(&mut rx).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "{states:?}");
+        match states.last() {
+            Some(SessionState::Disconnected { reason, .. }) => {
+                assert!(reason.starts_with("provider-locked:bitwarden"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let reconnects = states
+            .iter()
+            .filter(|s| matches!(s, SessionState::Reconnecting { .. }))
+            .count();
+        assert_eq!(reconnects, 2, "{states:?}");
     }
 
     fn fast_policy() -> ReconnectPolicy {
@@ -623,6 +713,7 @@ mod tests {
             ],
             absorbed: 0,
             held: Some(Duration::from_millis(500)),
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
 
@@ -658,6 +749,7 @@ mod tests {
             script: vec![Err(TestError::NoAnswer); 6],
             absorbed: 0,
             held: None,
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
         let states = states(&mut rx).await;
@@ -691,6 +783,7 @@ mod tests {
             script: vec![Err(TestError::Stalled); 6],
             absorbed: 0,
             held: None,
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
         let states = states(&mut rx).await;
@@ -721,6 +814,7 @@ mod tests {
             script: vec![Err(TestError::Stalled); 3],
             absorbed: 0,
             held: Some(Duration::from_millis(500)),
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
         let attempts = states(&mut rx)
@@ -745,6 +839,7 @@ mod tests {
             script: vec![Err(TestError::Transient); 6],
             absorbed: 0,
             held: None,
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
         let attempts = states(&mut rx)
@@ -769,6 +864,7 @@ mod tests {
             script: vec![Err(TestError::Transient); 4],
             absorbed: 0,
             held: Some(STABLE_UPTIME),
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
         let attempts: Vec<u32> = states(&mut rx)
@@ -796,6 +892,7 @@ mod tests {
             script: vec![Err(TestError::Transient); 4],
             absorbed: 0,
             held: Some(Duration::from_millis(500)),
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
         let attempts: Vec<u32> = states(&mut rx)
@@ -826,6 +923,7 @@ mod tests {
             ],
             absorbed: 0,
             held: None,
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
 
@@ -859,6 +957,7 @@ mod tests {
                 .collect(),
             absorbed: 0,
             held: None,
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
 
@@ -885,6 +984,7 @@ mod tests {
             script: vec![Err(TestError::NeedsUser)],
             absorbed: 0,
             held: None,
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
 
@@ -917,6 +1017,7 @@ mod tests {
             script: vec![Err(TestError::Fatal)],
             absorbed: 0,
             held: None,
+            gate: None,
         };
         supervise("t".into(), conn, tx, cmd_rx, CancellationToken::new()).await;
 

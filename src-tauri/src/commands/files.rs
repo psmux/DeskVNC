@@ -1200,15 +1200,19 @@ async fn vault_ssh_login(
     let profile = super::blocking(move || store.get_host(&lookup)).await?;
     match profile {
         Some(profile) if files_may_use_link(&profile) => {
-            super::providers::linked_credentials(
+            // A file transfer dials the host itself, through no gateway, and
+            // does not reconnect on its own, so the reconnect gate is unused.
+            Ok(super::providers::linked_credentials(
                 app,
                 asker,
                 &profile,
                 vnc_store::ProtocolKind::Ssh,
                 address,
                 port,
+                None,
             )
-            .await
+            .await?
+            .map(|(stored, _gate)| stored))
         }
         _ => Ok(None),
     }

@@ -144,6 +144,10 @@ impl remote_core::reconnect::ConnectOnce for VncConnect {
             _ => {}
         }
     }
+
+    fn credential_gate(&self) -> Option<remote_core::CredentialGate> {
+        self.options.credential_gate.clone()
+    }
 }
 
 /// The supervised session task spawned by `Session::spawn`.

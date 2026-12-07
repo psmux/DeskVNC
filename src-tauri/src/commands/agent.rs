@@ -181,14 +181,22 @@ pub fn apply(app: &AppHandle, enabled: bool) {
                         let _ = tell.send(Err("the application is shutting down".into()));
                         return;
                     };
-                    // Marked before anything opens: the connect that follows
-                    // is the agent's, so a password manager it needs never
-                    // shows the person a dialog or an unlock window for it.
-                    if let Some(providers) =
-                        app.try_state::<crate::commands::providers::Providers>()
-                    {
-                        providers.note_agent_dial(ask.host_id.as_deref(), &ask.address, ask.port);
-                    }
+                    // Marked just before each dial (`mark_dial` below), never
+                    // for a machine that is already open: the connect that
+                    // follows is the agent's, so a password manager it needs
+                    // never shows the person a dialog or an unlock window for
+                    // it. The first connect that finds the mark uses it up.
+                    let mark_dial = || {
+                        if let Some(providers) =
+                            app.try_state::<crate::commands::providers::Providers>()
+                        {
+                            providers.note_agent_dial(
+                                ask.host_id.as_deref(),
+                                &ask.address,
+                                ask.port,
+                            );
+                        }
+                    };
                     // The person's own path first. The shell cannot build a
                     // tab: the tab strip lives in the library webview, and so
                     // does the tab-or-window preference, in browser storage
@@ -242,6 +250,7 @@ pub fn apply(app: &AppHandle, enabled: bool) {
                             }));
                             return;
                         }
+                        mark_dial();
                         let _ = main.emit(
                             crate::commands::session::AGENT_OPEN_EVENT,
                             serde_json::json!({
@@ -278,6 +287,7 @@ pub fn apply(app: &AppHandle, enabled: bool) {
                             "the library webview did not claim the session in time; opening a window"
                         );
                     }
+                    mark_dial();
                     let done = crate::commands::session::open_session_window(
                         app.clone(),
                         state,

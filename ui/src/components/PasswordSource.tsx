@@ -386,7 +386,7 @@ export function PasswordManagers(): ReactNode {
                     <ul className="mt-1 space-y-1" aria-label={`Logins allowed for ${p.name}`}>
                       {mine.map((b) => (
                         <li
-                          key={`${b.itemId}@${b.address}:${b.port}`}
+                          key={`${b.itemId}@${bindingTarget(b)}`}
                           className="flex items-center justify-between gap-3 text-xs text-primary"
                         >
                           <span className="min-w-0 truncate">
@@ -431,8 +431,10 @@ export function PasswordManagers(): ReactNode {
 }
 
 /** "host:3389", with brackets round an IPv6 address. */
-export function bindingTarget(b: Pick<ProviderBinding, "address" | "port">): string {
-  return `${b.address.includes(":") ? `[${b.address}]` : b.address}:${b.port}`;
+export function bindingTarget(b: Pick<ProviderBinding, "address" | "port" | "via">): string {
+  const at = (address: string, port: number) => `${address.includes(":") ? `[${address}]` : address}:${port}`;
+  const target = at(b.address, b.port);
+  return b.via ? `${target} through ${at(b.via.address, b.via.port)}` : target;
 }
 
 /** The auto lock box's text as minutes, or null when it is not a whole number in range. */

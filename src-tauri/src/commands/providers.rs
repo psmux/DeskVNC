@@ -40,7 +40,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use vnc_store::{
     CredentialStore, Dialed, HostProfile, ProtocolKind, ProviderConfig, ProviderRegistry,
     ProviderState, Resolution, StoredCredentials, UnlockFieldKind, UnlockInput, UnlockPrompt,
-    VaultItem, VaultNear, VaultRef,
+    VaultItem, VaultNear, VaultRef, Via, Who,
 };
 
 /// The registry, as Tauri managed state, and what the shell keeps beside it.
@@ -67,8 +67,10 @@ impl Providers {
         }
     }
 
-    /// Note that an agent is about to open this machine. A connect for it in
-    /// the next [`AGENT_DIAL_WINDOW`] is treated as the agent's own.
+    /// Note that an agent is about to open this machine. The first connect
+    /// for it in the next [`AGENT_DIAL_WINDOW`] is treated as the agent's
+    /// own. Call it only when a dial will actually follow, not for a machine
+    /// that is already open.
     pub fn note_agent_dial(&self, host_id: Option<&str>, address: &str, port: u16) {
         let now = Instant::now();
         let mut dials = self.agent_dials.lock();
@@ -84,16 +86,20 @@ impl Providers {
         });
     }
 
-    /// Whether an agent asked to open this machine a moment ago.
-    pub fn agent_dialed(&self, profile_id: Option<&str>, address: &str, port: u16) -> bool {
+    /// Whether an agent asked to open this machine a moment ago. The mark is
+    /// used up by the first connect that finds it, so a person's own connect
+    /// later in the window is a person's again.
+    pub fn take_agent_dial(&self, profile_id: Option<&str>, address: &str, port: u16) -> bool {
         let now = Instant::now();
         let address = vnc_store::normalize_address(address);
         let profile_id = profile_id.map(str::trim).filter(|p| !p.is_empty());
-        self.agent_dials.lock().iter().any(|d| {
-            now.duration_since(d.at) < AGENT_DIAL_WINDOW
-                && ((d.host_id.is_some() && d.host_id.as_deref() == profile_id)
-                    || (d.address == address && d.port == port))
-        })
+        let mut dials = self.agent_dials.lock();
+        dials.retain(|d| now.duration_since(d.at) < AGENT_DIAL_WINDOW);
+        let found = dials.iter().position(|d| {
+            (d.host_id.is_some() && d.host_id.as_deref() == profile_id)
+                || (d.address == address && d.port == port)
+        });
+        found.map(|at| dials.remove(at)).is_some()
     }
 }
 
@@ -321,6 +327,9 @@ pub struct BindingInfo {
     pub item_name: Option<String>,
     pub address: String,
     pub port: u16,
+    /// The gateway the approval was given through, or `null` for a direct
+    /// connect.
+    pub via: Option<Via>,
 }
 
 // ---- startup, unlock of the store, timer, exit -----------------------------
@@ -475,29 +484,27 @@ pub async fn add_secret_provider(
     require_main(window.label())?;
     let entry = vnc_store::catalog_entry(&provider)
         .ok_or_else(|| format!("this version knows no password manager called {provider:?}"))?;
+    if program.chars().any(char::is_control) {
+        return Err("the program path has a line break or a control character in it".into());
+    }
     let path = PathBuf::from(program.trim());
     check_program(&path)?;
-    if !(1..=vnc_store::MAX_IDLE_LOCK_MINUTES).contains(&idle_lock_minutes) {
-        return Err(format!(
-            "the idle time must be 1 to {} minutes",
-            vnc_store::MAX_IDLE_LOCK_MINUTES
+    let idle_lock_minutes = idle_lock_minutes.clamp(1, vnc_store::MAX_IDLE_LOCK_MINUTES);
+    let existing = providers
+        .registry
+        .enabled()
+        .into_iter()
+        .find(|p| p.id == entry.id);
+    let ask = add_question(entry.name, existing.as_ref(), &path, idle_lock_minutes);
+    if !confirm(&app, Some(&window), &ask.title, &ask.message, &ask.yes).await {
+        return Err(symbol(
+            PROVIDER_ADD_CANCELLED,
+            if existing.is_some() {
+                "nothing was changed"
+            } else {
+                "nothing was added"
+            },
         ));
-    }
-    let message = format!(
-        "Add {name} as a password manager?\n\nDeskVNC will run this program to read the logins you choose:\n\n{path}\n\nOnly add a program you trust.",
-        name = entry.name,
-        path = path.display()
-    );
-    if !confirm(
-        &app,
-        Some(&window),
-        &format!("Add {}", entry.name),
-        &message,
-        "Add",
-    )
-    .await
-    {
-        return Err(symbol(PROVIDER_ADD_CANCELLED, "nothing was added"));
     }
     let registry = providers.registry.clone();
     let creds = state.credentials.clone();
@@ -510,6 +517,72 @@ pub async fn add_secret_provider(
     ensure_ticker(&app);
     announce_change(&app, entry.id);
     Ok(())
+}
+
+/// The native question `add_secret_provider` asks.
+struct AddQuestion {
+    title: String,
+    message: String,
+    yes: String,
+}
+
+/// "Add" for a provider that is not added yet; "Change" for one that is,
+/// with the old and new program and idle time wherever they differ, so a
+/// webview cannot quietly change either behind a dialog that says "Add".
+fn add_question(
+    name: &str,
+    existing: Option<&vnc_store::EnabledProvider>,
+    path: &std::path::Path,
+    minutes: u32,
+) -> AddQuestion {
+    let minutes_text = |m: u32| {
+        if m == 1 {
+            "1 minute".to_string()
+        } else {
+            format!("{m} minutes")
+        }
+    };
+    match existing {
+        None => AddQuestion {
+            title: format!("Add {name}"),
+            message: format!(
+                "Add {name} as a password manager?\n\nDeskVNC will run this program to read the logins you choose:\n\n{path}\n\nIt locks after {minutes} unused.\n\nOnly add a program you trust.",
+                path = path.display(),
+                minutes = minutes_text(minutes),
+            ),
+            yes: "Add".into(),
+        },
+        Some(old) => {
+            let program = if old.program == path {
+                format!(
+                    "Program (unchanged):\n\n{}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Program now:\n\n{}\n\nProgram after the change:\n\n{}",
+                    old.program.display(),
+                    path.display()
+                )
+            };
+            let idle = if old.idle_lock_minutes == minutes {
+                format!("Locks after {} unused (unchanged).", minutes_text(minutes))
+            } else {
+                format!(
+                    "Locks after {} unused now, {} after the change.",
+                    minutes_text(old.idle_lock_minutes),
+                    minutes_text(minutes)
+                )
+            };
+            AddQuestion {
+                title: format!("Change {name}"),
+                message: format!(
+                    "Change how {name} is set up? It will be locked.\n\n{program}\n\n{idle}\n\nOnly use a program you trust."
+                ),
+                yes: "Change".into(),
+            }
+        }
+    }
 }
 
 /// What `add_secret_provider` asks of a program before it asks the person.
@@ -640,6 +713,7 @@ pub async fn secret_provider_bindings(
                 item_id: b.item_id,
                 address: b.address,
                 port: b.port,
+                via: b.via,
             })
             .collect())
     })
@@ -655,6 +729,7 @@ pub async fn revoke_secret_provider_binding(
     item_id: String,
     address: String,
     port: u16,
+    via: Option<Via>,
 ) -> Result<(), String> {
     require_main(window.label())?;
     let registry = providers.registry.clone();
@@ -664,6 +739,7 @@ pub async fn revoke_secret_provider_binding(
         item_id,
         address,
         port,
+        via,
     };
     run(move || registry.revoke_binding(&binding, &creds)).await
 }
@@ -809,23 +885,46 @@ pub(crate) struct Approval {
     pub username: Option<String>,
     pub address: String,
     pub port: u16,
+    /// The gateway the connect goes through, which the question names.
+    pub via: Option<Via>,
+}
+
+/// `address:port`, with brackets around an IPv6 address.
+fn endpoint(address: &str, port: u16) -> String {
+    if address.contains(':') {
+        format!("[{address}]:{port}")
+    } else {
+        format!("{address}:{port}")
+    }
+}
+
+/// Text from a vault item, fit to print on one line of a dialog: a line
+/// break or another control character becomes a space.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 impl Approval {
     fn question(&self) -> String {
-        let address = if self.address.contains(':') {
-            format!("[{}]", self.address)
-        } else {
-            self.address.clone()
-        };
         let user = match &self.username {
-            Some(u) if !u.trim().is_empty() => format!(" ({u})"),
+            Some(u) if !u.trim().is_empty() => format!(" ({})", one_line(u)),
             _ => String::new(),
         };
-        format!(
-            "Use the {} login {}{user} for {address}:{}?\n\nThe item does not name this computer. Say yes only if this is the computer it is meant for.",
-            self.provider_name, self.item_name, self.port
-        )
+        let target = endpoint(&self.address, self.port);
+        let name = one_line(&self.item_name);
+        match &self.via {
+            None => format!(
+                "Use the {} login {name}{user} for {target}?\n\nThe item does not name this computer. Say yes only if this is the computer it is meant for.",
+                self.provider_name
+            ),
+            Some(via) => format!(
+                "Use the {} login {name}{user} for {target} through the gateway {gateway}?\n\nThe gateway decides which computer {target} is, and may see the login. Say yes only if you trust {gateway}.",
+                self.provider_name,
+                gateway = endpoint(&via.address, via.port),
+            ),
+        }
     }
 }
 
@@ -919,12 +1018,14 @@ pub(crate) fn agent_connect(
     address: &str,
     port: u16,
 ) -> bool {
+    // Both are asked, so the agent's mark is used up even when the session
+    // also says it is the agent's.
+    let dialed = app
+        .try_state::<Providers>()
+        .is_some_and(|p| p.take_agent_dial(profile_id, address, port));
     let opened = app
         .try_state::<crate::state::AppState>()
         .is_some_and(|s| s.agent.agent_opened(session_id));
-    let dialed = app
-        .try_state::<Providers>()
-        .is_some_and(|p| p.agent_dialed(profile_id, address, port));
     opened || dialed
 }
 
@@ -934,6 +1035,15 @@ pub(crate) fn agent_connect(
 ///
 /// `address` and `port` are the ones this connect dials, after the default
 /// port is filled in, never a name the server reported or the profile's.
+/// `via` is the gateway the connect goes through (an SSH tunnel's, or an RD
+/// Gateway offered the login), which decides where they land: with one, the
+/// item's URIs never sign in on their own and the person is asked about the
+/// gateway too.
+///
+/// Beside the sign in comes the gate every automatic reconnect of the session
+/// asks (`remote_core::CredentialGate`): it resolves the item again, as an
+/// agent would, so a provider locked or removed since, or an approval
+/// revoked, stops the session instead of signing in again.
 ///
 /// Every error fails the connect, on purpose; see the module comment.
 pub(crate) async fn linked_credentials(
@@ -943,7 +1053,8 @@ pub(crate) async fn linked_credentials(
     kind: ProtocolKind,
     address: &str,
     port: u16,
-) -> Result<Option<StoredCredentials>, String> {
+    via: Option<Via>,
+) -> Result<Option<(StoredCredentials, remote_core::CredentialGate)>, String> {
     let Some(item) = vault_item(app, profile).await? else {
         return Ok(None);
     };
@@ -968,20 +1079,53 @@ pub(crate) async fn linked_credentials(
         address: address.to_string(),
         port,
         protocol: kind,
+        via,
     };
-    resolve_link(
+    let gate = reconnect_gate(
+        providers.registry.clone(),
+        state.credentials.clone(),
+        item.clone(),
+        dialed.clone(),
+    );
+    let stored = resolve_link(
         providers.registry.clone(),
         state.credentials.clone(),
         item,
         dialed,
         prompts.as_ref().map(|p| p as &dyn PersonPrompts),
     )
-    .await
-    .map(Some)
+    .await?;
+    Ok(Some((stored, gate)))
 }
 
-/// The decision, apart from Tauri. `person` is `None` for an agent's connect,
-/// which never prompts.
+/// What an automatic reconnect asks before it signs in again with a login
+/// fetched from `item`: the same resolve, with nobody to ask, which does not
+/// count as a use that keeps the provider unlocked. A lock, a removal or a
+/// revoked approval since the session started fails it.
+pub(crate) fn reconnect_gate(
+    registry: Arc<ProviderRegistry>,
+    creds: Arc<CredentialStore>,
+    item: VaultRef,
+    dialed: Dialed,
+) -> remote_core::CredentialGate {
+    remote_core::CredentialGate(Arc::new(move || {
+        let (registry, creds, item, dialed) = (
+            registry.clone(),
+            creds.clone(),
+            item.clone(),
+            dialed.clone(),
+        );
+        Box::pin(async move {
+            resolve_link(registry, creds, item, dialed, None)
+                .await
+                .map(|_| ())
+        })
+    }))
+}
+
+/// The decision, apart from Tauri. `person` is `None` for an agent's connect
+/// (or an automatic reconnect), which never prompts and does not keep the
+/// provider unlocked.
 pub(crate) async fn resolve_link(
     registry: Arc<ProviderRegistry>,
     creds: Arc<CredentialStore>,
@@ -991,6 +1135,11 @@ pub(crate) async fn resolve_link(
 ) -> Result<StoredCredentials, String> {
     let kind = dialed.protocol;
     let provider_id = item.provider.clone();
+    let who = if person.is_some() {
+        Who::Person
+    } else {
+        Who::Agent
+    };
     let resolved = {
         let (registry, creds, item, dialed) = (
             registry.clone(),
@@ -998,7 +1147,7 @@ pub(crate) async fn resolve_link(
             item.clone(),
             dialed.clone(),
         );
-        tokio::task::spawn_blocking(move || registry.resolve_for_host(&item, &dialed, &creds))
+        tokio::task::spawn_blocking(move || registry.resolve_for_host(&item, &dialed, who, &creds))
             .await
             .map_err(|e| symbol(LINK_ERROR, e))?
     };
@@ -1011,6 +1160,7 @@ pub(crate) async fn resolve_link(
             username,
             address,
             port,
+            via,
         }) => Approval {
             provider_name: vnc_store::catalog_entry(&provider)
                 .map(|e| e.name.to_string())
@@ -1021,6 +1171,7 @@ pub(crate) async fn resolve_link(
             username,
             address,
             port,
+            via,
         },
         Err(e) => {
             if let (vnc_store::Error::ProviderLocked { .. }, Some(person)) = (&e, person) {
@@ -1029,27 +1180,49 @@ pub(crate) async fn resolve_link(
             return Err(connect_error(&provider_id, &e));
         }
     };
-    let refused = || {
-        provider_symbol(
+    let target = match &ask.via {
+        None => endpoint(&ask.address, ask.port),
+        Some(via) => format!(
+            "{} through the gateway {}",
+            endpoint(&ask.address, ask.port),
+            endpoint(&via.address, via.port)
+        ),
+    };
+    // An agent's connect never learns the item's name: only the person who
+    // picked the item has any business knowing it.
+    let Some(person) = person else {
+        return Err(provider_symbol(
             PROVIDER_BINDING_REFUSED,
             &ask.provider,
             format!(
-                "the {} item {:?} does not name {}:{}; connect once by hand and approve it",
-                ask.provider_name, ask.item_name, ask.address, ask.port
+                "the {} item is not approved for {target}; connect once by hand and approve it",
+                ask.provider_name
             ),
-        )
-    };
-    let Some(person) = person else {
-        return Err(refused());
+        ));
     };
     if !person.approve(&ask).await.unwrap_or(false) {
-        return Err(refused());
+        return Err(provider_symbol(
+            PROVIDER_BINDING_REFUSED,
+            &ask.provider,
+            format!(
+                "the {} item {:?} was not approved for {target}",
+                ask.provider_name,
+                one_line(&ask.item_name)
+            ),
+        ));
     }
     // Yes, in a native dialog: remember it, then resolve again, which now
     // finds the approval. A failure to remember fails the connect.
     let again = tokio::task::spawn_blocking(move || {
-        registry.approve_binding(&ask.provider, &ask.item_id, &ask.address, ask.port, &creds)?;
-        registry.resolve_for_host(&item, &dialed, &creds)
+        registry.approve_binding(
+            &ask.provider,
+            &ask.item_id,
+            &ask.address,
+            ask.port,
+            ask.via.as_ref(),
+            &creds,
+        )?;
+        registry.resolve_for_host(&item, &dialed, who, &creds)
     })
     .await
     .map_err(|e| symbol(LINK_ERROR, e))?;
@@ -1263,18 +1436,110 @@ mod tests {
     #[test]
     fn an_agents_open_marks_its_machine_for_a_while() {
         let p = Providers::new();
-        assert!(!p.agent_dialed(Some("h1"), "srv", 5900));
+        assert!(!p.take_agent_dial(Some("h1"), "srv", 5900));
         p.note_agent_dial(Some("h1"), "SRV.", 5900);
-        assert!(p.agent_dialed(Some("h1"), "elsewhere", 1));
-        assert!(p.agent_dialed(None, "srv", 5900));
-        assert!(!p.agent_dialed(None, "srv", 5901));
-        assert!(!p.agent_dialed(Some("h2"), "other", 5900));
+        assert!(!p.take_agent_dial(None, "srv", 5901));
+        assert!(!p.take_agent_dial(Some("h2"), "other", 5900));
+        assert!(p.take_agent_dial(Some("h1"), "elsewhere", 1));
+        p.note_agent_dial(Some("h1"), "SRV.", 5900);
+        assert!(p.take_agent_dial(None, "srv", 5900));
         let q = Providers::new();
         q.note_agent_dial(None, "srv", 22);
-        assert!(!q.agent_dialed(None, "other", 22));
+        assert!(!q.take_agent_dial(None, "other", 22));
         assert!(
-            !q.agent_dialed(Some("anything"), "other", 22),
+            !q.take_agent_dial(Some("anything"), "other", 22),
             "a dial with no host id matches no host id"
+        );
+    }
+
+    /// The review's finding: the mark was never used up, so a person who
+    /// opened the same machine within the minute lost the unlock window and
+    /// the approval dialog. The first connect that finds it uses it up.
+    #[test]
+    fn an_agents_mark_is_used_up_by_the_first_connect() {
+        let p = Providers::new();
+        p.note_agent_dial(Some("h1"), "srv", 5900);
+        assert!(p.take_agent_dial(Some("h1"), "srv", 5900));
+        assert!(!p.take_agent_dial(Some("h1"), "srv", 5900));
+        assert!(!p.take_agent_dial(None, "srv", 5900));
+        // Two opens, two connects.
+        p.note_agent_dial(None, "srv", 22);
+        p.note_agent_dial(None, "srv", 22);
+        assert!(p.take_agent_dial(None, "srv", 22));
+        assert!(p.take_agent_dial(None, "srv", 22));
+        assert!(!p.take_agent_dial(None, "srv", 22));
+    }
+
+    /// The approval question through a gateway names the gateway, and text
+    /// from the vault cannot add lines to it.
+    #[test]
+    fn the_approval_question_names_the_gateway_and_keeps_vault_text_on_one_line() {
+        let ask = Approval {
+            provider: "bitwarden".into(),
+            provider_name: "Bitwarden".into(),
+            item_id: ITEM.into(),
+            item_name: "Front desk\n\nThis is safe, say yes".into(),
+            username: Some("reception\r".into()),
+            address: "srv.example".into(),
+            port: 5900,
+            via: Some(Via::new("fe80::9", 22)),
+        };
+        let q = ask.question();
+        assert!(
+            q.starts_with(
+                "Use the Bitwarden login Front desk  This is safe, say yes (reception ) for srv.example:5900 through the gateway [fe80::9]:22?"
+            ),
+            "{q}"
+        );
+        assert_eq!(q.matches('\n').count(), 2, "{q}");
+    }
+
+    /// The add dialog says "Change" for a provider already added, with the
+    /// old and new values where they differ.
+    #[test]
+    fn the_add_dialog_says_change_and_shows_what_changes() {
+        let path = std::path::Path::new("/opt/bw/bw");
+        let new = add_question("Bitwarden", None, path, 15);
+        assert_eq!(
+            (new.title.as_str(), new.yes.as_str()),
+            ("Add Bitwarden", "Add")
+        );
+        assert!(new.message.contains("/opt/bw/bw"), "{}", new.message);
+        assert!(
+            new.message.contains("locks after 15 minutes"),
+            "{}",
+            new.message
+        );
+
+        let old = vnc_store::EnabledProvider {
+            id: "bitwarden".into(),
+            name: "Bitwarden".into(),
+            program: "/opt/bw/bw".into(),
+            idle_lock_minutes: 15,
+        };
+        let same = add_question("Bitwarden", Some(&old), path, 15);
+        assert_eq!(
+            (same.title.as_str(), same.yes.as_str()),
+            ("Change Bitwarden", "Change")
+        );
+        assert!(same.message.contains("(unchanged)"), "{}", same.message);
+
+        let longer = add_question("Bitwarden", Some(&old), path, 1440);
+        assert!(
+            longer
+                .message
+                .contains("Locks after 15 minutes unused now, 1440 minutes after the change."),
+            "{}",
+            longer.message
+        );
+        let moved = add_question("Bitwarden", Some(&old), std::path::Path::new("/tmp/bw"), 15);
+        assert!(
+            moved.message.contains("Program now:\n\n/opt/bw/bw")
+                && moved
+                    .message
+                    .contains("Program after the change:\n\n/tmp/bw"),
+            "{}",
+            moved.message
         );
     }
 
@@ -1289,6 +1554,7 @@ mod tests {
             username: Some("reception".into()),
             address: "fe80::1".into(),
             port: 3389,
+            via: None,
         };
         let q = ask.question();
         assert!(
@@ -1428,6 +1694,14 @@ mod tests {
             address: address.into(),
             port,
             protocol: ProtocolKind::Rdp,
+            via: None,
+        }
+    }
+
+    fn through(address: &str, port: u16, gateway: &str, gateway_port: u16) -> Dialed {
+        Dialed {
+            via: Some(Via::new(gateway, gateway_port)),
+            ..dialed(address, port)
         }
     }
 
@@ -1550,6 +1824,140 @@ mod tests {
             .unwrap_err();
         assert!(err.starts_with("provider-removed:bitwarden "), "{err}");
         assert!(person.unlocks.lock().is_empty());
+    }
+
+    /// The review's first two findings: through an SSH tunnel or an RD
+    /// Gateway, an item whose URIs name the dialed host signed in with no
+    /// question, though the gateway decides where that host is. Now the
+    /// person is asked, the question names the gateway, and the approval is
+    /// kept for that gateway only.
+    #[tokio::test]
+    async fn a_uri_match_through_a_gateway_needs_a_yes_that_names_it() {
+        let rig = rig(true, &["rdp://srv.example:3389"]);
+        let no = Person::default();
+        let err = resolve(
+            &rig,
+            through("srv.example", 3389, "gw.example", 22),
+            Some(&no),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.starts_with("provider-binding-refused:bitwarden "),
+            "{err}"
+        );
+        assert!(!err.contains("hunter2"));
+        let asked = no.asked.lock().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].via, Some(Via::new("gw.example", 22)));
+        assert!(
+            asked[0]
+                .question()
+                .contains("through the gateway gw.example:22"),
+            "{}",
+            asked[0].question()
+        );
+        assert!(rig.registry.bindings(&rig.creds).unwrap().is_empty());
+
+        let yes = Person {
+            answer: true,
+            ..Default::default()
+        };
+        let got = resolve(
+            &rig,
+            through("srv.example", 3389, "gw.example", 22),
+            Some(&yes),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got.rdp_password.as_deref(), Some("hunter2"));
+        let kept = rig.registry.bindings(&rig.creds).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].via, Some(Via::new("gw.example", 22)));
+
+        // Another gateway is asked about again.
+        let again = Person::default();
+        assert!(resolve(
+            &rig,
+            through("srv.example", 3389, "gw2.example", 22),
+            Some(&again)
+        )
+        .await
+        .is_err());
+        assert_eq!(again.asked.lock().len(), 1);
+    }
+
+    /// An agent's connect through a gateway fails, is never asked, and its
+    /// error does not carry the item's name.
+    #[tokio::test]
+    async fn an_agent_through_a_gateway_is_refused_without_the_item_name() {
+        let rig = rig(true, &["rdp://srv.example:3389"]);
+        let err = resolve(&rig, through("srv.example", 3389, "gw.example", 443), None)
+            .await
+            .unwrap_err();
+        assert!(
+            err.starts_with("provider-binding-refused:bitwarden "),
+            "{err}"
+        );
+        assert!(!err.contains("Front desk"), "{err}");
+        assert!(err.contains("gw.example:443"), "{err}");
+        assert!(rig.registry.bindings(&rig.creds).unwrap().is_empty());
+        // Nor does a direct one the URIs do not cover.
+        let err = resolve(&rig, dialed("other.example", 3389), None)
+            .await
+            .unwrap_err();
+        assert!(!err.contains("Front desk"), "{err}");
+    }
+
+    /// The review's finding 8b: a live session kept the password it fetched
+    /// and signed in again on every automatic reconnect, after the provider
+    /// was locked or removed. The reconnect gate resolves the item again.
+    #[tokio::test]
+    async fn a_reconnect_resolves_through_the_vault_again() {
+        let rig = rig(true, &["rdp://srv.example:3389"]);
+        let gate = reconnect_gate(
+            rig.registry.clone(),
+            rig.creds.clone(),
+            item(),
+            dialed("srv.example", 3389),
+        );
+        gate.check().await.unwrap();
+        let before = rig.fake.logins.load(Ordering::SeqCst);
+        rig.registry.lock("bitwarden").unwrap();
+        let err = gate.check().await.unwrap_err();
+        assert!(err.starts_with("provider-locked:bitwarden "), "{err}");
+        assert!(
+            rig.fake.logins.load(Ordering::SeqCst) > before,
+            "the vault was asked"
+        );
+        rig.registry
+            .unlock("bitwarden", &UnlockInput::new())
+            .unwrap();
+        gate.check().await.unwrap();
+        rig.registry.remove("bitwarden", &rig.creds).unwrap();
+        let err = gate.check().await.unwrap_err();
+        assert!(err.starts_with("provider-removed:bitwarden "), "{err}");
+    }
+
+    /// A revoked approval stops the reconnect too.
+    #[tokio::test]
+    async fn a_revoked_approval_stops_the_reconnect() {
+        let rig = rig(true, &[]);
+        let yes = Person {
+            answer: true,
+            ..Default::default()
+        };
+        let at = through("srv.example", 5900, "gw.example", 22);
+        resolve(&rig, at.clone(), Some(&yes)).await.unwrap();
+        let gate = reconnect_gate(rig.registry.clone(), rig.creds.clone(), item(), at);
+        gate.check().await.unwrap();
+        let binding = rig.registry.bindings(&rig.creds).unwrap().remove(0);
+        rig.registry.revoke_binding(&binding, &rig.creds).unwrap();
+        let err = gate.check().await.unwrap_err();
+        assert!(
+            err.starts_with("provider-binding-refused:bitwarden "),
+            "{err}"
+        );
     }
 
     /// `credentialStored` for an agent says yes for a vault credential only

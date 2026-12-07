@@ -288,6 +288,23 @@ describe("a password manager that was added", () => {
       itemId: "item-1",
       address: "192.0.2.7",
       port: 3389,
+      via: null,
+    });
+  });
+
+  it("names the gateway of an approval given through one, and revokes that one", async () => {
+    answers.secret_provider_bindings = () => [{ ...binding, via: { address: "2001:db8::1", port: 22 } }];
+    mount(createElement(PasswordManagers));
+    await flush();
+    expect(document.body.textContent).toContain("192.0.2.7:3389 through [2001:db8::1]:22");
+    act(() => button("Revoke").click());
+    await flush();
+    expect(calls.find((c) => c.cmd === "revoke_secret_provider_binding")?.args).toEqual({
+      provider: "bitwarden",
+      itemId: "item-1",
+      address: "192.0.2.7",
+      port: 3389,
+      via: { address: "2001:db8::1", port: 22 },
     });
   });
 

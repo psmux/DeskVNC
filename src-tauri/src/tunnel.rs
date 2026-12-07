@@ -69,6 +69,17 @@ impl SshTunnelSettings {
             .map(Some)
             .map_err(|e| format!("the ssh tunnel settings could not be read: {e}"))
     }
+
+    /// The machine the tunnel dials: its own host, or the VNC address when
+    /// none is set. A password manager item is checked against this too, so
+    /// it must be the very address [`establish`] dials.
+    pub fn gateway_host(&self, vnc_address: &str) -> String {
+        if self.host.trim().is_empty() {
+            vnc_address.to_string()
+        } else {
+            self.host.trim().to_string()
+        }
+    }
 }
 
 /// What [`establish`] produced.
@@ -110,11 +121,7 @@ pub async fn establish(
     } else {
         settings.user.clone()
     };
-    let gateway = if settings.host.trim().is_empty() {
-        vnc_address.to_string()
-    } else {
-        settings.host.trim().to_string()
-    };
+    let gateway = settings.gateway_host(vnc_address);
 
     // The tunnel rides the bare carrier: it wants somewhere to dial and an
     // identity, and none of the file-panel settings mean anything to it.

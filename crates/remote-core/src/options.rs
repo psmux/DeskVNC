@@ -43,6 +43,37 @@ impl std::fmt::Debug for Connector {
     }
 }
 
+/// Asked before every automatic reconnect of a session whose sign in came
+/// from somewhere that can take it back, today a password manager. `Ok` lets
+/// the attempt go on with the credentials the session holds; `Err` stops the
+/// session with that sentence, and nothing is sent.
+///
+/// It exists so locking or removing a password manager, or revoking an
+/// approval, also stops a live session from signing in again with the
+/// password it fetched before.
+#[derive(Clone)]
+#[allow(clippy::type_complexity)]
+pub struct CredentialGate(
+    pub  std::sync::Arc<
+        dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+            + Send
+            + Sync,
+    >,
+);
+
+impl CredentialGate {
+    /// Ask whether the next attempt may sign in.
+    pub async fn check(&self) -> Result<(), String> {
+        (self.0)().await
+    }
+}
+
+impl std::fmt::Debug for CredentialGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CredentialGate")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
     pub host: String,
@@ -59,6 +90,9 @@ pub struct ConnectOptions {
     pub connect_timeout: std::time::Duration,
     /// Auto-reconnect policy (PRD/05 §6).
     pub reconnect: ReconnectPolicy,
+    /// Asked before each automatic reconnect, never before the first
+    /// attempt. `None` for credentials DeskVNC keeps itself.
+    pub credential_gate: Option<CredentialGate>,
     /// The protocol specific half. Its discriminant is the session's
     /// [`ProtocolKind`].
     pub protocol: ProtocolOptions,
@@ -98,6 +132,7 @@ impl ConnectOptions {
             cert_pins: CertPins::default(),
             connect_timeout: std::time::Duration::from_secs(15),
             reconnect: ReconnectPolicy::default(),
+            credential_gate: None,
             protocol,
         }
     }

@@ -91,6 +91,12 @@ pub struct SshTermOptions {
     /// or travel back to, the webview.
     #[serde(skip)]
     pub auth_methods: Vec<SshAuth>,
+
+    /// Asked before every automatic reconnect, never before the first
+    /// attempt: a password manager the password came from may have been
+    /// locked or removed since. `None` for credentials DeskVNC keeps.
+    #[serde(skip)]
+    pub credential_gate: Option<remote_core::CredentialGate>,
 }
 
 impl SshTermOptions {
@@ -200,6 +206,7 @@ impl SshTermOptions {
         };
         out.startup_command = ssh.startup_command.clone();
         out.reconnect = options.reconnect;
+        out.credential_gate = options.credential_gate.clone();
         out
     }
 
@@ -211,6 +218,7 @@ impl SshTermOptions {
             reconnect: ReconnectPolicy::default(),
             startup_command: None,
             auth_methods: Vec::new(),
+            credential_gate: None,
         }
     }
 }
@@ -373,6 +381,22 @@ mod tests {
             }
             other => panic!("expected key-file auth, got {other:?}"),
         }
+    }
+
+    /// A reconnect of a shell whose password came from a password manager
+    /// asks the same gate the other protocols ask.
+    #[test]
+    fn the_credential_gate_rides_along() {
+        let mut o = remote_core::options::ConnectOptions::ssh("srv", 22);
+        assert!(SshTermOptions::from_connect_options(&o)
+            .credential_gate
+            .is_none());
+        o.credential_gate = Some(remote_core::CredentialGate(std::sync::Arc::new(|| {
+            Box::pin(async { Err("no".to_string()) })
+        })));
+        assert!(SshTermOptions::from_connect_options(&o)
+            .credential_gate
+            .is_some());
     }
 
     /// Agent stays the default, and needs no stored secret to work.
