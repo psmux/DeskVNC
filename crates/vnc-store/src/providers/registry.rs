@@ -1619,9 +1619,9 @@ mod tests {
             Resolution::NeedsApproval { .. }
         ));
         assert!(matches!(resolve(dialed("srv", 3389)), Resolution::Login(_)));
-        // An old record with no `via` reads as a direct approval.
+        // A direct approval is written with no `via`, the way a record from before it reads.
         let text = r.creds.load_record(PROVIDERS_RECORD).unwrap().unwrap();
-        assert!(!text.contains("\"via\""), "{text}");
+        assert!(!text.contains("\"via\""), "{}", text.as_str());
     }
 
     /// The approval dialog prints the address, so one with spaces, a newline
