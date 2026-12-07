@@ -2,39 +2,98 @@
 //!
 //! A saved credential can keep its user name and password in a password
 //! manager (Bitwarden today) instead of in DeskVNC. The credential only says
-//! which vault item it is.
+//! which vault item it is. The design and the threat model are in
+//! `docs/CREDENTIAL_PROVIDERS.md`.
 //!
-//! SECURITY INVARIANT, the same one `credentials.rs` holds: **the webview
-//! never receives a password.** It can ask which providers exist and what
-//! state they are in, unlock one (the master password flows JS → Rust once),
-//! and search for an item, which returns ids, names, user names and the
-//! machines its URIs name only. The login itself is fetched in Rust by
-//! [`linked_credentials`], inside `connect_session`, `files_connect` and the
-//! agent sidecar, and goes straight into the connect options.
+//! Opt in. The registry starts empty and reads which providers this person
+//! added from a record in the credential store, never from SQLite. With none
+//! added every command here answers from memory, lists nothing and starts no
+//! process, and no timer runs.
 //!
-//! Whether a connect uses a vault item at all is decided first, by
-//! [`link_in_effect`]: it does when the host's saved credential is kept in a
-//! password manager (`vnc_store::linked_vault_item`).
+//! SECURITY INVARIANTS:
 //!
-//! Every provider call runs a child process, so everything hops to a blocking
-//! thread via [`super::blocking`].
+//! * The webview never receives a password. The login is fetched in Rust by
+//!   [`linked_credentials`], inside `connect_session`, `files_connect` and the
+//!   agent sidecar, and goes straight into the connect options.
+//! * Which window may call what is checked here as well as in the capability
+//!   files, because a capability file can be misconfigured: the add, remove,
+//!   lock, search and binding commands answer the main window only, and the
+//!   unlock pair answers only the `provider-unlock-<id>` window of that very
+//!   provider.
+//! * Adding and removing a provider, and approving an item for a host its own
+//!   URIs do not name, each need a yes in a native dialog Rust shows. There is
+//!   no command that approves a binding; an agent never sees a dialog.
+//! * Every failure on the connect path fails the connect. Nothing falls back
+//!   to a password DeskVNC keeps or to a prompt.
+//!
+//! Every provider call may run a child process, so everything hops to a
+//! blocking thread.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use parking_lot::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use vnc_store::{
-    rank_near, HostProfile, ProtocolKind, ProviderRegistry, ProviderState, StoredCredentials,
+    CredentialStore, Dialed, HostProfile, ProtocolKind, ProviderConfig, ProviderRegistry,
+    ProviderState, Resolution, StoredCredentials, UnlockFieldKind, UnlockInput, UnlockPrompt,
     VaultItem, VaultNear, VaultRef,
 };
 
-/// The registry, as Tauri managed state. Separate from `AppState` because
-/// nothing else in it depends on a password manager, and a headless build of
-/// the shell does not need one to exist.
-pub struct Providers(pub Arc<ProviderRegistry>);
+/// The registry, as Tauri managed state, and what the shell keeps beside it.
+pub struct Providers {
+    pub registry: Arc<ProviderRegistry>,
+    /// Machines an agent asked to open, for a short while: a connect for one
+    /// of them never shows a person a dialog on the agent's behalf.
+    agent_dials: Mutex<Vec<AgentDial>>,
+    /// Whether the auto lock timer runs. It starts the first time a provider
+    /// is enabled, so an install with none never runs it.
+    ticking: AtomicBool,
+}
 
 impl Providers {
     pub fn new() -> Self {
-        Self(Arc::new(ProviderRegistry::with_defaults()))
+        Self::with_registry(ProviderRegistry::new())
+    }
+
+    pub fn with_registry(registry: ProviderRegistry) -> Self {
+        Self {
+            registry: Arc::new(registry),
+            agent_dials: Mutex::new(Vec::new()),
+            ticking: AtomicBool::new(false),
+        }
+    }
+
+    /// Note that an agent is about to open this machine. A connect for it in
+    /// the next [`AGENT_DIAL_WINDOW`] is treated as the agent's own.
+    pub fn note_agent_dial(&self, host_id: Option<&str>, address: &str, port: u16) {
+        let now = Instant::now();
+        let mut dials = self.agent_dials.lock();
+        dials.retain(|d| now.duration_since(d.at) < AGENT_DIAL_WINDOW);
+        dials.push(AgentDial {
+            host_id: host_id
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_string),
+            address: vnc_store::normalize_address(address),
+            port,
+            at: now,
+        });
+    }
+
+    /// Whether an agent asked to open this machine a moment ago.
+    pub fn agent_dialed(&self, profile_id: Option<&str>, address: &str, port: u16) -> bool {
+        let now = Instant::now();
+        let address = vnc_store::normalize_address(address);
+        let profile_id = profile_id.map(str::trim).filter(|p| !p.is_empty());
+        self.agent_dials.lock().iter().any(|d| {
+            now.duration_since(d.at) < AGENT_DIAL_WINDOW
+                && ((d.host_id.is_some() && d.host_id.as_deref() == profile_id)
+                    || (d.address == address && d.port == port))
+        })
     }
 }
 
@@ -44,17 +103,22 @@ impl Default for Providers {
     }
 }
 
-/// The event a window hears when a connect needed a password manager that is
-/// locked. Payload: `{ "provider": "bitwarden", "name": "Bitwarden" }`.
-pub const SECRET_PROVIDER_LOCKED: &str = "secret-provider-locked";
+struct AgentDial {
+    host_id: Option<String>,
+    address: String,
+    port: u16,
+    at: Instant,
+}
 
-/// The event every window hears when a provider was unlocked or locked here.
-/// Payload: `{ "provider": "bitwarden" }`.
-///
-/// A Tauri event and not a DOM one, because each window is its own webview.
-/// An unlock from the master password dialog in a session window has to
-/// reach Preferences and the host editor in the main window too, or they
-/// would keep saying "locked", with an Unlock button, until opened again.
+/// How long an agent's open marks its machine as dialled by an agent. Longer
+/// than the opener waits for a window to claim the session; a person who opens
+/// the same machine inside it only loses the unlock window and the approval
+/// dialog for that one attempt, never gains a sign in.
+pub const AGENT_DIAL_WINDOW: Duration = Duration::from_secs(60);
+
+/// The event every window hears when a provider was unlocked, locked (by
+/// hand or by the idle timer), added or removed. Payload:
+/// `{ "provider": "bitwarden" }`.
 pub const SECRET_PROVIDERS_CHANGED: &str = "secret-providers-changed";
 
 fn announce_change(app: &AppHandle, provider: &str) {
@@ -64,223 +128,895 @@ fn announce_change(app: &AppHandle, provider: &str) {
     );
 }
 
-/// One provider, for the list in Preferences and the picker in the editor.
+// ---- error symbols ---------------------------------------------------------
+
+/// A connect needed a provider that is locked. The person unlocks it and
+/// connects again.
+pub const PROVIDER_LOCKED: &str = "provider-locked";
+/// The item's URIs do not name the dialed host and the person said no, or
+/// could not be asked (an agent's connect).
+pub const PROVIDER_BINDING_REFUSED: &str = "provider-binding-refused";
+/// The credential names a provider that is not added (any more).
+pub const PROVIDER_REMOVED: &str = "provider-removed";
+/// The person said no to the native add confirmation.
+pub const PROVIDER_ADD_CANCELLED: &str = "provider-add-cancelled";
+/// The person said no to the native remove confirmation.
+pub const PROVIDER_REMOVE_CANCELLED: &str = "provider-remove-cancelled";
+/// Any other failure on the connect path: the store, the provider's program,
+/// an item that is gone.
+pub const LINK_ERROR: &str = "password-manager-link";
+
+fn symbol(symbol: &str, message: impl std::fmt::Display) -> String {
+    format!("{symbol}: {message}")
+}
+
+/// The symbol a connect fails with for a provider error.
+fn connect_error(e: &vnc_store::Error) -> String {
+    use vnc_store::Error;
+    match e {
+        Error::ProviderLocked { .. } => symbol(PROVIDER_LOCKED, e),
+        Error::ProviderNotEnabled { .. } | Error::UnknownProvider(_) => symbol(PROVIDER_REMOVED, e),
+        _ => symbol(LINK_ERROR, e),
+    }
+}
+
+/// What a Preferences command rejects with: the provider's sentence, with the
+/// removed symbol in front when the provider is not added.
+fn command_error(e: vnc_store::Error) -> String {
+    match e {
+        vnc_store::Error::ProviderNotEnabled { .. } | vnc_store::Error::UnknownProvider(_) => {
+            symbol(PROVIDER_REMOVED, e)
+        }
+        other => other.to_string(),
+    }
+}
+
+async fn run<T, F>(f: F) -> Result<T, String>
+where
+    F: FnOnce() -> vnc_store::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(command_error)
+}
+
+// ---- window rules ----------------------------------------------------------
+
+/// The label of the unlock window for `provider`.
+pub fn unlock_window_label(provider: &str) -> String {
+    format!("provider-unlock-{provider}")
+}
+
+/// Refuse a caller that is not the main window.
+fn require_main(label: &str) -> Result<(), String> {
+    if label == crate::windows::MAIN_WINDOW_LABEL {
+        Ok(())
+    } else {
+        Err(format!(
+            "password managers are managed from the main window, not {label}"
+        ))
+    }
+}
+
+/// Refuse a caller that is not the unlock window of exactly `provider`.
+fn require_unlock_window(label: &str, provider: &str) -> Result<(), String> {
+    if vnc_store::catalog_entry(provider).is_some() && label == unlock_window_label(provider) {
+        Ok(())
+    } else {
+        Err(format!("{label} may not unlock {provider}"))
+    }
+}
+
+/// The windows that may ask for an unlock window: the library and session
+/// windows.
+fn may_request_unlock(label: &str) -> bool {
+    label == crate::windows::MAIN_WINDOW_LABEL || label.starts_with("session-")
+}
+
+// ---- DTOs ------------------------------------------------------------------
+
+/// One catalog entry, for the add dialog.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogItem {
+    pub id: String,
+    pub name: String,
+}
+
+/// One added provider, for Preferences and the editor's picker.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInfo {
     pub id: String,
     pub name: String,
-    pub state: ProviderState,
+    pub state: &'static str,
     pub account: Option<String>,
     pub detail: Option<String>,
+    pub idle_lock_minutes: u32,
 }
 
+fn state_name(state: ProviderState) -> &'static str {
+    match state {
+        ProviderState::Ready => "ready",
+        ProviderState::Locked => "locked",
+        ProviderState::SignedOut => "signedOut",
+        ProviderState::NotInstalled => "notInstalled",
+        ProviderState::Error => "error",
+    }
+}
+
+/// How the unlock window asks.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PromptInfo {
+    Delegated,
+    Fields { fields: Vec<FieldInfo> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldInfo {
+    pub id: String,
+    pub label: String,
+    pub kind: &'static str,
+}
+
+impl From<UnlockPrompt> for PromptInfo {
+    fn from(prompt: UnlockPrompt) -> Self {
+        match prompt {
+            UnlockPrompt::Delegated => PromptInfo::Delegated,
+            UnlockPrompt::Fields(fields) => PromptInfo::Fields {
+                fields: fields
+                    .into_iter()
+                    .map(|f| FieldInfo {
+                        id: f.id,
+                        label: f.label,
+                        kind: match f.kind {
+                            UnlockFieldKind::Secret => "secret",
+                            UnlockFieldKind::Text => "text",
+                            UnlockFieldKind::FilePath => "filePath",
+                        },
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
+/// One approval, as Preferences lists it. `itemName` is the name a saved
+/// credential recorded when the item was picked, when one names it; nothing
+/// is read from the vault to list these.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindingInfo {
+    pub provider: String,
+    pub item_id: String,
+    pub item_name: Option<String>,
+    pub address: String,
+    pub port: u16,
+}
+
+// ---- startup, unlock of the store, timer, exit -----------------------------
+
+/// Read the added providers from the protected record. Called at startup and
+/// again after the credential store unlocks. Starts the auto lock timer when
+/// something is added, and tells every window.
+pub fn load(app: &AppHandle) {
+    let (Some(providers), Some(state)) = (
+        app.try_state::<Providers>(),
+        app.try_state::<crate::state::AppState>(),
+    ) else {
+        return;
+    };
+    let registry = providers.registry.clone();
+    let creds = state.credentials.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let loaded = tokio::task::spawn_blocking(move || {
+            let outcome = registry.load(&creds);
+            (outcome, registry.enabled())
+        })
+        .await;
+        let Ok((outcome, enabled)) = loaded else {
+            return;
+        };
+        if let Err(e) = outcome {
+            tracing::warn!("the added password managers could not be read: {e}");
+        }
+        if !enabled.is_empty() {
+            ensure_ticker(&app);
+            for provider in enabled {
+                announce_change(&app, &provider.id);
+            }
+        }
+    });
+}
+
+/// Start the auto lock timer once. Every [`vnc_store::TICK_INTERVAL`] it
+/// locks what has been idle too long, or everything after a sleep or a clock
+/// change, and announces what it locked.
+fn ensure_ticker(app: &AppHandle) {
+    let Some(providers) = app.try_state::<Providers>() else {
+        return;
+    };
+    if providers.ticking.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let registry = providers.registry.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(vnc_store::TICK_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let registry = registry.clone();
+            let locked = tokio::task::spawn_blocking(move || registry.tick(SystemTime::now()))
+                .await
+                .unwrap_or_default();
+            for id in locked {
+                announce_change(&app, &id);
+            }
+        }
+    });
+}
+
+/// Lock every provider. On exit.
+pub fn lock_all(app: &AppHandle) {
+    if let Some(providers) = app.try_state::<Providers>() {
+        providers.registry.lock_all();
+    }
+}
+
+// ---- Preferences -----------------------------------------------------------
+
+/// Every provider this build ships. Static; starts nothing.
+#[tauri::command]
+pub fn secret_provider_catalog(window: WebviewWindow) -> Result<Vec<CatalogItem>, String> {
+    require_main(window.label())?;
+    Ok(catalog_items())
+}
+
+fn catalog_items() -> Vec<CatalogItem> {
+    vnc_store::catalog()
+        .iter()
+        .map(|e| CatalogItem {
+            id: e.id.to_string(),
+            name: e.name.to_string(),
+        })
+        .collect()
+}
+
+/// The added providers and their state. With none added this is `[]` and no
+/// process starts.
 #[tauri::command]
 pub async fn secret_providers(
+    window: WebviewWindow,
     providers: State<'_, Providers>,
 ) -> Result<Vec<ProviderInfo>, String> {
-    let registry = providers.0.clone();
-    tokio::task::spawn_blocking(move || {
-        registry
-            .all()
-            .iter()
-            .map(|provider| {
-                let status = provider.status();
-                ProviderInfo {
-                    id: provider.id().to_string(),
-                    name: provider.name().to_string(),
-                    state: status.state,
-                    account: status.account,
-                    detail: status.detail,
-                }
-            })
-            .collect()
-    })
-    .await
-    .map_err(|e| e.to_string())
+    require_main(window.label())?;
+    let registry = providers.registry.clone();
+    tokio::task::spawn_blocking(move || list_enabled(&registry))
+        .await
+        .map_err(|e| e.to_string())
 }
 
-/// Unlock a provider for this run of the app. The master password flows
-/// JS → Rust only; nothing secret is returned.
+/// The body of [`secret_providers`]: `status` only for added providers.
+fn list_enabled(registry: &ProviderRegistry) -> Vec<ProviderInfo> {
+    registry
+        .enabled()
+        .into_iter()
+        .filter_map(|p| {
+            let status = registry.status(&p.id).ok()?;
+            Some(ProviderInfo {
+                id: p.id,
+                name: p.name,
+                state: state_name(status.state),
+                account: status.account,
+                detail: status.detail,
+                idle_lock_minutes: p.idle_lock_minutes,
+            })
+        })
+        .collect()
+}
+
+/// Where the provider's program usually is, as a suggestion for the add
+/// dialog. Looks at files only.
 #[tauri::command]
-pub async fn unlock_secret_provider(
-    app: AppHandle,
+pub async fn detect_secret_provider_program(
+    window: WebviewWindow,
     providers: State<'_, Providers>,
     provider: String,
-    master_password: String,
+) -> Result<Option<String>, String> {
+    require_main(window.label())?;
+    let registry = providers.registry.clone();
+    let found = run(move || registry.detect_program(&provider)).await?;
+    Ok(found.map(|p| p.display().to_string()))
+}
+
+/// Add a provider, or change the program or idle time of one already added,
+/// after a yes in a native dialog that names the program.
+#[tauri::command]
+pub async fn add_secret_provider(
+    app: AppHandle,
+    window: WebviewWindow,
+    providers: State<'_, Providers>,
+    state: State<'_, crate::state::AppState>,
+    provider: String,
+    program: String,
+    idle_lock_minutes: u32,
 ) -> Result<(), String> {
-    let registry = providers.0.clone();
-    let id = provider.clone();
-    super::blocking(move || registry.get(&id)?.unlock(&master_password)).await?;
-    announce_change(&app, &provider);
+    require_main(window.label())?;
+    let entry = vnc_store::catalog_entry(&provider)
+        .ok_or_else(|| format!("this version knows no password manager called {provider:?}"))?;
+    let path = PathBuf::from(program.trim());
+    check_program(&path)?;
+    if !(1..=vnc_store::MAX_IDLE_LOCK_MINUTES).contains(&idle_lock_minutes) {
+        return Err(format!(
+            "the idle time must be 1 to {} minutes",
+            vnc_store::MAX_IDLE_LOCK_MINUTES
+        ));
+    }
+    let message = format!(
+        "Add {name} as a password manager?\n\nDeskVNC will run this program to read the logins you choose:\n\n{path}\n\nOnly add a program you trust.",
+        name = entry.name,
+        path = path.display()
+    );
+    if !confirm(&app, Some(&window), &format!("Add {}", entry.name), &message, "Add").await {
+        return Err(symbol(PROVIDER_ADD_CANCELLED, "nothing was added"));
+    }
+    let registry = providers.registry.clone();
+    let creds = state.credentials.clone();
+    let config = ProviderConfig {
+        id: entry.id.to_string(),
+        program: path,
+        idle_lock_minutes,
+    };
+    run(move || registry.add(config, &creds)).await?;
+    ensure_ticker(&app);
+    announce_change(&app, entry.id);
+    Ok(())
+}
+
+/// What `add_secret_provider` asks of a program before it asks the person.
+fn check_program(path: &std::path::Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("the program must be given as a full path".into());
+    }
+    if !path.is_file() {
+        return Err(format!("there is no program at {}", path.display()));
+    }
+    Ok(())
+}
+
+/// Remove a provider, after a yes in a native dialog that says how many saved
+/// credentials use it. Those keep naming its items and fail with
+/// `provider-removed` until they are pointed somewhere else.
+#[tauri::command]
+pub async fn remove_secret_provider(
+    app: AppHandle,
+    window: WebviewWindow,
+    providers: State<'_, Providers>,
+    state: State<'_, crate::state::AppState>,
+    provider: String,
+) -> Result<(), String> {
+    require_main(window.label())?;
+    let entry = vnc_store::catalog_entry(&provider)
+        .ok_or_else(|| format!("this version knows no password manager called {provider:?}"))?;
+    let store = state.store.clone();
+    let id = entry.id;
+    let using = super::blocking(move || {
+        store.list_credentials().map(|all| {
+            all.iter()
+                .filter(|c| c.vault.as_ref().is_some_and(|v| v.provider == id))
+                .count()
+        })
+    })
+    .await?;
+    let message = match using {
+        0 => format!("Remove {}? No saved credential uses it.", entry.name),
+        1 => format!(
+            "Remove {}? One saved credential uses it. It will fail to connect until you choose another place for its password.",
+            entry.name
+        ),
+        n => format!(
+            "Remove {}? {n} saved credentials use it. They will fail to connect until you choose another place for their passwords.",
+            entry.name
+        ),
+    };
+    if !confirm(&app, Some(&window), &format!("Remove {}", entry.name), &message, "Remove").await {
+        return Err(symbol(PROVIDER_REMOVE_CANCELLED, "nothing was removed"));
+    }
+    let registry = providers.registry.clone();
+    let creds = state.credentials.clone();
+    run(move || registry.remove(id, &creds)).await?;
+    announce_change(&app, id);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn lock_secret_provider(
     app: AppHandle,
+    window: WebviewWindow,
     providers: State<'_, Providers>,
     provider: String,
 ) -> Result<(), String> {
-    let registry = providers.0.clone();
+    require_main(window.label())?;
+    let registry = providers.registry.clone();
     let id = provider.clone();
-    super::blocking(move || {
-        registry.get(&id)?.lock();
-        Ok::<(), vnc_store::Error>(())
-    })
-    .await?;
+    run(move || registry.lock(&id)).await?;
     announce_change(&app, &provider);
     Ok(())
 }
 
 /// Logins matching `query`: id, name, user name and the machines the item's
-/// URIs name, never a password. At most [`vnc_store::MAX_RESULTS`].
-///
-/// With a `near` host (the one being edited), its logins come first and are
-/// marked. With no text typed and a `near` host, the host's address is
-/// searched and only its logins are returned: the list shown before anything
-/// is typed. With neither, nothing is searched and no process starts.
+/// URIs name, never a password. See `ProviderRegistry::search`.
 #[tauri::command]
 pub async fn search_secret_provider(
+    window: WebviewWindow,
     providers: State<'_, Providers>,
     provider: String,
     query: String,
     near: Option<VaultNear>,
 ) -> Result<Vec<VaultItem>, String> {
-    let registry = providers.0.clone();
-    super::blocking(move || search_near(&registry, &provider, &query, near)).await
+    require_main(window.label())?;
+    let registry = providers.registry.clone();
+    run(move || registry.search(&provider, &query, near)).await
 }
 
-/// The body of [`search_secret_provider`], apart from Tauri state.
-fn search_near(
-    registry: &ProviderRegistry,
-    provider: &str,
-    query: &str,
-    near: Option<VaultNear>,
-) -> vnc_store::Result<Vec<VaultItem>> {
-    let near = near.and_then(|n| {
-        let address = n.address.trim();
-        let address = address
-            .strip_prefix('[')
-            .and_then(|a| a.strip_suffix(']'))
-            .unwrap_or(address)
-            .trim()
-            // `srv.corp.example.` names the same machine as a login for
-            // `srv.corp.example`, as ranking already says, but a password
-            // manager's text search would not find the one from the other.
-            .trim_end_matches('.')
-            .trim();
-        (!address.is_empty()).then(|| VaultNear {
-            address: address.to_string(),
-            port: n.port,
-        })
+#[tauri::command]
+pub async fn secret_provider_bindings(
+    window: WebviewWindow,
+    providers: State<'_, Providers>,
+    state: State<'_, crate::state::AppState>,
+) -> Result<Vec<BindingInfo>, String> {
+    require_main(window.label())?;
+    let registry = providers.registry.clone();
+    let creds = state.credentials.clone();
+    let store = state.store.clone();
+    run(move || {
+        let bindings = registry.bindings(&creds)?;
+        if bindings.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Names as the saved credentials recorded them. A list error only
+        // costs the names.
+        let names: HashMap<(String, String), String> = store
+            .list_credentials()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| {
+                let v = c.vault?;
+                Some(((v.provider, v.item_id), v.item_name?))
+            })
+            .collect();
+        Ok(bindings
+            .into_iter()
+            .map(|b| BindingInfo {
+                item_name: names.get(&(b.provider.clone(), b.item_id.clone())).cloned(),
+                provider: b.provider,
+                item_id: b.item_id,
+                address: b.address,
+                port: b.port,
+            })
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn revoke_secret_provider_binding(
+    window: WebviewWindow,
+    providers: State<'_, Providers>,
+    state: State<'_, crate::state::AppState>,
+    provider: String,
+    item_id: String,
+    address: String,
+    port: u16,
+) -> Result<(), String> {
+    require_main(window.label())?;
+    let registry = providers.registry.clone();
+    let creds = state.credentials.clone();
+    let binding = vnc_store::ApprovedBinding {
+        provider,
+        item_id,
+        address,
+        port,
+    };
+    run(move || registry.revoke_binding(&binding, &creds)).await
+}
+
+// ---- unlock ----------------------------------------------------------------
+
+/// Open (or bring forward) the unlock window for `provider`.
+#[tauri::command]
+pub async fn request_secret_provider_unlock(
+    app: AppHandle,
+    window: WebviewWindow,
+    providers: State<'_, Providers>,
+    provider: String,
+) -> Result<(), String> {
+    if !may_request_unlock(window.label()) {
+        return Err(format!("{} may not ask for an unlock", window.label()));
+    }
+    providers.registry.get(&provider).map_err(command_error)?;
+    open_unlock_window(&app, &provider, Some(window.label()))
+}
+
+/// The unlock window for `provider`, over `parent` when there is one. The
+/// provider must be added; its id is then a catalog id, safe in a label and
+/// a URL.
+fn open_unlock_window(app: &AppHandle, provider: &str, parent: Option<&str>) -> Result<(), String> {
+    let entry = vnc_store::catalog_entry(provider)
+        .ok_or_else(|| symbol(PROVIDER_REMOVED, provider))?;
+    let label = unlock_window_label(entry.id);
+    if crate::windows::focus_session_window(app, &label) {
+        return Ok(());
+    }
+    let url = tauri::WebviewUrl::App(format!("index.html?providerUnlock={}", entry.id).into());
+    #[allow(unused_mut)]
+    let mut builder = tauri::WebviewWindowBuilder::new(app, &label, url)
+        .title(format!("Unlock {}", entry.name))
+        .inner_size(420.0, 320.0)
+        .resizable(false)
+        .center()
+        .focused(true);
+    #[cfg(desktop)]
+    if let Some(parent) = parent.and_then(|p| app.get_webview_window(p)) {
+        builder = builder.parent(&parent).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(desktop))]
+    let _ = parent;
+    builder.build().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The boxes the unlock window shows. Answers only that window.
+#[tauri::command]
+pub async fn secret_provider_unlock_prompt(
+    window: WebviewWindow,
+    providers: State<'_, Providers>,
+    provider: String,
+) -> Result<PromptInfo, String> {
+    require_unlock_window(window.label(), &provider)?;
+    let registry = providers.registry.clone();
+    run(move || registry.unlock_prompt(&provider))
+        .await
+        .map(PromptInfo::from)
+}
+
+/// Unlock a provider for this run of the app with what was typed. Answers
+/// only that provider's unlock window. Nothing secret is returned; every value
+/// is wiped when the input is dropped.
+#[tauri::command]
+pub async fn unlock_secret_provider(
+    app: AppHandle,
+    window: WebviewWindow,
+    providers: State<'_, Providers>,
+    provider: String,
+    fields: HashMap<String, String>,
+) -> Result<(), String> {
+    require_unlock_window(window.label(), &provider)?;
+    let registry = providers.registry.clone();
+    let id = provider.clone();
+    run(move || registry.unlock(&id, &UnlockInput::from(fields))).await?;
+    announce_change(&app, &provider);
+    Ok(())
+}
+
+// ---- native dialogs --------------------------------------------------------
+
+/// A yes or no a person answers in a native dialog. The webview cannot answer
+/// it for them.
+async fn confirm(
+    app: &AppHandle,
+    parent: Option<&WebviewWindow>,
+    title: &str,
+    message: &str,
+    yes: &str,
+) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let (tell, told) = tokio::sync::oneshot::channel();
+    #[allow(unused_mut)]
+    let mut dialog = app
+        .dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            yes.to_string(),
+            "Cancel".to_string(),
+        ));
+    #[cfg(desktop)]
+    if let Some(parent) = parent {
+        dialog = dialog.parent(parent);
+    }
+    #[cfg(not(desktop))]
+    let _ = parent;
+    dialog.show(move |answer| {
+        let _ = tell.send(answer);
     });
-    let p = registry.get(provider)?;
-    if !query.trim().is_empty() {
-        Ok(rank_near(p.search(query)?, near.as_ref(), false))
-    } else if let Some(n) = near {
-        Ok(rank_near(p.search(&n.address)?, Some(&n), true))
-    } else {
-        Ok(Vec::new())
+    told.await.unwrap_or(false)
+}
+
+// ---- connect ---------------------------------------------------------------
+
+/// Who a connect is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// A person, in this window: a locked provider opens the unlock window
+    /// over it, and an item for another host is asked about there.
+    Person { window_label: String },
+    /// An agent. Nothing is shown to anybody; anything that needs a person
+    /// fails the connect.
+    Agent,
+}
+
+/// An item the person is asked to approve for a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Approval {
+    pub provider: String,
+    pub provider_name: String,
+    pub item_id: String,
+    pub item_name: String,
+    pub username: Option<String>,
+    pub address: String,
+    pub port: u16,
+}
+
+impl Approval {
+    fn question(&self) -> String {
+        let address = if self.address.contains(':') {
+            format!("[{}]", self.address)
+        } else {
+            self.address.clone()
+        };
+        let user = match &self.username {
+            Some(u) if !u.trim().is_empty() => format!(" ({u})"),
+            _ => String::new(),
+        };
+        format!(
+            "Use the {} login {}{user} for {address}:{}?\n\nThe item does not name this computer. Say yes only if this is the computer it is meant for.",
+            self.provider_name, self.item_name, self.port
+        )
     }
 }
 
-/// The start of every error [`linked_credentials`] returns.
-///
-/// A stable symbol, because the webview decides what to do with a failed
-/// connect by reading its reason, and these reasons are full of the word
-/// "password": without something to key on, a locked vault read as "the
-/// server rejected the password", and Reconnect then asked to be prompted,
-/// which skips the vault. `diagnose.ts` matches this symbol.
-pub const LINK_ERROR: &str = "password-manager-link";
-
-fn link_error(message: impl std::fmt::Display) -> String {
-    format!("{LINK_ERROR}: {message}")
+/// What a connect for a person may do outside the webview. A trait so the
+/// tests can stand in for the dialogs.
+pub(crate) trait PersonPrompts: Send + Sync {
+    /// Open the unlock window for `provider`.
+    fn open_unlock(&self, provider: &str);
+    /// Ask whether the item may sign in to the host. Resolves to the answer.
+    fn approve(&self, ask: &Approval) -> tokio::sync::oneshot::Receiver<bool>;
 }
 
-/// Whether a connect for `profile` signs in with a vault item: its saved
-/// credential is kept in a password manager, by the one rule every connect
-/// path shares, `vnc_store::linked_vault_item`.
-pub(crate) async fn link_in_effect(app: &AppHandle, profile: &HostProfile) -> Result<bool, String> {
-    Ok(vault_item(app, profile).await?.is_some())
+struct NativePrompts {
+    app: AppHandle,
+    window_label: String,
+}
+
+impl PersonPrompts for NativePrompts {
+    fn open_unlock(&self, provider: &str) {
+        if let Err(e) = open_unlock_window(&self.app, provider, Some(&self.window_label)) {
+            tracing::warn!("could not open the unlock window: {e}");
+        }
+    }
+
+    fn approve(&self, ask: &Approval) -> tokio::sync::oneshot::Receiver<bool> {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let app = self.app.clone();
+        let parent = self.app.get_webview_window(&self.window_label);
+        let question = ask.question();
+        let title = format!("Use a {} login", ask.provider_name);
+        tauri::async_runtime::spawn(async move {
+            let yes = confirm(&app, parent.as_ref(), &title, &question, "Yes").await;
+            let _ = tell.send(yes);
+        });
+        told
+    }
 }
 
 /// The vault item a connect for `profile` signs in with, or `None`.
 ///
-/// A host that names no saved credential never touches the store here. A
-/// store error is logged and read as "no vault item": the saved credential is
-/// then resolved against the same store by `resolve_host_credentials`, which
-/// fails the same way, so the session asks, as it always has. Asking is never
-/// signing in as somebody else.
+/// A host that names no saved credential never touches the store. A store
+/// error fails the connect: the credential may well be kept in a vault, and
+/// reading it as "no vault item" would sign in with whatever DeskVNC keeps for
+/// the host, or prompt, instead.
 async fn vault_item(app: &AppHandle, profile: &HostProfile) -> Result<Option<VaultRef>, String> {
-    if !profile
-        .credential_id
-        .as_deref()
-        .is_some_and(|id| !id.is_empty())
-    {
+    if !names_credential(profile) {
         return Ok(None);
     }
     let Some(state) = app.try_state::<crate::state::AppState>() else {
-        return Err(link_error("the library is not available"));
+        return Err(symbol(LINK_ERROR, "the library is not available"));
     };
     let store = state.store.clone();
     let host = profile.clone();
-    match super::blocking(move || vnc_store::linked_vault_item(&store, &host)).await {
-        Ok(item) => Ok(item),
-        Err(e) => {
-            tracing::warn!(
-                profile = %profile.id,
-                "could not tell whether this host's saved credential is kept in a password manager: {e}"
-            );
-            Ok(None)
-        }
-    }
+    let found = tokio::task::spawn_blocking(move || vnc_store::linked_vault_item(&store, &host))
+        .await
+        .map_err(|e| symbol(LINK_ERROR, e))?;
+    vault_item_outcome(found)
 }
 
-/// The sign in a host's vault item holds, as the fields `kind` reads, or
-/// `None` for a host whose saved credential is not kept in a password manager
-/// (see [`link_in_effect`]).
+fn names_credential(profile: &HostProfile) -> bool {
+    profile
+        .credential_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
+/// A store error is the connect's error.
+fn vault_item_outcome(
+    found: vnc_store::Result<Option<VaultRef>>,
+) -> Result<Option<VaultRef>, String> {
+    found.map_err(|e| {
+        symbol(
+            LINK_ERROR,
+            format!("could not tell whether this host's saved credential is kept in a password manager: {e}"),
+        )
+    })
+}
+
+/// Whether a connect for `profile` signs in with a vault item. An error fails
+/// the connect.
+pub(crate) async fn link_in_effect(app: &AppHandle, profile: &HostProfile) -> Result<bool, String> {
+    Ok(vault_item(app, profile).await?.is_some())
+}
+
+/// Whether this connect is an agent's: the session was opened by an agent, or
+/// an agent asked to open this machine a moment ago.
+pub(crate) fn agent_connect(
+    app: &AppHandle,
+    session_id: &str,
+    profile_id: Option<&str>,
+    address: &str,
+    port: u16,
+) -> bool {
+    let opened = app
+        .try_state::<crate::state::AppState>()
+        .is_some_and(|s| s.agent.agent_opened(session_id));
+    let dialed = app
+        .try_state::<Providers>()
+        .is_some_and(|p| p.agent_dialed(profile_id, address, port));
+    opened || dialed
+}
+
+/// The sign in a host's vault item holds for the machine actually dialed, as
+/// the fields `kind` reads, or `None` for a host whose saved credential is not
+/// kept in a password manager.
 ///
-/// An error fails the connect, on purpose. The person chose this item for
-/// this credential; falling back to whatever the keychain holds, or to a
-/// prompt, would sign in as somebody else or hide that the item is gone. A
-/// locked provider is additionally announced to the window that asked, which
-/// asks for its master password, so the next attempt goes through.
+/// `address` and `port` are the ones this connect dials, after the default
+/// port is filled in, never a name the server reported or the profile's.
+///
+/// Every error fails the connect, on purpose; see the module comment.
 pub(crate) async fn linked_credentials(
     app: &AppHandle,
-    window_label: &str,
+    asker: &Asker,
     profile: &HostProfile,
     kind: ProtocolKind,
+    address: &str,
+    port: u16,
 ) -> Result<Option<StoredCredentials>, String> {
     let Some(item) = vault_item(app, profile).await? else {
         return Ok(None);
     };
     let Some(providers) = app.try_state::<Providers>() else {
-        return Err(link_error(
+        return Err(symbol(
+            PROVIDER_REMOVED,
             "password managers are not available in this build",
         ));
     };
-    let registry = providers.0.clone();
-    let provider_id = item.provider.clone();
-    let fetched = tokio::task::spawn_blocking(move || registry.resolve(&item))
-        .await
-        .map_err(link_error)?;
-    match fetched {
-        Ok(login) => Ok(Some(login.into_stored(kind))),
+    let Some(state) = app.try_state::<crate::state::AppState>() else {
+        return Err(symbol(LINK_ERROR, "the credential store is not available"));
+    };
+    let prompts = match asker {
+        Asker::Person { window_label } => Some(NativePrompts {
+            app: app.clone(),
+            window_label: window_label.clone(),
+        }),
+        Asker::Agent => None,
+    };
+    let dialed = Dialed {
+        address: address.to_string(),
+        port,
+        protocol: kind,
+    };
+    resolve_link(
+        providers.registry.clone(),
+        state.credentials.clone(),
+        item,
+        dialed,
+        prompts.as_ref().map(|p| p as &dyn PersonPrompts),
+    )
+    .await
+    .map(Some)
+}
+
+/// The decision, apart from Tauri. `person` is `None` for an agent's connect,
+/// which never prompts.
+pub(crate) async fn resolve_link(
+    registry: Arc<ProviderRegistry>,
+    creds: Arc<CredentialStore>,
+    item: VaultRef,
+    dialed: Dialed,
+    person: Option<&dyn PersonPrompts>,
+) -> Result<StoredCredentials, String> {
+    let kind = dialed.protocol;
+    let resolved = {
+        let (registry, creds, item, dialed) =
+            (registry.clone(), creds.clone(), item.clone(), dialed.clone());
+        tokio::task::spawn_blocking(move || registry.resolve_for_host(&item, &dialed, &creds))
+            .await
+            .map_err(|e| symbol(LINK_ERROR, e))?
+    };
+    let ask = match resolved {
+        Ok(Resolution::Login(login)) => return Ok(login.into_stored(kind)),
+        Ok(Resolution::NeedsApproval {
+            provider,
+            item_id,
+            item_name,
+            username,
+            address,
+            port,
+        }) => Approval {
+            provider_name: vnc_store::catalog_entry(&provider)
+                .map(|e| e.name.to_string())
+                .unwrap_or_else(|| provider.clone()),
+            provider,
+            item_id,
+            item_name,
+            username,
+            address,
+            port,
+        },
         Err(e) => {
-            if let vnc_store::Error::ProviderLocked { provider } = &e {
-                // To the window that asked, and only to it: with sessions in
-                // windows of their own, a dialog in the library window is a
-                // dialog behind the one the person is looking at.
-                let _ = app.emit_to(
-                    window_label,
-                    SECRET_PROVIDER_LOCKED,
-                    serde_json::json!({ "provider": provider_id, "name": provider }),
-                );
+            if let (vnc_store::Error::ProviderLocked { .. }, Some(person)) = (&e, person) {
+                person.open_unlock(&item.provider);
             }
-            Err(link_error(e))
+            return Err(connect_error(&e));
         }
+    };
+    let refused = || {
+        symbol(
+            PROVIDER_BINDING_REFUSED,
+            format!(
+                "the {} item {:?} does not name {}:{}; connect once by hand and approve it",
+                ask.provider_name, ask.item_name, ask.address, ask.port
+            ),
+        )
+    };
+    let Some(person) = person else {
+        return Err(refused());
+    };
+    if !person.approve(&ask).await.unwrap_or(false) {
+        return Err(refused());
     }
+    // Yes, in a native dialog: remember it, then resolve again, which now
+    // finds the approval. A failure to remember fails the connect.
+    let again = tokio::task::spawn_blocking(move || {
+        registry.approve_binding(&ask.provider, &ask.item_id, &ask.address, ask.port, &creds)?;
+        registry.resolve_for_host(&item, &dialed, &creds)
+    })
+    .await
+    .map_err(|e| symbol(LINK_ERROR, e))?;
+    match again {
+        Ok(Resolution::Login(login)) => Ok(login.into_stored(kind)),
+        Ok(Resolution::NeedsApproval { .. }) => Err(symbol(
+            LINK_ERROR,
+            "the approval could not be read back; nothing was sent",
+        )),
+        Err(e) => Err(connect_error(&e)),
+    }
+}
+
+/// Whether an agent's `credentialStored` may say yes for a credential kept in
+/// `provider`: it is added and unlocked now. Runs the provider's status only
+/// for an added provider.
+pub(crate) fn vault_ready(registry: &ProviderRegistry, provider: &str) -> bool {
+    registry
+        .status(provider)
+        .is_ok_and(|s| s.state == ProviderState::Ready)
 }
 
 /// What DeskVNC holds for a host, without the sign in `kind` uses.
@@ -319,23 +1055,437 @@ pub(crate) fn without_sign_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    const ITEM: &str = "0e9a1c2e-1111-4222-8333-444455556666";
 
     /// What the webview is handed about a provider: a state and, at most, an
-    /// account name. The shape is asserted because `secretProviders.ts`
-    /// reads exactly these keys.
+    /// account name. The shape is asserted because the UI reads exactly these
+    /// keys.
     #[test]
     fn provider_info_is_camel_case_and_holds_no_secret() {
         let info = ProviderInfo {
             id: "bitwarden".into(),
             name: "Bitwarden".into(),
-            state: ProviderState::SignedOut,
+            state: state_name(ProviderState::SignedOut),
             account: Some("me@example.com".into()),
             detail: None,
+            idle_lock_minutes: 15,
         };
         assert_eq!(
             serde_json::to_string(&info).unwrap(),
-            r#"{"id":"bitwarden","name":"Bitwarden","state":"signed-out","account":"me@example.com","detail":null}"#
+            r#"{"id":"bitwarden","name":"Bitwarden","state":"signedOut","account":"me@example.com","detail":null,"idleLockMinutes":15}"#
         );
+        assert_eq!(state_name(ProviderState::NotInstalled), "notInstalled");
+    }
+
+    #[test]
+    fn the_unlock_prompt_has_the_contract_shape() {
+        assert_eq!(
+            serde_json::to_value(PromptInfo::from(UnlockPrompt::Delegated)).unwrap(),
+            serde_json::json!({ "kind": "delegated" })
+        );
+        let fields = UnlockPrompt::Fields(vec![
+            vnc_store::UnlockField {
+                id: "password".into(),
+                label: "Master password".into(),
+                kind: UnlockFieldKind::Secret,
+            },
+            vnc_store::UnlockField {
+                id: "key".into(),
+                label: "Key file".into(),
+                kind: UnlockFieldKind::FilePath,
+            },
+        ]);
+        assert_eq!(
+            serde_json::to_value(PromptInfo::from(fields)).unwrap(),
+            serde_json::json!({ "kind": "fields", "fields": [
+                { "id": "password", "label": "Master password", "kind": "secret" },
+                { "id": "key", "label": "Key file", "kind": "filePath" },
+            ]})
+        );
+    }
+
+    #[test]
+    fn only_the_main_window_manages_providers() {
+        assert!(require_main("main").is_ok());
+        for label in [
+            "session-abc",
+            "provider-unlock-bitwarden",
+            "mainx",
+            "",
+            "Main",
+        ] {
+            assert!(require_main(label).is_err(), "{label} was let in");
+        }
+    }
+
+    #[test]
+    fn only_the_providers_own_unlock_window_unlocks_it() {
+        assert_eq!(
+            unlock_window_label("bitwarden"),
+            "provider-unlock-bitwarden"
+        );
+        assert!(require_unlock_window("provider-unlock-bitwarden", "bitwarden").is_ok());
+        for (label, provider) in [
+            ("main", "bitwarden"),
+            ("session-abc", "bitwarden"),
+            ("provider-unlock-other", "bitwarden"),
+            ("provider-unlock-bitwarden", "other"),
+            ("provider-unlock-keepass", "keepass"),
+            ("provider-unlock-", ""),
+        ] {
+            assert!(
+                require_unlock_window(label, provider).is_err(),
+                "{label} unlocked {provider}"
+            );
+        }
+        assert!(may_request_unlock("main"));
+        assert!(may_request_unlock("session-abc"));
+        assert!(!may_request_unlock("provider-unlock-bitwarden"));
+    }
+
+    #[test]
+    fn the_add_dialog_refuses_a_program_that_is_not_a_full_path_to_a_file() {
+        assert!(check_program(std::path::Path::new("bw")).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(check_program(dir.path()).is_err(), "a folder is no program");
+        assert!(check_program(&dir.path().join("missing")).is_err());
+        let bw = dir.path().join("bw");
+        std::fs::write(&bw, b"").unwrap();
+        assert!(check_program(&bw).is_ok());
+    }
+
+    /// The review's bug: a store error was read as "no vault item", and the
+    /// connect fell back to what DeskVNC keeps.
+    #[test]
+    fn a_store_error_fails_the_connect() {
+        let err = vault_item_outcome(Err(vnc_store::Error::Locked)).unwrap_err();
+        assert!(err.starts_with("password-manager-link: "), "{err}");
+        assert_eq!(vault_item_outcome(Ok(None)).unwrap(), None);
+    }
+
+    #[test]
+    fn each_failure_has_its_symbol() {
+        use vnc_store::Error;
+        let locked = connect_error(&Error::ProviderLocked {
+            provider: "Bitwarden".into(),
+        });
+        assert!(locked.starts_with("provider-locked: "), "{locked}");
+        let gone = connect_error(&Error::ProviderNotEnabled {
+            provider: "Bitwarden".into(),
+        });
+        assert!(gone.starts_with("provider-removed: "), "{gone}");
+        let unknown = connect_error(&Error::UnknownProvider("keepass".into()));
+        assert!(unknown.starts_with("provider-removed: "), "{unknown}");
+        let other = connect_error(&Error::Locked);
+        assert!(other.starts_with("password-manager-link: "), "{other}");
+    }
+
+    #[test]
+    fn an_agents_open_marks_its_machine_for_a_while() {
+        let p = Providers::new();
+        assert!(!p.agent_dialed(Some("h1"), "srv", 5900));
+        p.note_agent_dial(Some("h1"), "SRV.", 5900);
+        assert!(p.agent_dialed(Some("h1"), "elsewhere", 1));
+        assert!(p.agent_dialed(None, "srv", 5900));
+        assert!(!p.agent_dialed(None, "srv", 5901));
+        assert!(!p.agent_dialed(Some("h2"), "other", 5900));
+        let q = Providers::new();
+        q.note_agent_dial(None, "srv", 22);
+        assert!(!q.agent_dialed(None, "other", 22));
+        assert!(
+            !q.agent_dialed(Some("anything"), "other", 22),
+            "a dial with no host id matches no host id"
+        );
+    }
+
+    /// The approval question names the item, the user and where it would go.
+    #[test]
+    fn the_approval_question_names_item_user_address_and_port() {
+        let ask = Approval {
+            provider: "bitwarden".into(),
+            provider_name: "Bitwarden".into(),
+            item_id: ITEM.into(),
+            item_name: "Front desk".into(),
+            username: Some("reception".into()),
+            address: "fe80::1".into(),
+            port: 3389,
+        };
+        let q = ask.question();
+        assert!(
+            q.starts_with("Use the Bitwarden login Front desk (reception) for [fe80::1]:3389?"),
+            "{q}"
+        );
+    }
+
+    // ---- with a registry ---------------------------------------------------
+
+    /// A provider that answers from fields and counts what it was asked.
+    struct Fake {
+        locked: AtomicBool,
+        targets: Vec<vnc_store::VaultTarget>,
+        logins: AtomicUsize,
+    }
+
+    impl vnc_store::SecretProvider for Fake {
+        fn id(&self) -> &'static str {
+            "bitwarden"
+        }
+        fn name(&self) -> &'static str {
+            "Bitwarden"
+        }
+        fn status(&self) -> vnc_store::ProviderStatus {
+            vnc_store::ProviderStatus::new(if self.locked.load(Ordering::SeqCst) {
+                ProviderState::Locked
+            } else {
+                ProviderState::Ready
+            })
+        }
+        fn unlock_prompt(&self) -> UnlockPrompt {
+            UnlockPrompt::Delegated
+        }
+        fn unlock(&self, _: &UnlockInput) -> vnc_store::Result<()> {
+            self.locked.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+        fn lock(&self) {
+            self.locked.store(true, Ordering::SeqCst);
+        }
+        fn search(&self, _: &str) -> vnc_store::Result<Vec<VaultItem>> {
+            Ok(Vec::new())
+        }
+        fn login(&self, _: &str) -> vnc_store::Result<vnc_store::VaultLogin> {
+            self.logins.fetch_add(1, Ordering::SeqCst);
+            if self.locked.load(Ordering::SeqCst) {
+                return Err(vnc_store::Error::ProviderLocked {
+                    provider: "Bitwarden".into(),
+                });
+            }
+            let mut login = vnc_store::VaultLogin::default();
+            login.name = "Front desk".into();
+            login.username = Some("reception".into());
+            login.password = Some("hunter2".into());
+            login.targets = self.targets.clone();
+            Ok(login)
+        }
+    }
+
+    struct Rig {
+        _dir: tempfile::TempDir,
+        creds: Arc<CredentialStore>,
+        fake: Arc<Fake>,
+        built: Arc<AtomicUsize>,
+        registry: Arc<ProviderRegistry>,
+    }
+
+    fn rig(added: bool, targets: &[&str]) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = Arc::new(CredentialStore::new_with_file_backend(
+            dir.path().to_path_buf(),
+        ));
+        creds.unlock("master").unwrap();
+        let fake = Arc::new(Fake {
+            locked: AtomicBool::new(false),
+            targets: targets
+                .iter()
+                .map(|t| vnc_store::VaultTarget::parse(t).unwrap())
+                .collect(),
+            logins: AtomicUsize::new(0),
+        });
+        let built = Arc::new(AtomicUsize::new(0));
+        let (f, b) = (fake.clone(), built.clone());
+        let registry = Arc::new(ProviderRegistry::with_parts(
+            Arc::new(vnc_store::SystemClock),
+            Box::new(move |_, _| {
+                b.fetch_add(1, Ordering::SeqCst);
+                f.clone() as Arc<dyn vnc_store::SecretProvider>
+            }),
+        ));
+        if added {
+            let program = dir.path().join("bw");
+            std::fs::write(&program, b"not run").unwrap();
+            registry
+                .add(ProviderConfig::new("bitwarden", program), &creds)
+                .unwrap();
+        }
+        Rig {
+            _dir: dir,
+            creds,
+            fake,
+            built,
+            registry,
+        }
+    }
+
+    #[derive(Default)]
+    struct Person {
+        unlocks: Mutex<Vec<String>>,
+        asked: Mutex<Vec<Approval>>,
+        answer: bool,
+    }
+
+    impl PersonPrompts for Person {
+        fn open_unlock(&self, provider: &str) {
+            self.unlocks.lock().push(provider.to_string());
+        }
+        fn approve(&self, ask: &Approval) -> tokio::sync::oneshot::Receiver<bool> {
+            self.asked.lock().push(ask.clone());
+            let (tell, told) = tokio::sync::oneshot::channel();
+            let _ = tell.send(self.answer);
+            told
+        }
+    }
+
+    fn item() -> VaultRef {
+        VaultRef {
+            provider: "bitwarden".into(),
+            item_id: ITEM.into(),
+            item_name: None,
+        }
+    }
+
+    fn dialed(address: &str, port: u16) -> Dialed {
+        Dialed {
+            address: address.into(),
+            port,
+            protocol: ProtocolKind::Rdp,
+        }
+    }
+
+    async fn resolve(
+        rig: &Rig,
+        at: Dialed,
+        person: Option<&dyn PersonPrompts>,
+    ) -> Result<StoredCredentials, String> {
+        resolve_link(
+            rig.registry.clone(),
+            rig.creds.clone(),
+            item(),
+            at,
+            person,
+        )
+        .await
+    }
+
+    /// Opt in: with nothing added the registry lists nothing and builds no
+    /// provider, so no process can start.
+    #[tokio::test]
+    async fn an_empty_registry_lists_nothing_and_starts_nothing() {
+        let rig = rig(false, &[]);
+        rig.registry.load(&rig.creds).unwrap();
+        assert!(list_enabled(&rig.registry).is_empty());
+        assert_eq!(rig.built.load(Ordering::SeqCst), 0);
+        let err = resolve(&rig, dialed("srv", 3389), None).await.unwrap_err();
+        assert!(err.starts_with("provider-removed: "), "{err}");
+        assert_eq!(rig.fake.logins.load(Ordering::SeqCst), 0);
+        assert!(!vault_ready(&rig.registry, "bitwarden"));
+        assert_eq!(catalog_items()[0].id, "bitwarden");
+    }
+
+    #[tokio::test]
+    async fn an_item_naming_the_dialed_host_signs_in_without_asking() {
+        let rig = rig(true, &["rdp://srv.example:3389"]);
+        let person = Person::default();
+        let got = resolve(&rig, dialed("SRV.example.", 3389), Some(&person))
+            .await
+            .unwrap();
+        assert_eq!(got.rdp_user.as_deref(), Some("reception"));
+        assert!(person.asked.lock().is_empty());
+    }
+
+    /// The vault path checks the address and port actually dialed.
+    #[tokio::test]
+    async fn another_port_or_host_needs_a_yes() {
+        let rig = rig(true, &["rdp://srv.example:3389"]);
+        let person = Person::default();
+        let err = resolve(&rig, dialed("srv.example", 3390), Some(&person))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("provider-binding-refused: "), "{err}");
+        let asked = person.asked.lock().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!((asked[0].address.as_str(), asked[0].port), ("srv.example", 3390));
+        assert!(rig.registry.bindings(&rig.creds).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_yes_is_remembered_and_signs_in() {
+        let rig = rig(true, &["rdp://srv.example"]);
+        let person = Person {
+            answer: true,
+            ..Default::default()
+        };
+        let got = resolve(&rig, dialed("evil.example", 3389), Some(&person))
+            .await
+            .unwrap();
+        assert_eq!(got.rdp_password.as_deref(), Some("hunter2"));
+        assert_eq!(rig.registry.bindings(&rig.creds).unwrap().len(), 1);
+        // Next time it is not asked again.
+        let again = Person::default();
+        resolve(&rig, dialed("evil.example", 3389), Some(&again))
+            .await
+            .unwrap();
+        assert!(again.asked.lock().is_empty());
+    }
+
+    /// An agent's connect never shows a dialog and never opens the unlock
+    /// window.
+    #[tokio::test]
+    async fn an_agent_is_never_asked_and_never_prompts() {
+        let rig = rig(true, &["rdp://srv.example"]);
+        let err = resolve(&rig, dialed("other.example", 3389), None)
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("provider-binding-refused: "), "{err}");
+        assert!(rig.registry.bindings(&rig.creds).unwrap().is_empty());
+
+        rig.fake.lock();
+        let err = resolve(&rig, dialed("srv.example", 3389), None)
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("provider-locked: "), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_locked_provider_opens_the_unlock_window_for_a_person_and_fails() {
+        let rig = rig(true, &["rdp://srv.example"]);
+        rig.fake.lock();
+        let person = Person::default();
+        let err = resolve(&rig, dialed("srv.example", 3389), Some(&person))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("provider-locked: "), "{err}");
+        assert_eq!(person.unlocks.lock().as_slice(), ["bitwarden"]);
+        assert!(person.asked.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_removed_provider_fails_and_falls_back_to_nothing() {
+        let rig = rig(true, &["rdp://srv.example"]);
+        rig.registry.remove("bitwarden", &rig.creds).unwrap();
+        let person = Person::default();
+        let err = resolve(&rig, dialed("srv.example", 3389), Some(&person))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("provider-removed: "), "{err}");
+        assert!(person.unlocks.lock().is_empty());
+    }
+
+    /// `credentialStored` for an agent says yes for a vault credential only
+    /// while its provider is added and unlocked.
+    #[tokio::test]
+    async fn vault_ready_follows_the_lock() {
+        let rig = rig(true, &[]);
+        assert!(vault_ready(&rig.registry, "bitwarden"));
+        rig.registry.lock("bitwarden").unwrap();
+        assert!(!vault_ready(&rig.registry, "bitwarden"));
+        rig.registry
+            .unlock("bitwarden", &UnlockInput::new())
+            .unwrap();
+        assert!(vault_ready(&rig.registry, "bitwarden"));
+        rig.registry.remove("bitwarden", &rig.creds).unwrap();
+        assert!(!vault_ready(&rig.registry, "bitwarden"));
     }
 
     /// A linked RDP host must not borrow the domain (or anything else) of
@@ -359,11 +1509,10 @@ mod tests {
         assert_eq!(base.ssh_passphrase.as_deref(), Some("key"));
 
         // Laid over that, a vault login with no domain has no domain.
-        let linked = vnc_store::VaultLogin {
-            username: Some("alice".into()),
-            password: Some("new".into()),
-        }
-        .into_stored(ProtocolKind::Rdp);
+        let mut login = vnc_store::VaultLogin::default();
+        login.username = Some("alice".into());
+        login.password = Some("new".into());
+        let linked = login.into_stored(ProtocolKind::Rdp);
         let merged = vnc_store::overlay_credentials(Some(base), &linked);
         assert_eq!(merged.rdp_user.as_deref(), Some("alice"));
         assert_eq!(merged.rdp_domain, None);
@@ -395,109 +1544,5 @@ mod tests {
         );
         assert_eq!(vnc.ssh_user.as_deref(), Some("su"));
         assert_eq!(vnc.rdp_user.as_deref(), Some("ru"));
-    }
-
-    /// A provider that counts how often it is searched, and finds two
-    /// logins: one for `srv`, one for another machine.
-    struct CountingProvider {
-        searches: std::sync::Mutex<Vec<String>>,
-    }
-
-    impl vnc_store::SecretProvider for CountingProvider {
-        fn id(&self) -> &'static str {
-            "fake"
-        }
-        fn name(&self) -> &'static str {
-            "Fake"
-        }
-        fn status(&self) -> vnc_store::ProviderStatus {
-            vnc_store::ProviderStatus::new(ProviderState::Ready)
-        }
-        fn unlock(&self, _: &str) -> vnc_store::Result<()> {
-            Ok(())
-        }
-        fn lock(&self) {}
-        fn search(&self, query: &str) -> vnc_store::Result<Vec<VaultItem>> {
-            self.searches.lock().unwrap().push(query.to_string());
-            let item = |id: &str, host: &str| VaultItem {
-                id: id.into(),
-                name: id.into(),
-                username: None,
-                targets: vec![vnc_store::VaultTarget {
-                    scheme: None,
-                    address: host.into(),
-                    port: None,
-                }],
-                matches_host: false,
-            };
-            Ok(vec![item("other", "elsewhere"), item("mine", "srv")])
-        }
-        fn login(&self, _: &str) -> vnc_store::Result<vnc_store::VaultLogin> {
-            unreachable!("a search never fetches a login")
-        }
-    }
-
-    #[test]
-    fn a_blank_query_and_no_near_host_searches_nothing() {
-        let fake = Arc::new(CountingProvider {
-            searches: std::sync::Mutex::new(Vec::new()),
-        });
-        let registry = ProviderRegistry::new(vec![fake.clone()]);
-        let near = |address: &str| {
-            Some(VaultNear {
-                address: address.into(),
-                port: Some(3389),
-            })
-        };
-
-        assert!(search_near(&registry, "fake", "  ", None)
-            .unwrap()
-            .is_empty());
-        assert!(search_near(&registry, "fake", "", near(" [ ] "))
-            .unwrap()
-            .is_empty());
-        assert!(fake.searches.lock().unwrap().is_empty(), "no process ran");
-
-        // Nothing typed, a host given: its address is searched, and only its
-        // logins come back.
-        let got = search_near(&registry, "fake", "", near(" [srv] ")).unwrap();
-        assert_eq!(fake.searches.lock().unwrap().as_slice(), ["srv"]);
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].id, "mine");
-        assert!(got[0].matches_host);
-
-        // A host written with a trailing dot is searched without it.
-        let got = search_near(&registry, "fake", "", near("srv.")).unwrap();
-        assert_eq!(fake.searches.lock().unwrap().last().unwrap(), "srv");
-        assert_eq!(got.len(), 1);
-        assert!(search_near(&registry, "fake", "", near(" . "))
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            fake.searches.lock().unwrap().len(),
-            2,
-            "a lone dot searches nothing"
-        );
-
-        // Typed: the text is searched, the host's logins first, none dropped.
-        let got = search_near(&registry, "fake", "desk", near("srv")).unwrap();
-        let ids: Vec<&str> = got.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["mine", "other"]);
-        assert_eq!(fake.searches.lock().unwrap().last().unwrap(), "desk");
-        assert!(search_near(&registry, "nope", "desk", None).is_err());
-    }
-
-    /// `diagnose.ts` keys on this text. Changing it here without changing it
-    /// there turns a locked vault back into "incorrect password".
-    #[test]
-    fn a_link_error_starts_with_the_symbol_the_webview_matches() {
-        assert_eq!(LINK_ERROR, "password-manager-link");
-        let locked = vnc_store::Error::ProviderLocked {
-            provider: "Bitwarden".into(),
-        };
-        assert_eq!(
-            link_error(locked),
-            "password-manager-link: Bitwarden is locked; unlock it to use the passwords it holds"
-        );
     }
 }

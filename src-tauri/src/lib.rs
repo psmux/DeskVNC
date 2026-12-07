@@ -121,10 +121,13 @@ pub fn run() {
             // The interface language, read before the menus below are built
             // so they come up in it.
             commands::i18n::load(&app.state::<AppState>());
-            // Password managers a host can take its sign in from. Built
-            // here, started lazily: nothing runs until somebody opens the
-            // list or connects a host that is linked to one.
+            // Password managers a host can take its sign in from. Opt in:
+            // the registry starts empty and `load` enables only what this
+            // person added, from a record in the credential store. With none
+            // added nothing runs, not even the auto lock timer. Loaded again
+            // when the encrypted file unlocks (`unlock_credentials`).
             app.manage(commands::providers::Providers::new());
+            commands::providers::load(app.handle());
             // Boundary's lasting helper identity, and saving computers that
             // pair this helper, so they appear in the Library to reopen.
             commands::boundary::install(app.handle(), &boundary_dir);
@@ -284,10 +287,18 @@ pub fn run() {
             commands::credentials::unlock_credentials,
             commands::credentials::credential_status,
             // password managers
+            commands::providers::secret_provider_catalog,
             commands::providers::secret_providers,
+            commands::providers::detect_secret_provider_program,
+            commands::providers::add_secret_provider,
+            commands::providers::remove_secret_provider,
+            commands::providers::request_secret_provider_unlock,
+            commands::providers::secret_provider_unlock_prompt,
             commands::providers::unlock_secret_provider,
             commands::providers::lock_secret_provider,
             commands::providers::search_secret_provider,
+            commands::providers::secret_provider_bindings,
+            commands::providers::revoke_secret_provider_binding,
             // discovery
             commands::discovery::start_discovery,
             commands::discovery::stop_discovery,
@@ -412,6 +423,9 @@ pub fn run() {
                 // Release the keyboard before anything else can fail: the app
                 // must never exit leaving a native hook installed.
                 commands::capture::force_release(app);
+                // Every password manager session is dropped before the app
+                // goes.
+                commands::providers::lock_all(app);
                 // Graceful shutdown: cancel every session, then give the
                 // per-session tasks a beat to close their sockets cleanly.
                 if let Some(state) = app.try_state::<AppState>() {

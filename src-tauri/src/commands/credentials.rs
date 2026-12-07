@@ -249,12 +249,13 @@ pub async fn credential_status(state: State<'_, AppState>) -> Result<CredentialS
 /// The master password flows JS → Rust only; nothing secret is returned.
 #[tauri::command]
 pub async fn unlock_credentials(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     master_password: String,
 ) -> Result<Vec<String>, String> {
     let credentials = state.credentials.clone();
     let store = state.store.clone();
-    super::blocking(move || {
+    let written = super::blocking(move || {
         let written = credentials.unlock_writing_parked(&master_password)?;
         for host_id in &written {
             if let Ok(Some(creds)) = credentials.load(host_id) {
@@ -265,7 +266,11 @@ pub async fn unlock_credentials(
         }
         Ok::<Vec<String>, vnc_store::Error>(written)
     })
-    .await
+    .await?;
+    // The record of added password managers lives in this store too, so the
+    // ones a person added are enabled only now.
+    super::providers::load(&app);
+    Ok(written)
 }
 
 // ---- saved credentials (issue #98) -----------------------------------------

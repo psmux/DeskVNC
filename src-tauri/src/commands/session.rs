@@ -1489,11 +1489,36 @@ pub async fn connect_session(
         // the host saved for itself before), and that must not come back as
         // the user name and domain the prompt opens with. So an empty sign in
         // is laid over it, which drops those the same way a fetched item does.
+        //
+        // The item is checked against the address and port this connect
+        // dials (`options.host`, `options.port`), never the profile's or a
+        // name the server reports. A connect an agent started never shows a
+        // person a dialog or an unlock window.
         let linked = match &profile {
             Some(profile) => {
                 if with_password {
-                    super::providers::linked_credentials(&app, window.label(), profile, kind)
-                        .await?
+                    let asker = if super::providers::agent_connect(
+                        &app,
+                        &id,
+                        profile_id.as_deref(),
+                        &options.host,
+                        options.port,
+                    ) {
+                        super::providers::Asker::Agent
+                    } else {
+                        super::providers::Asker::Person {
+                            window_label: window.label().to_string(),
+                        }
+                    };
+                    super::providers::linked_credentials(
+                        &app,
+                        &asker,
+                        profile,
+                        kind,
+                        &options.host,
+                        options.port,
+                    )
+                    .await?
                 } else if super::providers::link_in_effect(&app, profile).await? {
                     Some(vnc_store::StoredCredentials::default())
                 } else {

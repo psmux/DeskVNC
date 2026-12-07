@@ -145,7 +145,15 @@ pub struct Ctx {
     /// sidecar would be at the mercy of whichever test ran before it. Every
     /// [`Ctx`] carries its own.
     pub files: Filer,
+    /// Whether a password manager is added and unlocked now, by provider id,
+    /// so `credentialStored` does not promise a connect that will fail. A
+    /// closure for the same reason `files` is one. Called on a blocking
+    /// thread; it may run the provider's status check.
+    pub vault_ready: VaultReady,
 }
+
+/// See [`Ctx::vault_ready`].
+pub type VaultReady = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// One connection's own state.
 ///
@@ -461,22 +469,29 @@ fn hello(ctx: &Ctx, peer: &mut Peer, params: &Value) -> Result<Value, RpcError> 
 }
 
 /// Whether a saved host will connect without asking: its own password, or a
-/// saved credential it names that fits its protocol and holds a secret or is
-/// kept in a password manager. Only this boolean is sent; which item a
-/// credential is kept in is not. A locked password manager still fails that
-/// connect, since an agent cannot unlock one.
+/// saved credential it names that fits its protocol and holds a secret, or is
+/// kept in a password manager that is added and unlocked now (`vault_ready`).
+/// Only this boolean is sent; which item a credential is kept in is not. An
+/// agent cannot unlock a password manager, so a locked or removed one counts
+/// as nothing stored.
+///
+/// A credential kept in a password manager never counts DeskVNC's own
+/// secret: its connect never falls back to one.
 fn credential_stored(
     host: &vnc_store::HostProfile,
     shared: &[vnc_store::CredentialProfile],
+    vault_ready: &dyn Fn(&str) -> bool,
 ) -> bool {
-    host.has_password
-        || host.credential_id.as_deref().is_some_and(|id| {
-            shared.iter().any(|c| {
-                c.id == id
-                    && (c.has_secret || c.vault.is_some())
-                    && host.protocol_kind().is_some_and(|k| c.fits(k))
-            })
-        })
+    let linked = host.credential_id.as_deref().and_then(|id| {
+        shared
+            .iter()
+            .find(|c| c.id == id && host.protocol_kind().is_some_and(|k| c.fits(k)))
+    });
+    match linked.map(|c| (c, &c.vault)) {
+        Some((_, Some(vault))) => vault_ready(&vault.provider),
+        Some((c, None)) => host.has_password || c.has_secret,
+        None => host.has_password,
+    }
 }
 
 /// Saved machines. **Never a secret.**
@@ -488,13 +503,25 @@ async fn hosts_list(ctx: &Ctx) -> Result<Value, RpcError> {
     let store = ctx.store.clone();
     // Every storage call is synchronous SQLite, so it hops off the socket task
     // exactly as every Tauri command does.
-    let (hosts, shared) = tokio::task::spawn_blocking(move || {
+    let vault_ready = ctx.vault_ready.clone();
+    let (hosts, shared, ready) = tokio::task::spawn_blocking(move || {
         let hosts = store.list_hosts()?;
         // Saved credentials, for the one boolean below. Their names, user
         // names and key paths are not sent: an agent needs to know whether a
         // connect will pause, not which account it signs in as.
         let shared = store.list_credentials().unwrap_or_default();
-        Ok::<_, vnc_store::Error>((hosts, shared))
+        // Whether each password manager a credential names is unlocked, asked
+        // once per provider and only for one that is named.
+        let mut ready = std::collections::HashMap::new();
+        for c in &shared {
+            if let Some(vault) = &c.vault {
+                if !ready.contains_key(&vault.provider) {
+                    let ok = vault_ready(&vault.provider);
+                    ready.insert(vault.provider.clone(), ok);
+                }
+            }
+        }
+        Ok::<_, vnc_store::Error>((hosts, shared, ready))
     })
     .await
     .map_err(|e| RpcError::new(-32603, format!("the host library lookup panicked: {e}")))?
@@ -512,7 +539,9 @@ async fn hosts_list(ctx: &Ctx) -> Result<Value, RpcError> {
                 "address": host.address,
                 "port": host.port,
                 "protocol": host.protocol,
-                "credentialStored": credential_stored(&host, &shared),
+                "credentialStored": credential_stored(&host, &shared, &|p| {
+                    ready.get(p).copied().unwrap_or(false)
+                }),
                 "discovered": false,
             })
         })
@@ -2870,6 +2899,7 @@ mod tests {
                 plane,
                 emit,
                 files: disk.clone().filer(),
+                vault_ready: Arc::new(|_| false),
             },
             commands,
             events,
@@ -2942,11 +2972,18 @@ mod tests {
         );
     }
 
-    /// A credential kept in a password manager counts as stored, and the
-    /// listing names neither the item's id nor its name.
+    /// A credential kept in a password manager counts as stored only while
+    /// that manager is added and unlocked, and the listing names neither the
+    /// item's id nor its name.
     #[tokio::test]
     async fn the_host_list_counts_a_vault_credential_as_stored_and_names_nothing() {
-        let fx = fixture();
+        let mut fx = fixture();
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        fx.ctx.vault_ready = Arc::new(move |p| {
+            seen.lock().push(p.to_string());
+            p == "bitwarden"
+        });
         let item_id = "0e9a1c2e-1111-4222-8333-444455556666";
         let cred = vnc_store::CredentialProfile {
             name: "vault-cred-name-sentinel".into(),
@@ -2992,6 +3029,27 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(entry["credentialStored"], true);
+        assert_eq!(asked.lock().as_slice(), ["bitwarden"], "asked once");
+
+        // Locked, or removed: an agent's connect would fail, so nothing is
+        // promised, even with a password the host saved for itself before.
+        fx.ctx.vault_ready = Arc::new(|_| false);
+        let Ok(listed) = hosts_list(&fx.ctx).await else {
+            panic!("hosts.list failed");
+        };
+        let entry = listed["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["label"] == "In vault")
+            .unwrap()
+            .clone();
+        assert_eq!(entry["credentialStored"], false);
+        let mut own = host.clone();
+        own.has_password = true;
+        let shared = fx.ctx.store.list_credentials().unwrap();
+        assert!(!credential_stored(&own, &shared, &|_| false));
+        assert!(credential_stored(&own, &shared, &|_| true));
     }
 
     /// A sidecar with a map behind it instead of a machine.

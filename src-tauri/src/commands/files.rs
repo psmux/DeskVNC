@@ -309,7 +309,16 @@ pub async fn files_connect(
     // (`vnc_store::linked_vault_item`). Only for the panel's "stored" sign in:
     // a key file or an agent the person chose is theirs.
     let linked = if config.auth == AuthKind::Stored {
-        vault_ssh_login(&app, window.label(), config.profile_id.as_deref()).await?
+        vault_ssh_login(
+            &app,
+            &super::providers::Asker::Person {
+                window_label: window.label().to_string(),
+            },
+            config.profile_id.as_deref(),
+            &config.host,
+            config.port,
+        )
+        .await?
     } else {
         None
     };
@@ -1017,8 +1026,16 @@ async fn agent_sidecar(app: &AppHandle, session_id: &str) -> Result<Arc<FilesEnt
     // credential has already made this a key file sign in, and a vault
     // credential (always a password one) a stored one.
     let linked = if auth_kind == AuthKind::Stored {
-        vault_ssh_login(app, &window_label, profile_id.as_deref())
-            .await
+        // An agent's sidecar: nobody started this, so nobody is asked. A
+        // locked provider or an item for another host fails it.
+        vault_ssh_login(
+            app,
+            &super::providers::Asker::Agent,
+            profile_id.as_deref(),
+            &address,
+            port,
+        )
+        .await
             .map_err(FileRefusal::unavailable)?
     } else {
         None
@@ -1160,12 +1177,15 @@ fn files_may_use_link(profile: &vnc_store::HostProfile) -> bool {
 ///
 /// An error is the connect's error, for the reason `linked_credentials`
 /// gives: a host whose credential is kept in an item that cannot be read must
-/// not quietly sign in with something else. A locked vault asks for its
-/// master password in `window_label`, the window the file transfer belongs to.
+/// not quietly sign in with something else. For a person (`asker`), a locked
+/// vault opens its unlock window over theirs; an agent is never asked. The item
+/// is checked against `address` and `port`, the ones this transfer dials.
 async fn vault_ssh_login(
     app: &AppHandle,
-    window_label: &str,
+    asker: &super::providers::Asker,
     profile_id: Option<&str>,
+    address: &str,
+    port: u16,
 ) -> Result<Option<vnc_store::StoredCredentials>, String> {
     let Some(profile_id) = profile_id else {
         return Ok(None);
@@ -1182,9 +1202,11 @@ async fn vault_ssh_login(
         Some(profile) if files_may_use_link(&profile) => {
             super::providers::linked_credentials(
                 app,
-                window_label,
+                asker,
                 &profile,
                 vnc_store::ProtocolKind::Ssh,
+                address,
+                port,
             )
             .await
         }
@@ -1460,11 +1482,10 @@ mod tests {
     #[test]
     fn a_vault_item_gives_the_file_transfer_its_user_and_password() {
         let secret = uuid::Uuid::new_v4().to_string();
-        let login = vnc_store::VaultLogin {
-            username: Some("ops".into()),
-            password: Some(secret.clone()),
-        }
-        .into_stored(vnc_store::ProtocolKind::Ssh);
+        let mut login = vnc_store::VaultLogin::default();
+        login.username = Some("ops".into());
+        login.password = Some(secret.clone());
+        let login = login.into_stored(vnc_store::ProtocolKind::Ssh);
         let (auth, user) = vault_sign_in(login);
         assert_eq!(user.as_deref(), Some("ops"));
         assert!(matches!(auth, vnc_files::SshAuth::Password(p) if p == secret));
