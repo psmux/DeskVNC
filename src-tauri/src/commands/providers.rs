@@ -1392,7 +1392,7 @@ pub(crate) async fn resolve_link(
     }
     // Yes, in a native dialog: remember it, then resolve again, which now
     // finds the approval. A failure to remember fails the connect.
-    let again = tokio::task::spawn_blocking(move || {
+    let again = tokio::task::spawn_blocking(move || -> Result<_, String> {
         registry
             .approve_binding(
                 &ask.provider,
@@ -2015,7 +2015,10 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.starts_with("password-manager-link: "), "{err}");
-        assert!(err.contains("is locked; unlock it with your master password"), "{err}");
+        assert!(
+            err.contains("is locked; unlock it with your master password"),
+            "{err}"
+        );
         assert!(person.asked.lock().is_empty());
         assert!(rig.registry.bindings(&rig.creds).unwrap().is_empty());
     }
@@ -2032,7 +2035,10 @@ mod tests {
                 provider: "Bitwarden".into(),
             },
         );
-        assert!(removed.starts_with("provider-removed:bitwarden "), "{removed}");
+        assert!(
+            removed.starts_with("provider-removed:bitwarden "),
+            "{removed}"
+        );
     }
 
     /// Adding or removing while the store is locked is refused with the
