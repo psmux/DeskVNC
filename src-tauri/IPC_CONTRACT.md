@@ -427,11 +427,12 @@ exactly this provider, item, address, port and gateway before.
 
 A gateway is a machine that decides where that address and port land: the
 SSH tunnel's gateway of a host with `ssh_tunnel` enabled (its host, or the
-host's address when it names none, and its port), or an RD Gateway that
-would be sent the login (no access token, no account of its own). Through
+host's address when it names none, and its port), or any RD Gateway,
+whether it is sent the login or signs in with an account or access token of
+its own, since either way it picks where the inner session lands. Through
 one, the URIs never match: the person is asked, and the approval is kept
-for that gateway only. A connect through both a tunnel and such an RD
-Gateway fails with `password-manager-link`. An address with whitespace or a
+for that gateway only. A connect through both a tunnel and an RD Gateway
+fails with `password-manager-link`. An address with whitespace or a
 control character in it fails with `password-manager-link` before the
 provider runs. See `docs/CREDENTIAL_PROVIDERS.md`, "The binding rule".
 

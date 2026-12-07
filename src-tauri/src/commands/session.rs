@@ -1156,8 +1156,10 @@ pub enum SessionConnectOutcome {
 ///
 /// * an SSH tunnel's gateway, which opens the onward connection itself, and
 ///   for VNC lets VeNCrypt Plain send the login in clear inside the tunnel;
-/// * an RD Gateway that is offered the login itself, which is when it has no
-///   account of its own and no access token.
+/// * any RD Gateway. One with no account of its own is offered the login
+///   itself; one with its own account or an access token still decides where
+///   the inner session lands, so the login could reach a machine the item
+///   never named. Both kinds need an approval that names the gateway.
 ///
 /// A connect through both is refused rather than approved for one of them:
 /// nothing would show the person the whole route.
@@ -1169,11 +1171,7 @@ fn vault_via(
     let rd_gateway = options
         .rdp_options()
         .and_then(|r| r.gateway.as_ref())
-        .filter(|g| {
-            !g.host.trim().is_empty()
-                && !g.separate_credentials
-                && g.access_token.as_deref().is_none_or(str::is_empty)
-        })
+        .filter(|g| !g.host.trim().is_empty())
         .map(|g| vnc_store::Via::new(g.host.trim(), g.effective_port()));
     match (tunnel, rd_gateway) {
         (Some(_), Some(_)) => Err(format!(
@@ -3695,19 +3693,22 @@ mod vault_via_tests {
     }
 
     #[test]
-    fn an_rd_gateway_counts_only_when_it_is_offered_the_login() {
+    fn every_rd_gateway_is_a_gateway_for_the_vault_login() {
+        // Whatever account the gateway signs in with, it picks where the inner
+        // session lands, so each kind needs an approval that names it.
+        let via = Some(vnc_store::Via::new("rdg.example", 443));
         let mut options = ConnectOptions::rdp("srv.example", 3389);
         options.rdp_mut().gateway = Some(remote_core::GatewayOptions::new("rdg.example"));
-        assert_eq!(
-            vault_via(&options, None).unwrap(),
-            Some(vnc_store::Via::new("rdg.example", 443))
-        );
+        assert_eq!(vault_via(&options, None).unwrap(), via);
         let gateway = options.rdp_mut().gateway.as_mut().unwrap();
         gateway.separate_credentials = true;
-        assert_eq!(vault_via(&options, None).unwrap(), None);
+        assert_eq!(vault_via(&options, None).unwrap(), via);
         let gateway = options.rdp_mut().gateway.as_mut().unwrap();
         gateway.separate_credentials = false;
         gateway.access_token = Some("cookie".into());
+        assert_eq!(vault_via(&options, None).unwrap(), via);
+        // A gateway with no host is no gateway.
+        options.rdp_mut().gateway = Some(remote_core::GatewayOptions::new("  "));
         assert_eq!(vault_via(&options, None).unwrap(), None);
     }
 

@@ -148,8 +148,10 @@ A connect may go through a gateway, `Dialed::via`, a `Via { address, port }`:
 
 * an SSH tunnel's gateway (its host, or the VNC address when it names none,
   and its port), for every protocol;
-* an RD Gateway, when the login would be offered to it: no access token and
-  no account of its own. Its host and port (443 when none).
+* any RD Gateway, its host and port (443 when none). A gateway with no
+  account of its own is offered the login itself, and one with its own
+  account or an access token still decides where the inner session lands,
+  so both count.
 
 A connect through both is refused with `password-manager-link`.
 
