@@ -44,6 +44,10 @@ keyring = { workspace = true, features = ["windows-native-keyring-store"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Pure-Rust zbus path (no libdbus / OpenSSL linkage).
 keyring = { workspace = true, features = ["zbus-secret-service-keyring-store"] }
+# Read only: whether the Secret Service has a default collection, which is
+# where keyring writes and which it never creates (see `keychain_writable`).
+# Already built for keyring's zbus store, so this adds no code.
+secret-service = "5"
 
 [dev-dependencies]
 tempfile = "3"
