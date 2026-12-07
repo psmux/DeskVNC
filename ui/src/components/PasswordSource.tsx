@@ -22,6 +22,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { Dialog } from "./primitives";
+import { useT } from "../i18n";
 import { cachedProviders, providerName, providersChanged, subscribeProviders } from "../lib/providerStore";
 import {
   DEFAULT_IDLE_LOCK_MINUTES,
@@ -280,6 +281,9 @@ export function VaultItemPicker({
  * but the (empty) list. The catalog is read only when Add is pressed.
  */
 export function PasswordManagers(): ReactNode {
+  // This row shows in Preferences for everyone, password manager or not, so
+  // its own words are translated with the rest of that screen.
+  const t = useT();
   const providers = useProviders();
   const { push } = useToasts();
   const [adding, setAdding] = useState(false);
@@ -311,16 +315,17 @@ export function PasswordManagers(): ReactNode {
     <div data-testid="password-managers">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-sm font-medium text-primary">Password managers</p>
+          <p className="text-sm font-medium text-primary">{t("Password managers")}</p>
           {any ? (
             <p className="text-xs text-tertiary">
-              A saved credential can keep its user name and password in one of these instead of DeskVNC. Choose it
-              under Stored in when you add or edit a saved credential.
+              {t(
+                "A saved credential can keep its user name and password in one of these instead of DeskVNC. Choose it under Stored in when you add or edit a saved credential.",
+              )}
             </p>
           ) : null}
         </div>
         <button type="button" className="btn-secondary shrink-0" onClick={() => setAdding(true)}>
-          Add
+          {t("Add")}
         </button>
       </div>
 

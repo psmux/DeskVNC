@@ -1548,7 +1548,10 @@ pub async fn connect_session(
         let linked = match &profile {
             Some(profile) => {
                 if with_password {
-                    let via = vault_via(&options, tunnel.as_ref())?;
+                    // Not `?` here: a refused route only matters to a host
+                    // that signs in from a vault, which `linked_credentials`
+                    // decides first.
+                    let via = vault_via(&options, tunnel.as_ref());
                     let asker = if super::providers::agent_connect(
                         &app,
                         &id,

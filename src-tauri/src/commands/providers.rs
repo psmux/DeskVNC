@@ -985,6 +985,23 @@ async fn vault_item(app: &AppHandle, profile: &HostProfile) -> Result<Option<Vau
     vault_item_outcome(found)
 }
 
+/// The vault item a connect signs in with and the gateway it goes through,
+/// or `None` when the host signs in with no vault item.
+///
+/// `via` is only looked at once there is an item. A route the vault refuses
+/// (an SSH tunnel and an RD Gateway together) is a reason not to send a
+/// vault login, not a reason to stop a host that has none: such a host
+/// connects exactly as it did before password managers existed.
+fn vault_route(
+    item: Option<VaultRef>,
+    via: Result<Option<Via>, String>,
+) -> Result<Option<(VaultRef, Option<Via>)>, String> {
+    match item {
+        None => Ok(None),
+        Some(item) => Ok(Some((item, via?))),
+    }
+}
+
 fn names_credential(profile: &HostProfile) -> bool {
     profile
         .credential_id
@@ -1054,9 +1071,9 @@ pub(crate) async fn linked_credentials(
     kind: ProtocolKind,
     address: &str,
     port: u16,
-    via: Option<Via>,
+    via: Result<Option<Via>, String>,
 ) -> Result<Option<(StoredCredentials, remote_core::CredentialGate)>, String> {
-    let Some(item) = vault_item(app, profile).await? else {
+    let Some((item, via)) = vault_route(vault_item(app, profile).await?, via)? else {
         return Ok(None);
     };
     let Some(providers) = app.try_state::<Providers>() else {
@@ -2174,5 +2191,28 @@ mod tests {
         );
         assert_eq!(vnc.ssh_user.as_deref(), Some("su"));
         assert_eq!(vnc.rdp_user.as_deref(), Some("ru"));
+    }
+
+    /// A host with no vault item connects as before, whatever its route. A
+    /// tunnel plus an RD Gateway is refused only for a vault login.
+    #[test]
+    fn the_route_matters_only_for_a_vault_login() {
+        let refused: Result<Option<Via>, String> = Err("password-manager-link: both".into());
+        assert_eq!(vault_route(None, refused.clone()), Ok(None));
+        assert_eq!(vault_route(None, Ok(None)), Ok(None));
+        let item = VaultRef {
+            provider: "bitwarden".into(),
+            item_id: "0e9a1c2e-1111-4222-8333-444455556666".into(),
+            item_name: None,
+        };
+        assert_eq!(
+            vault_route(Some(item.clone()), refused),
+            Err("password-manager-link: both".into())
+        );
+        let via = Via::new("gw.example", 22);
+        assert_eq!(
+            vault_route(Some(item.clone()), Ok(Some(via.clone()))),
+            Ok(Some((item, Some(via))))
+        );
     }
 }

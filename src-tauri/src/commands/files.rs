@@ -1212,7 +1212,7 @@ async fn vault_ssh_login(
                 vnc_store::ProtocolKind::Ssh,
                 address,
                 port,
-                None,
+                Ok(None),
             )
             .await?
             .map(|(stored, _gate)| stored))
