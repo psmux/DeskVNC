@@ -10,6 +10,7 @@
  * password and the unlock writes them. A save that fails for any other
  * reason is shown to the person, never dropped.
  */
+import { useEffect, useState } from "react";
 import { t } from "../i18n";
 import { mustInvoke, safeInvoke } from "./tauri";
 
@@ -73,4 +74,32 @@ export function describeCredentialStore(status: CredentialStatus | null): string
         ? t("This computer has no usable keychain, so passwords are stored in an encrypted file protected by your master password. Unlock it to use and save passwords.")
         : t("This computer has no usable keychain. Choose a master password to keep saved passwords in an encrypted file instead.");
   }
+}
+
+/**
+ * Whether saved passwords go to DeskVNC's encrypted file instead of the
+ * operating system keychain. A locked file is still the file. When the
+ * shell has not answered, the keychain is assumed, since that is where
+ * passwords go on almost every computer.
+ */
+export function keptInFile(status: CredentialStatus | null): boolean {
+  return status?.backend === "EncryptedFile" || status?.backend === "Locked";
+}
+
+/**
+ * `keptInFile` for a component, so a password box can say where what is
+ * typed into it will be kept. False until the shell answers.
+ */
+export function useKeptInFile(): boolean {
+  const [inFile, setInFile] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void credentialStatus().then((status) => {
+      if (alive) setInFile(keptInFile(status));
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return inFile;
 }
