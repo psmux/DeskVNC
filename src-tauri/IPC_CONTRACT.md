@@ -426,7 +426,14 @@ or when the person approved exactly this provider, item, address and port
 before. See `docs/CREDENTIAL_PROVIDERS.md`, "The binding rule".
 
 Every failure fails the connect. Nothing falls back to a password DeskVNC
-keeps or to a prompt. The error is a symbol, a colon and a sentence:
+keeps or to a prompt. The error is a plain string. For the three provider
+symbols it is the symbol, a colon, the provider id, a space and a sentence:
+`provider-locked:bitwarden Bitwarden is locked; unlock it to use the
+passwords it holds`. The webview takes the id from between the colon and the
+first space and passes it to `request_secret_provider_unlock` for "Unlock and
+retry". The id comes from a stored row, so only `a-z`, `0-9` and `-` are kept
+and an empty one reads `unknown`. `password-manager-link` carries no id:
+`password-manager-link: <sentence>`.
 
 | Symbol | When | A person's connect | An agent's connect |
 |---|---|---|---|
@@ -466,7 +473,7 @@ enabled; `unlock_credentials` loads them again.
 | `add_secret_provider` | `invoke("add_secret_provider", { provider, program, idleLockMinutes })` | main | `void`. `program` must be an absolute path to an existing file, `idleLockMinutes` 1 to 1440. Rust then shows a NATIVE confirmation naming the provider and the program; Cancel rejects with `provider-add-cancelled: …`. Adding one already added replaces its program and idle time and locks it. |
 | `remove_secret_provider` | `invoke("remove_secret_provider", { provider })` | main | `void`, after a NATIVE confirmation that says how many saved credentials use it; Cancel rejects with `provider-remove-cancelled: …`. Its approvals are deleted. Credentials that name its items are kept and fail with `provider-removed` until edited. |
 | `request_secret_provider_unlock` | `invoke("request_secret_provider_unlock", { provider })` | main, `session-*` | `void`. Opens (or focuses) the window `provider-unlock-<provider>` at `index.html?providerUnlock=<provider>`, 420 by 320, centred, owned by the calling window. Rejects with `provider-removed: …` for a provider that is not added. |
-| `secret_provider_unlock_prompt` | `invoke("secret_provider_unlock_prompt", { provider })` | `provider-unlock-<provider>` only | `{ kind: "delegated" } \| { kind: "fields", fields: { id, label, kind: "secret" \| "text" \| "filePath" }[] }` |
+| `secret_provider_unlock_prompt` | `invoke("secret_provider_unlock_prompt", { provider })` | `provider-unlock-<provider>` only | `{ name, kind: "delegated" } \| { name, kind: "fields", fields: { id, label, kind: "secret" \| "text" \| "filePath" }[] }`. `name` is the provider's display name, e.g. `"Bitwarden"`. |
 | `unlock_secret_provider` | `invoke("unlock_secret_provider", { provider, fields })` | `provider-unlock-<provider>` only | `void`. `fields` is `{ [id]: string }`, keyed by the prompt's field ids. Rejects with the provider's sentence on a wrong master password. On success `secret-providers-changed` is emitted and the page closes its own window. |
 | `lock_secret_provider` | `invoke("lock_secret_provider", { provider })` | main | `void` |
 | `search_secret_provider` | `invoke("search_secret_provider", { provider, query, near? })` | main | `VaultItem[]`, at most 50. Never a password. |
@@ -477,7 +484,17 @@ The Windows column is enforced twice: by the capability files
 (`default.json` for main, `session.json` for `session-*`,
 `provider-unlock.json` for `provider-unlock-*`) and again in Rust from the
 calling window's label, so a capability edited by mistake does not widen it.
-The unlock pair answers only the unlock window of that very provider.
+The unlock pair answers only the unlock window of that very provider. The
+unlock window is granted exactly `core:window:allow-close`,
+`dialog:allow-open` (a file picker for a `filePath` box), `allow-ui-language`
+and the unlock pair. The main window's `dialog:default` already includes
+`dialog:allow-open`, which the add dialog's Browse button uses.
+
+Errors from these commands are plain strings. A provider that is not added
+rejects with `provider-removed: <sentence>` (no id: the caller named it). A
+No to a native confirmation rejects with `provider-add-cancelled: …` or
+`provider-remove-cancelled: …`; the webview treats any
+`provider-*-cancelled` as a quiet cancel.
 
 There is deliberately no command that approves an item for a host. An
 approval is stored only after a Yes in the native dialog a person's connect

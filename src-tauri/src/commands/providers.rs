@@ -150,12 +150,29 @@ fn symbol(symbol: &str, message: impl std::fmt::Display) -> String {
     format!("{symbol}: {message}")
 }
 
-/// The symbol a connect fails with for a provider error.
-fn connect_error(e: &vnc_store::Error) -> String {
+/// A connect error that names the provider: `provider-locked:bitwarden
+/// Bitwarden is locked; ...`. The webview reads the id after the colon, up to
+/// the first space, so "Unlock and retry" can ask for that provider's unlock
+/// window. The id comes from a stored row, so anything but `a-z`, `0-9` and
+/// `-` is dropped, and an empty one reads `unknown`.
+fn provider_symbol(symbol: &str, provider: &str, message: impl std::fmt::Display) -> String {
+    let id: String = provider
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        .take(32)
+        .collect();
+    let id = if id.is_empty() { "unknown" } else { &id };
+    format!("{symbol}:{id} {message}")
+}
+
+/// The symbol a connect for an item of `provider` fails with for `e`.
+fn connect_error(provider: &str, e: &vnc_store::Error) -> String {
     use vnc_store::Error;
     match e {
-        Error::ProviderLocked { .. } => symbol(PROVIDER_LOCKED, e),
-        Error::ProviderNotEnabled { .. } | Error::UnknownProvider(_) => symbol(PROVIDER_REMOVED, e),
+        Error::ProviderLocked { .. } => provider_symbol(PROVIDER_LOCKED, provider, e),
+        Error::ProviderNotEnabled { .. } | Error::UnknownProvider(_) => {
+            provider_symbol(PROVIDER_REMOVED, provider, e)
+        }
         _ => symbol(LINK_ERROR, e),
     }
 }
@@ -245,6 +262,14 @@ fn state_name(state: ProviderState) -> &'static str {
         ProviderState::NotInstalled => "notInstalled",
         ProviderState::Error => "error",
     }
+}
+
+/// What the unlock window shows: the provider's name and how it asks.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnlockPromptInfo {
+    pub name: String,
+    #[serde(flatten)]
+    pub prompt: PromptInfo,
 }
 
 /// How the unlock window asks.
@@ -694,12 +719,17 @@ pub async fn secret_provider_unlock_prompt(
     window: WebviewWindow,
     providers: State<'_, Providers>,
     provider: String,
-) -> Result<PromptInfo, String> {
+) -> Result<UnlockPromptInfo, String> {
     require_unlock_window(window.label(), &provider)?;
+    let name = vnc_store::catalog_entry(&provider)
+        .map(|e| e.name.to_string())
+        .unwrap_or_default();
     let registry = providers.registry.clone();
-    run(move || registry.unlock_prompt(&provider))
-        .await
-        .map(PromptInfo::from)
+    let prompt = run(move || registry.unlock_prompt(&provider)).await?;
+    Ok(UnlockPromptInfo {
+        name,
+        prompt: prompt.into(),
+    })
 }
 
 /// Unlock a provider for this run of the app with what was typed. Answers
@@ -918,8 +948,9 @@ pub(crate) async fn linked_credentials(
         return Ok(None);
     };
     let Some(providers) = app.try_state::<Providers>() else {
-        return Err(symbol(
+        return Err(provider_symbol(
             PROVIDER_REMOVED,
+            &item.provider,
             "password managers are not available in this build",
         ));
     };
@@ -994,12 +1025,13 @@ pub(crate) async fn resolve_link(
             if let (vnc_store::Error::ProviderLocked { .. }, Some(person)) = (&e, person) {
                 person.open_unlock(&item.provider);
             }
-            return Err(connect_error(&e));
+            return Err(connect_error(&item.provider, &e));
         }
     };
     let refused = || {
-        symbol(
+        provider_symbol(
             PROVIDER_BINDING_REFUSED,
+            &ask.provider,
             format!(
                 "the {} item {:?} does not name {}:{}; connect once by hand and approve it",
                 ask.provider_name, ask.item_name, ask.address, ask.port
@@ -1026,7 +1058,7 @@ pub(crate) async fn resolve_link(
             LINK_ERROR,
             "the approval could not be read back; nothing was sent",
         )),
-        Err(e) => Err(connect_error(&e)),
+        Err(e) => Err(connect_error(&item.provider, &e)),
     }
 }
 
@@ -1102,8 +1134,12 @@ mod tests {
     #[test]
     fn the_unlock_prompt_has_the_contract_shape() {
         assert_eq!(
-            serde_json::to_value(PromptInfo::from(UnlockPrompt::Delegated)).unwrap(),
-            serde_json::json!({ "kind": "delegated" })
+            serde_json::to_value(UnlockPromptInfo {
+                name: "Bitwarden".into(),
+                prompt: UnlockPrompt::Delegated.into(),
+            })
+            .unwrap(),
+            serde_json::json!({ "name": "Bitwarden", "kind": "delegated" })
         );
         let fields = UnlockPrompt::Fields(vec![
             vnc_store::UnlockField {
@@ -1118,8 +1154,12 @@ mod tests {
             },
         ]);
         assert_eq!(
-            serde_json::to_value(PromptInfo::from(fields)).unwrap(),
-            serde_json::json!({ "kind": "fields", "fields": [
+            serde_json::to_value(UnlockPromptInfo {
+                name: "Bitwarden".into(),
+                prompt: fields.into(),
+            })
+            .unwrap(),
+            serde_json::json!({ "name": "Bitwarden", "kind": "fields", "fields": [
                 { "id": "password", "label": "Master password", "kind": "secret" },
                 { "id": "key", "label": "Key file", "kind": "filePath" },
             ]})
@@ -1188,17 +1228,34 @@ mod tests {
     #[test]
     fn each_failure_has_its_symbol() {
         use vnc_store::Error;
-        let locked = connect_error(&Error::ProviderLocked {
-            provider: "Bitwarden".into(),
-        });
-        assert!(locked.starts_with("provider-locked: "), "{locked}");
-        let gone = connect_error(&Error::ProviderNotEnabled {
-            provider: "Bitwarden".into(),
-        });
-        assert!(gone.starts_with("provider-removed: "), "{gone}");
-        let unknown = connect_error(&Error::UnknownProvider("keepass".into()));
-        assert!(unknown.starts_with("provider-removed: "), "{unknown}");
-        let other = connect_error(&Error::Locked);
+        let locked = connect_error(
+            "bitwarden",
+            &Error::ProviderLocked {
+                provider: "Bitwarden".into(),
+            },
+        );
+        assert!(
+            locked.starts_with("provider-locked:bitwarden Bitwarden "),
+            "{locked}"
+        );
+        let gone = connect_error(
+            "bitwarden",
+            &Error::ProviderNotEnabled {
+                provider: "Bitwarden".into(),
+            },
+        );
+        assert!(gone.starts_with("provider-removed:bitwarden "), "{gone}");
+        let unknown = connect_error("keepass", &Error::UnknownProvider("keepass".into()));
+        assert!(
+            unknown.starts_with("provider-removed:keepass "),
+            "{unknown}"
+        );
+        // A tampered row cannot put text where the id goes.
+        let odd = connect_error("Bit Warden<x>", &Error::UnknownProvider("x".into()));
+        assert!(odd.starts_with("provider-removed:itardenx "), "{odd}");
+        let blank = connect_error(" ", &Error::UnknownProvider(" ".into()));
+        assert!(blank.starts_with("provider-removed:unknown "), "{blank}");
+        let other = connect_error("bitwarden", &Error::Locked);
         assert!(other.starts_with("password-manager-link: "), "{other}");
     }
 
@@ -1390,7 +1447,7 @@ mod tests {
         assert!(list_enabled(&rig.registry).is_empty());
         assert_eq!(rig.built.load(Ordering::SeqCst), 0);
         let err = resolve(&rig, dialed("srv", 3389), None).await.unwrap_err();
-        assert!(err.starts_with("provider-removed: "), "{err}");
+        assert!(err.starts_with("provider-removed:bitwarden "), "{err}");
         assert_eq!(rig.fake.logins.load(Ordering::SeqCst), 0);
         assert!(!vault_ready(&rig.registry, "bitwarden"));
         assert_eq!(catalog_items()[0].id, "bitwarden");
@@ -1415,7 +1472,10 @@ mod tests {
         let err = resolve(&rig, dialed("srv.example", 3390), Some(&person))
             .await
             .unwrap_err();
-        assert!(err.starts_with("provider-binding-refused: "), "{err}");
+        assert!(
+            err.starts_with("provider-binding-refused:bitwarden "),
+            "{err}"
+        );
         let asked = person.asked.lock().clone();
         assert_eq!(asked.len(), 1);
         assert_eq!(
@@ -1453,14 +1513,17 @@ mod tests {
         let err = resolve(&rig, dialed("other.example", 3389), None)
             .await
             .unwrap_err();
-        assert!(err.starts_with("provider-binding-refused: "), "{err}");
+        assert!(
+            err.starts_with("provider-binding-refused:bitwarden "),
+            "{err}"
+        );
         assert!(rig.registry.bindings(&rig.creds).unwrap().is_empty());
 
         rig.fake.locked.store(true, Ordering::SeqCst);
         let err = resolve(&rig, dialed("srv.example", 3389), None)
             .await
             .unwrap_err();
-        assert!(err.starts_with("provider-locked: "), "{err}");
+        assert!(err.starts_with("provider-locked:bitwarden "), "{err}");
     }
 
     #[tokio::test]
@@ -1471,7 +1534,7 @@ mod tests {
         let err = resolve(&rig, dialed("srv.example", 3389), Some(&person))
             .await
             .unwrap_err();
-        assert!(err.starts_with("provider-locked: "), "{err}");
+        assert!(err.starts_with("provider-locked:bitwarden "), "{err}");
         assert_eq!(person.unlocks.lock().as_slice(), ["bitwarden"]);
         assert!(person.asked.lock().is_empty());
     }
@@ -1484,7 +1547,7 @@ mod tests {
         let err = resolve(&rig, dialed("srv.example", 3389), Some(&person))
             .await
             .unwrap_err();
-        assert!(err.starts_with("provider-removed: "), "{err}");
+        assert!(err.starts_with("provider-removed:bitwarden "), "{err}");
         assert!(person.unlocks.lock().is_empty());
     }
 

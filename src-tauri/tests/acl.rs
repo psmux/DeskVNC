@@ -85,8 +85,11 @@ fn only_the_unlock_window_may_unlock_a_provider() {
             );
         }
     }
-    let granted = unlock.matches("\"allow-").count() + unlock.matches("\"core:").count();
-    assert_eq!(granted, 4, "the unlock window was granted more: {unlock}");
+    let granted = unlock.matches("\"allow-").count()
+        + unlock.matches("\"core:").count()
+        + unlock.matches("\"dialog:").count();
+    assert_eq!(granted, 5, "the unlock window was granted more: {unlock}");
+    assert!(unlock.contains("\"dialog:allow-open\""));
 }
 
 /// A session window may ask for the unlock window and nothing else of a
