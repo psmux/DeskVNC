@@ -463,7 +463,15 @@ pub async fn add_secret_provider(
         name = entry.name,
         path = path.display()
     );
-    if !confirm(&app, Some(&window), &format!("Add {}", entry.name), &message, "Add").await {
+    if !confirm(
+        &app,
+        Some(&window),
+        &format!("Add {}", entry.name),
+        &message,
+        "Add",
+    )
+    .await
+    {
         return Err(symbol(PROVIDER_ADD_CANCELLED, "nothing was added"));
     }
     let registry = providers.registry.clone();
@@ -525,7 +533,15 @@ pub async fn remove_secret_provider(
             entry.name
         ),
     };
-    if !confirm(&app, Some(&window), &format!("Remove {}", entry.name), &message, "Remove").await {
+    if !confirm(
+        &app,
+        Some(&window),
+        &format!("Remove {}", entry.name),
+        &message,
+        "Remove",
+    )
+    .await
+    {
         return Err(symbol(PROVIDER_REMOVE_CANCELLED, "nothing was removed"));
     }
     let registry = providers.registry.clone();
@@ -648,8 +664,8 @@ pub async fn request_secret_provider_unlock(
 /// provider must be added; its id is then a catalog id, safe in a label and
 /// a URL.
 fn open_unlock_window(app: &AppHandle, provider: &str, parent: Option<&str>) -> Result<(), String> {
-    let entry = vnc_store::catalog_entry(provider)
-        .ok_or_else(|| symbol(PROVIDER_REMOVED, provider))?;
+    let entry =
+        vnc_store::catalog_entry(provider).ok_or_else(|| symbol(PROVIDER_REMOVED, provider))?;
     let label = unlock_window_label(entry.id);
     if crate::windows::focus_session_window(app, &label) {
         return Ok(());
@@ -944,8 +960,12 @@ pub(crate) async fn resolve_link(
 ) -> Result<StoredCredentials, String> {
     let kind = dialed.protocol;
     let resolved = {
-        let (registry, creds, item, dialed) =
-            (registry.clone(), creds.clone(), item.clone(), dialed.clone());
+        let (registry, creds, item, dialed) = (
+            registry.clone(),
+            creds.clone(),
+            item.clone(),
+            dialed.clone(),
+        );
         tokio::task::spawn_blocking(move || registry.resolve_for_host(&item, &dialed, &creds))
             .await
             .map_err(|e| symbol(LINK_ERROR, e))?
@@ -1358,14 +1378,7 @@ mod tests {
         at: Dialed,
         person: Option<&dyn PersonPrompts>,
     ) -> Result<StoredCredentials, String> {
-        resolve_link(
-            rig.registry.clone(),
-            rig.creds.clone(),
-            item(),
-            at,
-            person,
-        )
-        .await
+        resolve_link(rig.registry.clone(), rig.creds.clone(), item(), at, person).await
     }
 
     /// Opt in: with nothing added the registry lists nothing and builds no
@@ -1405,7 +1418,10 @@ mod tests {
         assert!(err.starts_with("provider-binding-refused: "), "{err}");
         let asked = person.asked.lock().clone();
         assert_eq!(asked.len(), 1);
-        assert_eq!((asked[0].address.as_str(), asked[0].port), ("srv.example", 3390));
+        assert_eq!(
+            (asked[0].address.as_str(), asked[0].port),
+            ("srv.example", 3390)
+        );
         assert!(rig.registry.bindings(&rig.creds).unwrap().is_empty());
     }
 
@@ -1440,7 +1456,7 @@ mod tests {
         assert!(err.starts_with("provider-binding-refused: "), "{err}");
         assert!(rig.registry.bindings(&rig.creds).unwrap().is_empty());
 
-        rig.fake.lock();
+        rig.fake.locked.store(true, Ordering::SeqCst);
         let err = resolve(&rig, dialed("srv.example", 3389), None)
             .await
             .unwrap_err();
@@ -1450,7 +1466,7 @@ mod tests {
     #[tokio::test]
     async fn a_locked_provider_opens_the_unlock_window_for_a_person_and_fails() {
         let rig = rig(true, &["rdp://srv.example"]);
-        rig.fake.lock();
+        rig.fake.locked.store(true, Ordering::SeqCst);
         let person = Person::default();
         let err = resolve(&rig, dialed("srv.example", 3389), Some(&person))
             .await

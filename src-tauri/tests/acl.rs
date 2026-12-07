@@ -79,7 +79,10 @@ fn only_the_unlock_window_may_unlock_a_provider() {
     for command in UNLOCK_WINDOW_ONLY {
         assert!(unlock.contains(&grant(command)), "{command}");
         for other in ["capabilities/default.json", "capabilities/session.json"] {
-            assert!(!read(other).contains(&grant(command)), "{other} grants {command}");
+            assert!(
+                !read(other).contains(&grant(command)),
+                "{other} grants {command}"
+            );
         }
     }
     let granted = unlock.matches("\"allow-").count() + unlock.matches("\"core:").count();

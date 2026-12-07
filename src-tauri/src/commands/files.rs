@@ -1036,7 +1036,7 @@ async fn agent_sidecar(app: &AppHandle, session_id: &str) -> Result<Arc<FilesEnt
             port,
         )
         .await
-            .map_err(FileRefusal::unavailable)?
+        .map_err(FileRefusal::unavailable)?
     } else {
         None
     };
