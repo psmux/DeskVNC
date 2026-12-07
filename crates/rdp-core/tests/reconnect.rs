@@ -195,6 +195,10 @@ impl ConnectOnce for MockConnect {
     fn absorb_while_disconnected(&mut self, cmd: &ClientCommand) {
         self.settings.absorb(cmd);
     }
+
+    fn dial_target(&self) -> (&str, u16) {
+        (&self.options.host, self.options.port)
+    }
 }
 
 /// A ladder with millisecond delays, so a test that has to see two attempts

@@ -391,7 +391,7 @@ mod tests {
         assert!(SshTermOptions::from_connect_options(&o)
             .credential_gate
             .is_none());
-        o.credential_gate = Some(remote_core::CredentialGate(std::sync::Arc::new(|| {
+        o.credential_gate = Some(remote_core::CredentialGate(std::sync::Arc::new(|_, _| {
             Box::pin(async { Err("no".to_string()) })
         })));
         assert!(SshTermOptions::from_connect_options(&o)

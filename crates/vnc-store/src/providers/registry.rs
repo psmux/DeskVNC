@@ -236,6 +236,16 @@ pub struct Dialed {
     pub via: Option<Via>,
 }
 
+impl Dialed {
+    /// Whether `address` and `port` are the machine this connect dialed: the
+    /// same host by the rule the item's URIs are matched with (case, a
+    /// trailing dot, IPv6 spelling; no short name folding) and the same port.
+    #[must_use]
+    pub fn is_same_machine(&self, address: &str, port: u16) -> bool {
+        port == self.port && same_host(&self.address, address)
+    }
+}
+
 /// What [`ProviderRegistry::resolve_for_host`] decided.
 #[derive(Debug)]
 pub enum Resolution {

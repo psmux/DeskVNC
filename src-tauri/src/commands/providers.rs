@@ -1103,13 +1103,21 @@ pub(crate) async fn linked_credentials(
 /// fetched from `item`: the same resolve, with nobody to ask, which does not
 /// count as a use that keeps the provider unlocked. A lock, a removal or a
 /// revoked approval since the session started fails it.
+///
+/// The gate is told where the next attempt dials. An RDP server may have
+/// redirected the session since it started (a session host farm, or the
+/// GNOME handover), and the login may follow it only to the same host and
+/// port, to a host the item's URIs name, or to one approved for this item,
+/// through the same gateway. Anywhere else stops the session with no
+/// question: the person can connect to that machine directly and approve it
+/// there.
 pub(crate) fn reconnect_gate(
     registry: Arc<ProviderRegistry>,
     creds: Arc<CredentialStore>,
     item: VaultRef,
     dialed: Dialed,
 ) -> remote_core::CredentialGate {
-    remote_core::CredentialGate(Arc::new(move || {
+    remote_core::CredentialGate(Arc::new(move |host, port| {
         let (registry, creds, item, dialed) = (
             registry.clone(),
             creds.clone(),
@@ -1117,11 +1125,59 @@ pub(crate) fn reconnect_gate(
             dialed.clone(),
         );
         Box::pin(async move {
-            resolve_link(registry, creds, item, dialed, None)
-                .await
-                .map(|_| ())
+            if dialed.is_same_machine(&host, port) {
+                return resolve_link(registry, creds, item, dialed, None)
+                    .await
+                    .map(|_| ());
+            }
+            redirect_allowed(registry, creds, item, dialed, host, port).await
         })
     }))
+}
+
+/// Whether a login fetched for `dialed` may follow a redirection to `host`
+/// and `port`: the item's URIs name it, or it was approved for this item
+/// through the same gateway. Never asks anyone.
+async fn redirect_allowed(
+    registry: Arc<ProviderRegistry>,
+    creds: Arc<CredentialStore>,
+    item: VaultRef,
+    dialed: Dialed,
+    host: String,
+    port: u16,
+) -> Result<(), String> {
+    let provider_id = item.provider.clone();
+    let target = Dialed {
+        address: host,
+        port,
+        ..dialed
+    };
+    let place = match &target.via {
+        None => endpoint(&target.address, target.port),
+        Some(via) => format!(
+            "{} through the gateway {}",
+            endpoint(&target.address, target.port),
+            endpoint(&via.address, via.port)
+        ),
+    };
+    let resolved = tokio::task::spawn_blocking(move || {
+        registry.resolve_for_host(&item, &target, Who::Agent, &creds)
+    })
+    .await
+    .map_err(|e| symbol(LINK_ERROR, e))?;
+    match resolved {
+        Ok(Resolution::Login(_)) => Ok(()),
+        Ok(Resolution::NeedsApproval { provider, .. }) => Err(provider_symbol(
+            PROVIDER_BINDING_REFUSED,
+            &provider,
+            format!(
+                "the server redirected this session to {}, which the login is not allowed for; \
+                 connect to it directly to approve it",
+                one_line(&place)
+            ),
+        )),
+        Err(e) => Err(connect_error(&provider_id, &e)),
+    }
 }
 
 /// The decision, apart from Tauri. `person` is `None` for an agent's connect
@@ -1922,10 +1978,10 @@ mod tests {
             item(),
             dialed("srv.example", 3389),
         );
-        gate.check().await.unwrap();
+        gate.check("srv.example", 3389).await.unwrap();
         let before = rig.fake.logins.load(Ordering::SeqCst);
         rig.registry.lock("bitwarden").unwrap();
-        let err = gate.check().await.unwrap_err();
+        let err = gate.check("srv.example", 3389).await.unwrap_err();
         assert!(err.starts_with("provider-locked:bitwarden "), "{err}");
         assert!(
             rig.fake.logins.load(Ordering::SeqCst) > before,
@@ -1934,9 +1990,9 @@ mod tests {
         rig.registry
             .unlock("bitwarden", &UnlockInput::new())
             .unwrap();
-        gate.check().await.unwrap();
+        gate.check("srv.example", 3389).await.unwrap();
         rig.registry.remove("bitwarden", &rig.creds).unwrap();
-        let err = gate.check().await.unwrap_err();
+        let err = gate.check("srv.example", 3389).await.unwrap_err();
         assert!(err.starts_with("provider-removed:bitwarden "), "{err}");
     }
 
@@ -1951,14 +2007,99 @@ mod tests {
         let at = through("srv.example", 5900, "gw.example", 22);
         resolve(&rig, at.clone(), Some(&yes)).await.unwrap();
         let gate = reconnect_gate(rig.registry.clone(), rig.creds.clone(), item(), at);
-        gate.check().await.unwrap();
+        gate.check("srv.example", 5900).await.unwrap();
         let binding = rig.registry.bindings(&rig.creds).unwrap().remove(0);
         rig.registry.revoke_binding(&binding, &rig.creds).unwrap();
-        let err = gate.check().await.unwrap_err();
+        let err = gate.check("srv.example", 5900).await.unwrap_err();
         assert!(
             err.starts_with("provider-binding-refused:bitwarden "),
             "{err}"
         );
+    }
+
+    /// A Server Redirection moves an RDP session to a machine the server
+    /// picks. The vault login follows it to the same host and port, to a
+    /// host the item's URIs name, or to one approved for the item; anywhere
+    /// else stops the session, names the target, asks nobody and remembers
+    /// nothing.
+    #[tokio::test]
+    async fn a_redirect_takes_the_login_only_where_it_may_go() {
+        let rig = rig(true, &["rdp://srv.example:3389", "rdp://farm2.example"]);
+        let gate = reconnect_gate(
+            rig.registry.clone(),
+            rig.creds.clone(),
+            item(),
+            dialed("srv.example", 3389),
+        );
+        // The same host, spelled the way a server may report it.
+        gate.check("SRV.example.", 3389).await.unwrap();
+        // A host the item's URIs name.
+        gate.check("farm2.example", 3389).await.unwrap();
+        // A host the person approved for this item earlier.
+        rig.registry
+            .approve_binding("bitwarden", ITEM, "farm3.example", 3389, None, &rig.creds)
+            .unwrap();
+        gate.check("farm3.example", 3389).await.unwrap();
+        // Anywhere else.
+        let err = gate.check("evil.example", 3389).await.unwrap_err();
+        assert!(
+            err.starts_with("provider-binding-refused:bitwarden "),
+            "{err}"
+        );
+        assert!(err.contains("redirected"), "{err}");
+        assert!(err.contains("evil.example:3389"), "{err}");
+        assert!(
+            !err.contains("hunter2") && !err.contains("Front desk"),
+            "{err}"
+        );
+        assert_eq!(rig.registry.bindings(&rig.creds).unwrap().len(), 1);
+        // The same host on a port the URIs do not name is another target.
+        let err = gate.check("srv.example", 3390).await.unwrap_err();
+        assert!(err.contains("redirected"), "{err}");
+    }
+
+    /// Through a gateway the item's URIs do not sign in, so a redirect to a
+    /// host they name is refused, and an approval counts only for the same
+    /// gateway.
+    #[tokio::test]
+    async fn a_redirect_through_a_gateway_needs_an_approval_for_that_gateway() {
+        let rig = rig(true, &["rdp://farm2.example"]);
+        let at = through("srv.example", 3389, "gw.example", 443);
+        let yes = Person {
+            answer: true,
+            ..Default::default()
+        };
+        resolve(&rig, at.clone(), Some(&yes)).await.unwrap();
+        let gate = reconnect_gate(rig.registry.clone(), rig.creds.clone(), item(), at);
+        gate.check("srv.example", 3389).await.unwrap();
+        let err = gate.check("farm2.example", 3389).await.unwrap_err();
+        assert!(
+            err.starts_with("provider-binding-refused:bitwarden "),
+            "{err}"
+        );
+        assert!(err.contains("through the gateway gw.example:443"), "{err}");
+        rig.registry
+            .approve_binding(
+                "bitwarden",
+                ITEM,
+                "farm2.example",
+                3389,
+                Some(&Via::new("gw.example", 22)),
+                &rig.creds,
+            )
+            .unwrap();
+        assert!(gate.check("farm2.example", 3389).await.is_err());
+        rig.registry
+            .approve_binding(
+                "bitwarden",
+                ITEM,
+                "farm2.example",
+                3389,
+                Some(&Via::new("gw.example", 443)),
+                &rig.creds,
+            )
+            .unwrap();
+        gate.check("farm2.example", 3389).await.unwrap();
     }
 
     /// `credentialStored` for an agent says yes for a vault credential only

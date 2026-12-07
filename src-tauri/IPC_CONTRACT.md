@@ -443,6 +443,16 @@ stops with that error as its `Disconnected` reason instead of signing in
 with the password it fetched before. The Reconnect button connects anew and
 goes through the full rule.
 
+An RDP Server Redirection is checked the same way, against the machine the
+server named. The login follows it to the same host and port, to a host the
+item's URIs name (never through a gateway), or to a target approved for this
+item through the same gateway. Anywhere else the session stops before
+dialing with `Disconnected` reason `provider-binding-refused:<id> the server
+redirected this session to <host>:<port>, which the login is not allowed
+for; connect to it directly to approve it`. No dialog is shown mid session,
+for a person or an agent. Sessions whose login is not from a vault follow
+every redirection as before.
+
 Every failure fails the connect. Nothing falls back to a password DeskVNC
 keeps or to a prompt. The error is a plain string. For the three provider
 symbols it is the symbol, a colon, the provider id, a space and a sentence:

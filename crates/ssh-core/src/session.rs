@@ -163,7 +163,7 @@ async fn supervise(
                 let verdict = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return,
-                    verdict = gate.check() => verdict,
+                    verdict = gate.check(&options.ssh.host, options.ssh.port) => verdict,
                 };
                 if let Err(why) = verdict {
                     tracing::warn!(endpoint = %options.ssh.endpoint(), "not signing in again: {why}");

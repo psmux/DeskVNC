@@ -37,6 +37,11 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   they name. Used for any other address or port, DeskVNC asks first in a
   system dialog ("Use the Bitwarden login ... for host:port?") and remembers
   a yes. Preferences lists what you approved and lets you take it back.
+* When an RDP server redirects a session that signed in with a Bitwarden
+  login, the login only follows it to the same host, to a host the item's
+  URIs name, or to one you approved for it. Anywhere else the session stops
+  and says where the server tried to send it; connect there directly to
+  approve it.
 * Connecting while Bitwarden is locked opens a small unlock window over the
   one you are using. The master password goes to `bw` and is not saved.
   Bitwarden locks again after 15 minutes unused (you can change it), when the

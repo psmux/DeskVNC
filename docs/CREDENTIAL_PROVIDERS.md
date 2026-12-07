@@ -176,6 +176,31 @@ the ones actually dialed, after the default port is filled in, never a name
 the server reported. An address (or gateway address) with whitespace or a
 control character anywhere in it is refused before the provider runs.
 
+### A server that redirects the session
+
+An RDP server can send the client to another machine (a Server Redirection
+PDU: a session host farm, or the GNOME handover to the same host). The
+session rewrites the host it dials next, and before that attempt the
+reconnect gate (`remote_core::CredentialGate`) is given the host and port it
+will actually dial, not the address the session started with. A login that
+came from a vault item follows the redirection only when one of these holds:
+
+1. The target is the same host and port the session dialed
+   (`Dialed::is_same_machine`, the `address_key` rule above). The item is
+   then resolved again for that host, as on every reconnect.
+2. The item's URIs name the target, by rule 1 above with the same `via`, so
+   through a gateway they never do.
+3. The person approved this (provider, item id, target address, target
+   port, via) before.
+
+Otherwise the session stops with `provider-binding-refused:<id> the server
+redirected this session to <target>, which the login is not allowed for;
+connect to it directly to approve it`, before the next attempt dials, so
+nothing is sent. No dialog is shown in the middle of a session: the person
+connects to the target directly and approves it there. Agent and person
+sessions behave the same. A session whose login did not come from a vault
+has no gate and follows every redirection as before.
+
 Only an unlock and a connect a person started (`Who::Person`) restart the
 idle time. An agent's connect, an automatic reconnect and a search from the
 webview do not.

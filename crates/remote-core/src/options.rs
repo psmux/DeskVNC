@@ -51,20 +51,29 @@ impl std::fmt::Debug for Connector {
 /// It exists so locking or removing a password manager, or revoking an
 /// approval, also stops a live session from signing in again with the
 /// password it fetched before.
+///
+/// It is given the host and port the next attempt will dial, which an RDP
+/// Server Redirection may have changed since the session started, so the
+/// login is checked against where it is about to go.
 #[derive(Clone)]
 #[allow(clippy::type_complexity)]
 pub struct CredentialGate(
     pub  std::sync::Arc<
-        dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        dyn Fn(
+                String,
+                u16,
+            )
+                -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
             + Send
             + Sync,
     >,
 );
 
 impl CredentialGate {
-    /// Ask whether the next attempt may sign in.
-    pub async fn check(&self) -> Result<(), String> {
-        (self.0)().await
+    /// Ask whether the next attempt, which dials `host` and `port`, may sign
+    /// in.
+    pub async fn check(&self, host: &str, port: u16) -> Result<(), String> {
+        (self.0)(host.to_owned(), port).await
     }
 }
 
