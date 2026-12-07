@@ -16,6 +16,7 @@ import { safeListen } from "../lib/tauri";
 import {
   CREDENTIAL_STORE_LOCKED,
   credentialStatus,
+  isLockedError,
   unlockCredentials,
   type CredentialStatus,
 } from "../lib/credentialStore";
@@ -26,6 +27,50 @@ import { t, tn, useT } from "../i18n";
 export const OPEN_CREDENTIAL_UNLOCK = "deskvnc:open-credential-unlock";
 /** Dispatched after a successful unlock, so open views can re-read the status. */
 export const CREDENTIALS_UNLOCKED = "deskvnc:credentials-unlocked";
+/**
+ * Dispatched when a request to unlock is over, with `{ unlocked }`: true
+ * after an unlock or when the store was open already, false when the person
+ * closed the dialog or the status could not be read.
+ */
+export const CREDENTIAL_UNLOCK_ENDED = "deskvnc:credential-unlock-ended";
+
+function unlockEnded(unlocked: boolean): void {
+  window.dispatchEvent(new CustomEvent(CREDENTIAL_UNLOCK_ENDED, { detail: { unlocked } }));
+}
+
+/**
+ * Opens the master password dialog, the same one every locked save raises,
+ * and resolves `true` once the store is unlocked (or turns out to be open
+ * already), `false` when the person closes it. Needs `CredentialUnlockHost`
+ * mounted in this window, as it is in the main window.
+ */
+export function requestCredentialUnlock(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const onEnded = (e: Event): void => {
+      window.removeEventListener(CREDENTIAL_UNLOCK_ENDED, onEnded);
+      resolve((e as CustomEvent<{ unlocked?: boolean }>).detail?.unlocked === true);
+    };
+    window.addEventListener(CREDENTIAL_UNLOCK_ENDED, onEnded);
+    window.dispatchEvent(new Event(OPEN_CREDENTIAL_UNLOCK));
+  });
+}
+
+/**
+ * Runs `op`. When it fails because the encrypted password file is locked,
+ * asks for the master password and runs `op` once more after the unlock.
+ * When the person does not unlock, rejects with `stillLocked`, a plain
+ * sentence for them, instead of the shell's message. Any other failure,
+ * and a second locked failure, rejects as it came.
+ */
+export async function withCredentialUnlock<T>(op: () => Promise<T>, stillLocked: string): Promise<T> {
+  try {
+    return await op();
+  } catch (err) {
+    if (!isLockedError(err)) throw err;
+    if (!(await requestCredentialUnlock())) throw new Error(stillLocked);
+    return await op();
+  }
+}
 
 export const MIN_MASTER_PASSWORD = 8;
 
@@ -166,7 +211,11 @@ export function CredentialUnlockHost(): ReactNode {
 
   const show = useCallback(async (): Promise<void> => {
     const now = await credentialStatus();
-    if (!now || now.backend !== "Locked") return;
+    if (!now || now.backend !== "Locked") {
+      // Open already (unlocked a moment ago) means there is nothing to ask.
+      unlockEnded(now !== null);
+      return;
+    }
     setStatus(now);
     setOpen(true);
   }, []);
@@ -213,6 +262,7 @@ export function CredentialUnlockHost(): ReactNode {
         const written = await unlockCredentials(pw);
         setOpen(false);
         window.dispatchEvent(new CustomEvent(CREDENTIALS_UNLOCKED, { detail: written }));
+        unlockEnded(true);
         push(
           "success",
           written.length > 0
@@ -223,6 +273,7 @@ export function CredentialUnlockHost(): ReactNode {
       onClose={() => {
         declined.current = true;
         setOpen(false);
+        unlockEnded(false);
       }}
     />
   );

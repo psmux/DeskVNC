@@ -54,6 +54,13 @@ memory, the keychain entries DeskVNC can read, and the provider's own files.
   record is split over entries small enough for Windows Credential Manager.
 * While the credential store is locked, or the record is missing, no
   provider is enabled.
+* Nothing is written to the record while the store is locked. Add, change
+  and remove refuse with the store's locked message before their native
+  question. Preferences answers that message with the same master password
+  dialog a locked save raises, sends the change once more after the unlock,
+  and says plainly that nothing changed when the person closes the dialog.
+  A connect that needs a yes to "Use it" while the store is locked fails
+  closed without asking, since a yes that cannot be kept must not sign in.
 
 ### ProviderConfig
 

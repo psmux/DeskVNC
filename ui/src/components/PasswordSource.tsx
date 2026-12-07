@@ -50,8 +50,23 @@ import {
   type VaultRef,
 } from "../lib/secretProviders";
 import { credentialStatus } from "../lib/credentialStore";
+import { withCredentialUnlock } from "./CredentialUnlock";
 import { pickOneFile } from "../lib/tauri";
 import { useToasts } from "../state/ToastContext";
+
+/**
+ * What a change to the password managers says when the encrypted password
+ * file is locked and the person closed the master password dialog. The list
+ * of added password managers is kept in that file, so nothing can change
+ * until it is open.
+ */
+export const STILL_LOCKED =
+  "Saved passwords are locked, so nothing was changed. Unlock them with your master password, then try again.";
+
+/** The sentence of a failure, without the "Error: " a thrown Error adds. */
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 /** Shorter than this and a search would list most of a vault. */
 const MIN_QUERY = 2;
@@ -344,7 +359,7 @@ export function PasswordManagers(): ReactNode {
   }, [any, providers, revoked]);
 
   const fail = (what: string, err: unknown): void => {
-    if (!isCancelled(err)) push("danger", `${what}: ${String(err)}`);
+    if (!isCancelled(err)) push("danger", `${what}: ${message(err)}`);
   };
 
   return (
@@ -420,7 +435,7 @@ export function PasswordManagers(): ReactNode {
                       onClick={() => {
                         // The shell asks first, in a dialog of its own that
                         // says how many saved credentials use it.
-                        void removeSecretProvider(p.id)
+                        void withCredentialUnlock(() => removeSecretProvider(p.id), STILL_LOCKED)
                           .then(() => providersChanged())
                           .catch((err: unknown) => fail(`Could not remove ${p.name}`, err));
                       }}
@@ -446,7 +461,7 @@ export function PasswordManagers(): ReactNode {
                             type="button"
                             className="btn-secondary shrink-0"
                             onClick={() =>
-                              void revokeSecretProviderBinding(b)
+                              void withCredentialUnlock(() => revokeSecretProviderBinding(b), STILL_LOCKED)
                                 .then(() => setRevoked((n) => n + 1))
                                 .catch((err: unknown) => fail("Could not revoke it", err))
                             }
@@ -581,11 +596,15 @@ export function AddProviderDialog({
     setBusy(true);
     setError(null);
     try {
-      await addSecretProvider(chosen.id, program.trim(), idle);
+      // The list of added password managers is kept in the same store as
+      // saved passwords. On a computer with no usable keychain that is the
+      // encrypted file, and while it is locked the person is asked for its
+      // master password here, then the add is sent once more.
+      await withCredentialUnlock(() => addSecretProvider(chosen.id, program.trim(), idle), STILL_LOCKED);
       onAdded(chosen.name);
     } catch (err) {
       // Cancelled in the shell's own dialog: the person said no, that is all.
-      if (!isCancelled(err)) setError(String(err));
+      if (!isCancelled(err)) setError(message(err));
     } finally {
       setBusy(false);
     }

@@ -348,6 +348,11 @@ impl ProviderRegistry {
     /// that was enabled and still is with the same config keeps its session;
     /// every other one is locked and dropped.
     pub fn load(&self, creds: &CredentialStore) -> Result<()> {
+        // Held while the record is read and applied, so an add written
+        // meanwhile (the person adds one the moment the store unlocks, while
+        // the shell reloads) is either in what this reads or applied after
+        // it, never dropped by a read from before it.
+        let _record = self.record.lock();
         let (configs, outcome) = match read_record(creds) {
             Ok(record) => (record.providers, Ok(())),
             Err(Error::Locked) => (Vec::new(), Ok(())),
@@ -1140,6 +1145,33 @@ mod tests {
         assert!(r.registry.enabled().is_empty());
         // Adding again starts the damaged record over.
         r.add();
+        assert_eq!(r.registry.enabled().len(), 1);
+    }
+
+    /// Adding while the encrypted file is locked writes nothing and enables
+    /// nothing. After the unlock the add goes through, and a reload (what the
+    /// shell runs after every unlock) keeps what is in the record.
+    #[test]
+    fn an_add_while_the_store_is_locked_waits_for_the_unlock() {
+        let r = rig();
+        r.creds.lock();
+        r.registry.load(&r.creds).unwrap();
+        let config = ProviderConfig::new("bitwarden", &r.program);
+        assert!(matches!(
+            r.registry.add(config.clone(), &r.creds),
+            Err(Error::Locked)
+        ));
+        assert!(r.registry.enabled().is_empty());
+        assert!(matches!(
+            r.registry.remove("bitwarden", &r.creds),
+            Err(Error::Locked)
+        ));
+
+        r.creds.unlock("master").unwrap();
+        r.registry.load(&r.creds).unwrap();
+        assert!(r.registry.enabled().is_empty());
+        r.registry.add(config, &r.creds).unwrap();
+        r.registry.load(&r.creds).unwrap();
         assert_eq!(r.registry.enabled().len(), 1);
     }
 

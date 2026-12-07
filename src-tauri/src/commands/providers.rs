@@ -194,6 +194,40 @@ fn command_error(e: vnc_store::Error) -> String {
     }
 }
 
+/// Refuses a change to the added password managers while the credential
+/// store is locked, before any native question is asked.
+///
+/// The record of added password managers is kept in the credential store.
+/// On a computer with no usable keychain that is the encrypted file, and
+/// while it is locked nothing can be written to it. The refusal is the
+/// store's own locked message, which the webview knows: it asks for the
+/// master password and sends the change once more after the unlock. Checked
+/// before the confirmation so the person is not asked to confirm twice.
+async fn refuse_while_store_locked(creds: Arc<CredentialStore>) -> Result<(), String> {
+    let locked = tokio::task::spawn_blocking(move || creds.is_locked())
+        .await
+        .map_err(|e| e.to_string())?;
+    if locked {
+        return Err(vnc_store::Error::Locked.to_string());
+    }
+    Ok(())
+}
+
+/// What a connect fails with when a yes to "Use it" could not be kept. While
+/// the credential store is locked that is said plainly, so the person knows
+/// to unlock it; nothing was sent either way.
+fn approval_not_kept(provider: &str, e: &vnc_store::Error) -> String {
+    match e {
+        vnc_store::Error::Locked => symbol(LINK_ERROR, APPROVAL_STORE_LOCKED),
+        other => connect_error(provider, other),
+    }
+}
+
+/// The sentence for an approval that cannot be kept while the encrypted
+/// password file is locked. The webview shows it with ", then reconnect."
+const APPROVAL_STORE_LOCKED: &str =
+    "the approval cannot be kept while the password file is locked; unlock it with your master password";
+
 async fn run<T, F>(f: F) -> Result<T, String>
 where
     F: FnOnce() -> vnc_store::Result<T> + Send + 'static,
@@ -499,6 +533,7 @@ pub async fn add_secret_provider(
         .enabled()
         .into_iter()
         .find(|p| p.id == entry.id);
+    refuse_while_store_locked(state.credentials.clone()).await?;
     let ask = add_question(entry.name, existing.as_ref(), &path, idle_lock_minutes);
     if !confirm(
         &app,
@@ -623,6 +658,7 @@ pub async fn remove_secret_provider(
     require_main(window.label())?;
     let entry = vnc_store::catalog_entry(&provider)
         .ok_or_else(|| format!("this version knows no password manager called {provider:?}"))?;
+    refuse_while_store_locked(state.credentials.clone()).await?;
     let store = state.store.clone();
     let id = entry.id;
     let using = super::blocking(move || {
@@ -1332,6 +1368,17 @@ pub(crate) async fn resolve_link(
             ),
         ));
     };
+    // A yes could not be kept while the store is locked, and a yes that is
+    // not kept must not sign in, so the person is not asked at all.
+    let locked = {
+        let creds = creds.clone();
+        tokio::task::spawn_blocking(move || creds.is_locked())
+            .await
+            .map_err(|e| symbol(LINK_ERROR, e))?
+    };
+    if locked {
+        return Err(approval_not_kept(&ask.provider, &vnc_store::Error::Locked));
+    }
     if !person.approve(&ask).await.unwrap_or(false) {
         return Err(provider_symbol(
             PROVIDER_BINDING_REFUSED,
@@ -1346,18 +1393,20 @@ pub(crate) async fn resolve_link(
     // Yes, in a native dialog: remember it, then resolve again, which now
     // finds the approval. A failure to remember fails the connect.
     let again = tokio::task::spawn_blocking(move || {
-        registry.approve_binding(
-            &ask.provider,
-            &ask.item_id,
-            &ask.address,
-            ask.port,
-            ask.via.as_ref(),
-            &creds,
-        )?;
-        registry.resolve_for_host(&item, &dialed, who, &creds)
+        registry
+            .approve_binding(
+                &ask.provider,
+                &ask.item_id,
+                &ask.address,
+                ask.port,
+                ask.via.as_ref(),
+                &creds,
+            )
+            .map_err(|e| approval_not_kept(&ask.provider, &e))?;
+        Ok(registry.resolve_for_host(&item, &dialed, who, &creds))
     })
     .await
-    .map_err(|e| symbol(LINK_ERROR, e))?;
+    .map_err(|e| symbol(LINK_ERROR, e))??;
     match again {
         Ok(Resolution::Login(login)) => Ok(login.into_stored(kind)),
         Ok(Resolution::NeedsApproval { .. }) => Err(symbol(
@@ -1939,6 +1988,67 @@ mod tests {
             .await
             .unwrap();
         assert!(again.asked.lock().is_empty());
+    }
+
+    /// A connect that needs a yes while the credential store is locked fails
+    /// closed: the person is not asked, nothing is remembered and no login
+    /// comes back, and the message says to unlock with the master password.
+    #[tokio::test]
+    async fn an_approval_while_the_store_is_locked_fails_closed() {
+        let rig = rig(true, &["rdp://srv.example"]);
+        let other = tempfile::tempdir().unwrap();
+        let locked = Arc::new(CredentialStore::new_with_file_backend(
+            other.path().to_path_buf(),
+        ));
+        assert!(locked.is_locked());
+        let person = Person {
+            answer: true,
+            ..Default::default()
+        };
+        let err = resolve_link(
+            rig.registry.clone(),
+            locked.clone(),
+            item(),
+            dialed("evil.example", 3389),
+            Some(&person),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.starts_with("password-manager-link: "), "{err}");
+        assert!(err.contains("is locked; unlock it with your master password"), "{err}");
+        assert!(person.asked.lock().is_empty());
+        assert!(rig.registry.bindings(&rig.creds).unwrap().is_empty());
+    }
+
+    /// A yes that could not be written because the store locked is said
+    /// plainly; every other failure keeps its own symbol.
+    #[test]
+    fn an_approval_not_kept_says_why() {
+        let locked = approval_not_kept("bitwarden", &vnc_store::Error::Locked);
+        assert_eq!(locked, format!("{LINK_ERROR}: {APPROVAL_STORE_LOCKED}"));
+        let removed = approval_not_kept(
+            "bitwarden",
+            &vnc_store::Error::ProviderNotEnabled {
+                provider: "Bitwarden".into(),
+            },
+        );
+        assert!(removed.starts_with("provider-removed:bitwarden "), "{removed}");
+    }
+
+    /// Adding or removing while the store is locked is refused with the
+    /// store's own message, which the webview answers with the master
+    /// password prompt, and is let through once it is open.
+    #[tokio::test]
+    async fn a_change_waits_for_the_store_to_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = Arc::new(CredentialStore::new_with_file_backend(
+            dir.path().to_path_buf(),
+        ));
+        let err = refuse_while_store_locked(creds.clone()).await.unwrap_err();
+        assert_eq!(err, vnc_store::Error::Locked.to_string());
+        assert!(err.contains("credential store is locked"), "{err}");
+        creds.unlock("master").unwrap();
+        refuse_while_store_locked(creds).await.unwrap();
     }
 
     /// An agent's connect never shows a dialog and never opens the unlock

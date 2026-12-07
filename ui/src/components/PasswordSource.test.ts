@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, createElement, useEffect, useState, type ReactNode } from "react";
+import { Fragment, act, createElement, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 
@@ -32,6 +32,7 @@ const { Dialog, claimEscape, escapeIsForModal, useModalLayer, usePanelEscape } =
   "./primitives"
 );
 const { resetProvidersForTests } = await import("../lib/providerStore");
+const { CredentialUnlockHost } = await import("./CredentialUnlock");
 const { ToastProvider } = await import("../state/ToastContext");
 
 let root: Root | null = null;
@@ -249,6 +250,121 @@ describe("adding a password manager", () => {
     expect(parseIdleMinutes("1441")).toBeNull();
     expect(parseIdleMinutes("1.5")).toBeNull();
     expect(parseIdleMinutes(" 15 ")).toBe(15);
+  });
+});
+
+// ------------------------------------------------------------ store locked
+
+describe("changing password managers while saved passwords are locked", () => {
+  const LOCKED = "credential store is locked; unlock it with the master password first";
+  let storeLocked = false;
+
+  beforeEach(() => {
+    // Open when the window starts, so the host does not ask on its own; it
+    // turns out locked when the change is written, as on a computer whose
+    // keychain read fine and then refused the write.
+    storeLocked = false;
+    answers.credential_status = () => ({
+      backend: storeLocked ? "Locked" : "EncryptedFile",
+      vaultExists: true,
+      parkedSaves: 0,
+    });
+    answers.unlock_credentials = () => {
+      storeLocked = false;
+      return [];
+    };
+    answers.secret_providers = () => [];
+    answers.secret_provider_catalog = () => [{ id: "bitwarden", name: "Bitwarden" }];
+    answers.detect_secret_provider_program = () => "/usr/local/bin/bw";
+    answers.add_secret_provider = () => {
+      if (storeLocked) throw LOCKED;
+      return null;
+    };
+  });
+
+  function mountWithHost(): void {
+    mount(createElement(Fragment, null, createElement(CredentialUnlockHost), createElement(PasswordManagers)));
+  }
+
+  function addDialog(): Element | null {
+    return document.querySelector('[role="dialog"][aria-label="Add a password manager"]');
+  }
+
+  function unlockDialog(): Element | null {
+    return document.querySelector('[role="dialog"][aria-label="Unlock saved passwords"]');
+  }
+
+  async function pressAdd(): Promise<void> {
+    mountWithHost();
+    await flush();
+    act(() => button("Add").click());
+    await flush();
+    const bitwarden = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+      (x) => x.textContent?.trim() === "Bitwarden",
+    )!;
+    act(() => bitwarden.click());
+    await flush();
+    storeLocked = true;
+    act(() => button("Add", addDialog()!).click());
+    await flush();
+  }
+
+  function adds(): number {
+    return commands().filter((c) => c === "add_secret_provider").length;
+  }
+
+  it("asks for the master password, then adds once it is unlocked", async () => {
+    await pressAdd();
+    expect(unlockDialog()).not.toBeNull();
+    // The shell's sentence is not shown.
+    expect(document.body.textContent).not.toContain(LOCKED);
+    expect(adds()).toBe(1);
+
+    const [pw] = [...unlockDialog()!.querySelectorAll<HTMLInputElement>("input[type=password]")];
+    typeInto(pw, "the master password");
+    await act(async () => button("Unlock", unlockDialog()!).click());
+    await flush();
+
+    expect(calls.find((c) => c.cmd === "unlock_credentials")?.args).toEqual({
+      masterPassword: "the master password",
+    });
+    expect(adds()).toBe(2);
+    expect(unlockDialog()).toBeNull();
+    expect(addDialog()).toBeNull();
+  });
+
+  it("says so plainly and sends nothing more when the master password dialog is closed", async () => {
+    await pressAdd();
+    act(() => button("Not now", unlockDialog()!).click());
+    await flush();
+    expect(unlockDialog()).toBeNull();
+    expect(adds()).toBe(1);
+    const alert = addDialog()!.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(alert).toContain("Saved passwords are locked, so nothing was changed.");
+    expect(alert).not.toContain("Error:");
+    expect(alert).not.toContain(LOCKED);
+  });
+
+  it("asks for the master password before a removal too, then removes", async () => {
+    answers.secret_providers = () => [
+      { id: "bitwarden", name: "Bitwarden", state: "locked", account: null, detail: null, idleLockMinutes: 15 },
+    ];
+    answers.secret_provider_bindings = () => [];
+    answers.remove_secret_provider = () => {
+      if (storeLocked) throw LOCKED;
+      return null;
+    };
+    mountWithHost();
+    await flush();
+    storeLocked = true;
+    act(() => button("Remove").click());
+    await flush();
+    expect(unlockDialog()).not.toBeNull();
+    const [pw] = [...unlockDialog()!.querySelectorAll<HTMLInputElement>("input[type=password]")];
+    typeInto(pw, "the master password");
+    await act(async () => button("Unlock", unlockDialog()!).click());
+    await flush();
+    expect(commands().filter((c) => c === "remove_secret_provider").length).toBe(2);
   });
 });
 
