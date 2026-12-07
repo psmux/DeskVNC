@@ -689,7 +689,9 @@ fn read_record(slots: &impl RecordSlots, name: &str) -> Result<Option<Zeroizing<
             .ok_or_else(|| Error::MalformedCredentialFile("a record is missing a piece".into()))?;
         value.push_str(&piece);
         if value.len() > MAX_RECORD_BYTES {
-            return Err(Error::MalformedCredentialFile("a record is too long".into()));
+            return Err(Error::MalformedCredentialFile(
+                "a record is too long".into(),
+            ));
         }
     }
     Ok(Some(value))
@@ -1317,7 +1319,11 @@ mod tests {
         let reopened = file_store(dir.path());
         reopened.unlock("pw").unwrap();
         assert_eq!(
-            reopened.load_record("providers").unwrap().as_deref().map(String::as_str),
+            reopened
+                .load_record("providers")
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
             Some(r#"{"v":1}"#)
         );
         assert!(reopened.load("host-1").unwrap().is_some());
@@ -1342,7 +1348,11 @@ mod tests {
         assert!(matches!(store.load(&account), Err(Error::InvalidData(_))));
         assert!(matches!(store.delete(&account), Err(Error::InvalidData(_))));
         assert_eq!(
-            store.load_record("providers").unwrap().as_deref().map(String::as_str),
+            store
+                .load_record("providers")
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
             Some("kept")
         );
         for bad in ["", "Providers", "a b", "x:y", "../x", &"a".repeat(65)] {
@@ -1395,7 +1405,10 @@ mod tests {
         write_record(&slots, "providers", "short").unwrap();
         assert_eq!(slots.map.lock().len(), 2);
         assert_eq!(
-            read_record(&slots, "providers").unwrap().as_deref().map(String::as_str),
+            read_record(&slots, "providers")
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
             Some("short")
         );
         remove_record(&slots, "providers").unwrap();
@@ -1410,7 +1423,10 @@ mod tests {
         write_record(&slots, "providers", &old).unwrap();
         *slots.writes_left.lock() = Some(1);
         assert!(write_record(&slots, "providers", &"n".repeat(5000)).is_err());
-        assert_eq!(read_record(&slots, "providers").unwrap().unwrap().as_str(), old);
+        assert_eq!(
+            read_record(&slots, "providers").unwrap().unwrap().as_str(),
+            old
+        );
     }
 
     #[test]
@@ -1430,10 +1446,10 @@ mod tests {
             assert!(read_record(&slots, "providers").is_err(), "{header}");
         }
         // A header naming a piece that is not there.
-        slots
-            .map
-            .lock()
-            .insert(format!("{RECORD_ACCOUNT_PREFIX}providers"), "dvrec1 ab 1".into());
+        slots.map.lock().insert(
+            format!("{RECORD_ACCOUNT_PREFIX}providers"),
+            "dvrec1 ab 1".into(),
+        );
         assert!(read_record(&slots, "providers").is_err());
     }
 }

@@ -25,8 +25,8 @@ use remote_core::ProtocolKind;
 
 use super::bitwarden;
 use super::{
-    address_key, bare_address, rank_near, same_host, ProviderStatus, SecretProvider,
-    UnlockInput, UnlockPrompt, VaultItem, VaultLogin, VaultNear, VaultRef, VaultTarget,
+    address_key, bare_address, rank_near, same_host, ProviderStatus, SecretProvider, UnlockInput,
+    UnlockPrompt, VaultItem, VaultLogin, VaultNear, VaultRef, VaultTarget,
 };
 use crate::{CredentialStore, Error, Result};
 
@@ -591,8 +591,8 @@ impl ProviderRegistry {
         port: u16,
         creds: &CredentialStore,
     ) -> Result<()> {
-        let entry = catalog_entry(provider)
-            .ok_or_else(|| Error::UnknownProvider(provider.to_string()))?;
+        let entry =
+            catalog_entry(provider).ok_or_else(|| Error::UnknownProvider(provider.to_string()))?;
         self.get(entry.id)?;
         if !(entry.valid_item_id)(item_id) {
             return Err(not_an_item_id(entry));
@@ -752,7 +752,9 @@ fn read_record(creds: &CredentialStore) -> Result<ProvidersRecord> {
         return Ok(ProvidersRecord::default());
     };
     serde_json::from_str(&text).map_err(|e| {
-        Error::InvalidData(format!("the password manager record could not be read: {e}"))
+        Error::InvalidData(format!(
+            "the password manager record could not be read: {e}"
+        ))
     })
 }
 
@@ -770,8 +772,7 @@ fn read_for_write(creds: &CredentialStore) -> Result<ProvidersRecord> {
     };
     if record.v > RECORD_VERSION {
         return Err(Error::InvalidData(
-            "password managers were set up by a newer version of DeskVNC; change them there"
-                .into(),
+            "password managers were set up by a newer version of DeskVNC; change them there".into(),
         ));
     }
     Ok(record)
@@ -962,8 +963,10 @@ mod tests {
         for result in [
             r.registry.status("bitwarden").map(|_| ()),
             r.registry.unlock_prompt("bitwarden").map(|_| ()),
-            r.registry
-                .unlock("bitwarden", &UnlockInput::new().with("master-password", "pw")),
+            r.registry.unlock(
+                "bitwarden",
+                &UnlockInput::new().with("master-password", "pw"),
+            ),
             r.registry.lock("bitwarden"),
             r.registry.search("bitwarden", "desk", None).map(|_| ()),
             r.registry
@@ -1036,7 +1039,10 @@ mod tests {
                 ..ProviderConfig::new("bitwarden", &r.program)
             },
         ] {
-            assert!(r.registry.add(config.clone(), &r.creds).is_err(), "{config:?}");
+            assert!(
+                r.registry.add(config.clone(), &r.creds).is_err(),
+                "{config:?}"
+            );
         }
         assert!(r.creds.load_record(PROVIDERS_RECORD).unwrap().is_none());
         assert!(r.registry.enabled().is_empty());
@@ -1178,7 +1184,10 @@ mod tests {
         let fresh = registry_for(&r.clock, &r.runs, &r.uris);
         fresh.load(&r.creds).unwrap();
         fresh
-            .unlock("bitwarden", &UnlockInput::new().with("master-password", "pw"))
+            .unlock(
+                "bitwarden",
+                &UnlockInput::new().with("master-password", "pw"),
+            )
             .unwrap();
         let resolve = |item: &VaultRef, address: &str, port: u16| {
             fresh
@@ -1375,10 +1384,7 @@ mod tests {
         let r = rig();
         r.add();
         r.unlock();
-        assert!(r
-            .registry
-            .unlock("bitwarden", &UnlockInput::new())
-            .is_err());
+        assert!(r.registry.unlock("bitwarden", &UnlockInput::new()).is_err());
         assert!(r.session_is_held());
     }
 }

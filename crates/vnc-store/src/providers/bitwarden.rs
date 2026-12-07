@@ -1116,10 +1116,7 @@ mod tests {
         let printed: Vec<&str> = out.stdout.lines().collect();
         assert!(printed.contains(&"HOME=/home/me"), "{printed:?}");
         assert!(printed.contains(&"BW_SESSION=ours"), "{printed:?}");
-        assert!(
-            !out.stdout.contains("exported-before-start"),
-            "{printed:?}"
-        );
+        assert!(!out.stdout.contains("exported-before-start"), "{printed:?}");
         assert!(!out.stdout.contains("NODE_OPTIONS"), "{printed:?}");
     }
 

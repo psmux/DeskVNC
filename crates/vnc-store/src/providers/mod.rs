@@ -31,9 +31,7 @@ use std::collections::HashMap;
 use remote_core::ProtocolKind;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{
-    normalize_address, CredentialKind, HostProfile, Result, Store, StoredCredentials,
-};
+use crate::{normalize_address, CredentialKind, HostProfile, Result, Store, StoredCredentials};
 
 pub use bitwarden::{Bitwarden, BwOutput, BwRunner};
 pub use registry::{

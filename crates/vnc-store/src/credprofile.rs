@@ -1049,7 +1049,10 @@ mod tests {
             ..saved.clone()
         };
         assert!(save_credential_profile(&store, &creds, &moved, None).is_err());
-        assert_eq!(store.get_credential(&saved.id).unwrap(), Some(saved.clone()));
+        assert_eq!(
+            store.get_credential(&saved.id).unwrap(),
+            Some(saved.clone())
+        );
         assert_eq!(secret_of(&creds, &saved.id).as_deref(), Some("pw"));
     }
 
