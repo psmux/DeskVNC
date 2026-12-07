@@ -44,8 +44,10 @@ export function ProviderUnlockWindow({
   /** Called after a successful unlock, and on Cancel. Closes the window. */
   onDone?: () => void | Promise<void>;
 }): ReactNode {
-  const name = providerName(provider);
   const [prompt, setPrompt] = useState<UnlockPrompt | null>(null);
+  // The shell names the provider in its prompt; the built in table is only
+  // for the moment before that answer arrives.
+  const name = prompt?.name ?? providerName(provider);
   const [values, setValues] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

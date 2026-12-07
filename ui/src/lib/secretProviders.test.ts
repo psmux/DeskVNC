@@ -7,6 +7,7 @@ import {
   isCancelled,
   isProviderLockedError,
   itemLabel,
+  providerIdFromError,
   unlockWindowProvider,
   vaultRefFromItem,
   windowKind,
@@ -134,6 +135,14 @@ describe("the shell's symbols", () => {
     expect(isProviderLockedError("provider-locked: Bitwarden is locked")).toBe(true);
     expect(isProviderLockedError(new Error("provider-locked"))).toBe(true);
     expect(isProviderLockedError("provider-binding-refused")).toBe(false);
+  });
+
+  it("reads the provider id the shell puts after a connect symbol", () => {
+    expect(providerIdFromError("provider-locked:bitwarden Bitwarden is locked")).toBe("bitwarden");
+    expect(providerIdFromError(new Error("provider-binding-refused:bitwarden not allowed"))).toBe("bitwarden");
+    expect(providerIdFromError("provider-removed:unknown gone")).toBeNull();
+    expect(providerIdFromError("provider-locked: Bitwarden is locked")).toBeNull();
+    expect(providerIdFromError("connection refused")).toBeNull();
   });
 
   it("treats a cancelled native confirmation as a quiet no", () => {

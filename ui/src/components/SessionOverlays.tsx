@@ -18,6 +18,7 @@ import {
   opensSecuritySettings,
   retriesWithoutPrompt,
 } from "../lib/diagnose";
+import { providerIdFromError, requestSecretProviderUnlock } from "../lib/secretProviders";
 import { safeListen } from "../lib/tauri";
 import { SECRET_PROVIDERS_CHANGED } from "../lib/providerStore";
 import type { SessionState } from "../lib/types";
@@ -180,6 +181,11 @@ export function DisconnectedOverlay({
   // (`authFailure` is false for it).
   const retryable = canRetry || authFailure || retriesWithoutPrompt(text);
   const unlock = needsProviderUnlock(text);
+  // The shell names the locked provider, so "Unlock and retry" can open its
+  // unlock window directly; the retry then happens on the unlock, below. An
+  // older shell that sends no id gets the plain reconnect, which has Rust
+  // open the window again.
+  const lockedProvider = unlock ? providerIdFromError(text) : null;
   const reconnectRef = useRef(onReconnect);
   reconnectRef.current = onReconnect;
 
@@ -265,7 +271,13 @@ export function DisconnectedOverlay({
               type="button"
               data-autofocus
               className="btn-primary"
-              onClick={() => onReconnect(authFailure ? { reprompt: true } : undefined)}
+              onClick={() => {
+                if (lockedProvider) {
+                  void requestSecretProviderUnlock(lockedProvider).catch(() => onReconnect());
+                  return;
+                }
+                onReconnect(authFailure ? { reprompt: true } : undefined);
+              }}
             >
               {/* A reconnect that still finds it locked has the shell open the unlock window again. */}
               {unlock ? "Unlock and retry" : "Reconnect"}

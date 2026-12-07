@@ -89,6 +89,13 @@ const FIELDS = {
 };
 
 describe("the unlock window", () => {
+  it("names the provider the way the shell's prompt does", async () => {
+    answers.secret_provider_unlock_prompt = () => ({ ...FIELDS, name: "Bitwarden (work)" });
+    mount(createElement(ProviderUnlockWindow, { provider: "bitwarden", onDone: () => undefined }));
+    await flush();
+    expect(document.body.textContent).toContain("Unlock Bitwarden (work)");
+  });
+
   it("renders the provider's fields, a secret one as a password box", async () => {
     answers.secret_provider_unlock_prompt = () => FIELDS;
     mount(createElement(ProviderUnlockWindow, { provider: "bitwarden", onDone: () => undefined }));
@@ -217,6 +224,20 @@ describe("a session that found the vault locked", () => {
     // A plain reconnect: the vault link is used again, nothing is prompted.
     expect(reconnect.mock.calls[0][0]).toBeUndefined();
     expect(calls.map((c) => c.cmd)).not.toContain("unlock_secret_provider");
+  });
+
+  it("opens the named provider's unlock window when the shell names it", async () => {
+    answers.request_secret_provider_unlock = () => undefined;
+    const reconnect = vi.fn();
+    mount(overlay("provider-locked:bitwarden Bitwarden is locked; unlock it to use the passwords it holds", reconnect));
+    await flush();
+    act(() => button("Unlock and retry").click());
+    await flush();
+    const asked = calls.filter((c) => c.cmd === "request_secret_provider_unlock");
+    expect(asked).toHaveLength(1);
+    expect(asked[0].args).toEqual({ provider: "bitwarden" });
+    // The retry waits for the unlock instead of failing on a still locked vault.
+    expect(reconnect).not.toHaveBeenCalled();
   });
 
   it("retries by itself, once, when the provider is unlocked in its window", async () => {

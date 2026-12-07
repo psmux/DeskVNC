@@ -61,7 +61,9 @@ export interface UnlockField {
 }
 
 /** What the unlock window asks for: fields, or nothing because the provider's own app asks. */
-export type UnlockPrompt = { kind: "delegated" } | { kind: "fields"; fields: UnlockField[] };
+export type UnlockPrompt =
+  | { name?: string; kind: "delegated" }
+  | { name?: string; kind: "fields"; fields: UnlockField[] };
 
 /** Mirrors `vnc_store::VaultRef`: which item a saved credential signs in with. */
 export interface VaultRef {
@@ -294,6 +296,18 @@ export function describeProvider(p: ProviderInfo): string {
 /** How an item reads in the picker: its name, and who it signs in as. */
 export function itemLabel(item: Pick<VaultItem, "name" | "username">): string {
   return item.username ? `${item.name} (${item.username})` : item.name;
+}
+
+/**
+ * The provider a connect failure names, from the shell's
+ * `provider-locked:<id> sentence` form (also used for
+ * `provider-binding-refused` and `provider-removed`). The shell keeps the id
+ * to `a-z0-9-`; anything else, or `unknown`, gives null.
+ */
+export function providerIdFromError(err: unknown): string | null {
+  const m = /provider-(?:locked|binding-refused|removed):([a-z0-9-]+)/.exec(String(err));
+  if (!m || m[1] === "unknown") return null;
+  return m[1];
 }
 
 /** A search or connect that found the provider locked. */
