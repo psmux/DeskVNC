@@ -234,9 +234,10 @@ jobs:
           [ -x "$android/gradlew" ] && (cd "$android" && ./gradlew --stop) || true
           rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
           if [ -f "$RUNNER_TEMP/gradle-build-start" ] && [ -d ~/.gradle/caches/modules-2/files-2.1 ]; then
-            n=$(find ~/.gradle/caches/modules-2/files-2.1 -type f -newer "$RUNNER_TEMP/gradle-build-start" | wc -l)
-            echo "Files Gradle downloaded in this run: $n"
-            find ~/.gradle/caches/modules-2/files-2.1 -type f -newer "$RUNNER_TEMP/gradle-build-start" | head -n 20
+            new="$RUNNER_TEMP/gradle-downloads.txt"
+            find ~/.gradle/caches/modules-2/files-2.1 -type f -newer "$RUNNER_TEMP/gradle-build-start" > "$new"
+            echo "Files Gradle downloaded in this run: $(wc -l < "$new")"
+            sed -n '1,20p' "$new"
           fi
 
       - name: Collect the build outputs
