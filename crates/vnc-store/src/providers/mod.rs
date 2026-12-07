@@ -521,7 +521,8 @@ mod tests {
         VaultLogin {
             username: user.map(str::to_string),
             password: password.map(str::to_string),
-            ..Default::default()
+            name: String::new(),
+            targets: Vec::new(),
         }
     }
 
