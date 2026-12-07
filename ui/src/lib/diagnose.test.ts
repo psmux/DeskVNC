@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diagnose, isAuthFailure, retriesWithoutPrompt } from "./diagnose";
+import { diagnose, isAuthFailure, needsProviderUnlock, providerSymbol, retriesWithoutPrompt } from "./diagnose";
 
 describe("a host linked to a password manager item that could not be fetched", () => {
   // `commands::providers::LINK_ERROR` followed by the text of the
@@ -37,6 +37,48 @@ describe("a host linked to a password manager item that could not be fetched", (
 
   it("is found inside a longer reason, in any case", () => {
     expect(retriesWithoutPrompt(`SSH: Password-Manager-Link: ${GONE.slice(23)}`)).toBe(true);
+  });
+});
+
+describe("the password manager symbols", () => {
+  it("says the vault is locked and offers Unlock and retry", () => {
+    const reason = "provider-locked: Bitwarden is locked; unlock it to use the passwords it holds";
+    expect(providerSymbol(reason)).toBe("provider-locked");
+    expect(needsProviderUnlock(reason)).toBe(true);
+    expect(diagnose(reason)).toBe(
+      "This computer signs in with a login kept in a password manager, and the password manager is locked. Unlock it, then retry.",
+    );
+  });
+
+  it("explains a login that is not meant for this address, and is not a refused port", () => {
+    const said = diagnose("provider-binding-refused");
+    expect(said).not.toContain("nothing is listening");
+    expect(said).toContain("was not used");
+    expect(said).toContain("allow it when asked");
+    expect(needsProviderUnlock("provider-binding-refused")).toBe(false);
+  });
+
+  it("says where to add a removed or missing provider again", () => {
+    expect(diagnose("provider-removed")).toContain("removed from DeskVNC");
+    expect(diagnose("provider-not-enabled")).toContain("Preferences, Security, Password managers");
+  });
+
+  it("never reads one as a rejected password, and always offers to retry without a prompt", () => {
+    for (const reason of [
+      "provider-locked",
+      "provider-binding-refused",
+      "provider-removed: the password it held is gone",
+      "provider-not-enabled",
+    ]) {
+      expect(diagnose(reason), reason).not.toContain("Incorrect password");
+      expect(isAuthFailure(reason), reason).toBe(false);
+      expect(retriesWithoutPrompt(reason), reason).toBe(true);
+    }
+  });
+
+  it("knows nothing of reasons without a symbol", () => {
+    expect(providerSymbol("connection refused")).toBeNull();
+    expect(needsProviderUnlock("ssh authentication failed")).toBe(false);
   });
 });
 

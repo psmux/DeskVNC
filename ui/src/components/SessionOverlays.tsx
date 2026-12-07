@@ -185,8 +185,8 @@ export function DisconnectedOverlay({
 
   // The vault was locked. When a person started the connect, the shell has
   // already opened the password manager's own unlock window; once it reports
-  // a change (the unlock), try again by itself, once. The master password is
-  // never asked for in this window.
+  // a change (the unlock), try again by itself, once. Nothing secret is
+  // asked for in this window.
   useEffect(() => {
     if (!unlock) return;
     let done = false;

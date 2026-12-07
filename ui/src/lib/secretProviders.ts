@@ -127,6 +127,18 @@ export function inMainWindow(search: string = window.location.search): boolean {
   return !q.has("sessionId") && !q.has(PROVIDER_UNLOCK_PARAM);
 }
 
+/**
+ * Which kind of window this page is: a session window, a password manager's
+ * unlock window, or the main window. A `providerUnlock` parameter with a bad
+ * id is still an unlock window (one that shows nothing), never the main one.
+ */
+export function windowKind(search: string = window.location.search): "session" | "unlock" | "main" {
+  const q = new URLSearchParams(search);
+  if (q.has("sessionId")) return "session";
+  if (q.has(PROVIDER_UNLOCK_PARAM)) return "unlock";
+  return "main";
+}
+
 /** The providers the person added. [] when there are none, and then the shell starts nothing. */
 export function secretProviders(): Promise<ProviderInfo[]> {
   return safeInvoke<ProviderInfo[]>("secret_providers", undefined, []);

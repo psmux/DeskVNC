@@ -3,7 +3,7 @@ import { SettingsProvider, useSettings } from "./state/SettingsContext";
 import { ToastProvider, useToasts } from "./state/ToastContext";
 import { CredentialUnlockHost } from "./components/CredentialUnlock";
 import { ProviderUnlockWindow } from "./components/ProviderUnlockWindow";
-import { inMainWindow, unlockWindowProvider } from "./lib/secretProviders";
+import { unlockWindowProvider, windowKind } from "./lib/secretProviders";
 import { HostsProvider, useHosts } from "./state/HostsContext";
 import { DiscoveryProvider } from "./state/DiscoveryContext";
 import { SessionsProvider } from "./state/SessionsContext";
@@ -96,7 +96,7 @@ export default function App(): ReactNode {
   // A malformed id still makes this an unlock window, just an empty one,
   // never the main window.
   const unlockProvider = useMemo(() => unlockWindowProvider(), []);
-  const isUnlockWindow = useMemo(() => !inMainWindow() && !isSession, [isSession]);
+  const isUnlockWindow = useMemo(() => windowKind() === "unlock", []);
   if (isUnlockWindow) {
     return unlockProvider ? (
       <SettingsProvider>
