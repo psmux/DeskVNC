@@ -158,6 +158,13 @@ describe("the shell's symbols", () => {
     );
     expect(describeProvider(provider({ state: "ready", idleLockMinutes: 1 }))).toContain("after a minute unused");
   });
+
+  it("does not promise an unlocked provider signs in everywhere without asking", () => {
+    const said = describeProvider(provider({ state: "ready" }));
+    expect(said).toContain("on the computers its item's links name");
+    expect(said).toContain("asks first anywhere else");
+    expect(said).not.toContain("Saved credentials kept in it sign in without asking.");
+  });
 });
 
 describe("which window this is", () => {

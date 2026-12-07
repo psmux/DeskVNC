@@ -44,7 +44,7 @@ import { portOnProtocolChange, portWasTouched, vncTakesUsername } from "../lib/h
 import { parseConnectTarget } from "../lib/address";
 import { addressFromItem, type VaultItem, type VaultNear, type VaultRef } from "../lib/secretProviders";
 import { providerName } from "../lib/providerStore";
-import { VaultItemPicker, useProviders } from "./PasswordSource";
+import { VaultItemPicker, useAddedProviderIds, useProviders } from "./PasswordSource";
 import {
   blankSavedCredential,
   credentialFits,
@@ -405,6 +405,9 @@ export function HostDialog({
   // switched to a protocol it does not fit. Said under the picker.
   // Only once the list has arrived, so a slow answer is not a deletion.
   const staleLink = loaded && Boolean(d.credentialId) && !linked;
+  // Asked only for a credential kept in a password manager, to say when
+  // that password manager was removed.
+  const addedProviders = useAddedProviderIds(Boolean(linked?.vault));
 
   /**
    * Switching protocol reorganises the form, so it also has to move the port,
@@ -592,7 +595,7 @@ export function HostDialog({
             label={t("Credential")}
             hint={
               linked
-                ? `${describeCredential(linked)} ${t("Changing {name} changes it for every host that uses it.", { name: linked.name })}`
+                ? `${describeCredential(linked, addedProviders)} ${t("Changing {name} changes it for every host that uses it.", { name: linked.name })}`
                 : staleLink
                   ? t("The saved credential this host used is gone or does not work with this protocol. Pick another, or enter one for this host.")
                   : offered.length === 0

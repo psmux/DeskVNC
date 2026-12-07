@@ -632,6 +632,8 @@
   "Show the remote pointer": "显示远程指针",
   "Show/Hide Toolbar": "显示/隐藏工具栏",
   "Sign in with": "登录方式",
+  "Signed in with a {provider} item, but {provider} was removed from DeskVNC. Edit it to choose again, or keep the login in DeskVNC.": "曾使用一个 {provider} 条目登录，但 {provider} 已从 DeskVNC 中移除。请编辑它重新选择，或将登录信息保存在 DeskVNC 中。",
+  "Signed in with the {provider} item {item}, but {provider} was removed from DeskVNC. Edit it to choose again, or keep the login in DeskVNC.": "曾使用 {provider} 条目 {item} 登录，但 {provider} 已从 DeskVNC 中移除。请编辑它重新选择，或将登录信息保存在 DeskVNC 中。",
   "Signs in as the same user as this computer with the key {key}.": "以与本机相同的用户，使用密钥 {key} 登录。",
   "Signs in as {user} and asks for the password when you connect.": "以 {user} 登录，连接时询问密码。",
   "Signs in as {user} with its saved password.": "以 {user} 登录，使用已保存的密码。",

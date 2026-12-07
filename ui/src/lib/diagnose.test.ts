@@ -54,7 +54,8 @@ describe("the password manager symbols", () => {
     const said = diagnose("provider-binding-refused");
     expect(said).not.toContain("nothing is listening");
     expect(said).toContain("was not used");
-    expect(said).toContain("allow it when asked");
+    expect(said).toContain("connect again and choose Use it when asked");
+    expect(said).not.toContain("by hand");
     expect(needsProviderUnlock("provider-binding-refused")).toBe(false);
   });
 

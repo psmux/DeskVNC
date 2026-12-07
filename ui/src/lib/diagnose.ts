@@ -109,8 +109,9 @@ function diagnoseProvider(symbol: ProviderSymbol, text: string): string {
     case "provider-binding-refused":
       return (
         "The password manager login was not used. Its links do not name this " +
-        "address, and it was not allowed for this computer. Connect by hand and " +
-        "allow it when asked, or choose another login in the saved credential."
+        "address, and it was not allowed for this computer. To use it here, " +
+        "connect again and choose Use it when asked. Or pick another login for " +
+        "the saved credential."
       );
     case "provider-removed":
       return (

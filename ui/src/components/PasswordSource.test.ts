@@ -25,7 +25,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-const { PasswordManagers, parseIdleMinutes, bindingTarget } = await import("./PasswordSource");
+const { PasswordManagers, parseIdleMinutes, bindingTarget, useAddedProviderIds } = await import("./PasswordSource");
 const { HostDialog, SavedCredentialDialog, draftFromHost } = await import("./HostDialog");
 const { blankSavedCredential } = await import("../lib/savedCredentials");
 const { Dialog, claimEscape, escapeIsForModal, useModalLayer, usePanelEscape } = await import(
@@ -121,6 +121,7 @@ describe("with no password manager added", () => {
     expect(maybeButton("Unlock")).toBeUndefined();
     expect(maybeButton("Lock")).toBeUndefined();
     expect(maybeButton("Remove")).toBeUndefined();
+    expect(maybeButton("Change")).toBeUndefined();
     // No catalog, no status, no bindings, no program detection, no search.
     expect(new Set(commands())).toEqual(new Set(["secret_providers"]));
   });
@@ -326,8 +327,113 @@ describe("a password manager that was added", () => {
     expect(commands().filter((c) => c === "secret_providers").length).toBeGreaterThan(before);
   });
 
+  it("changes its program and auto lock time in the same form, filled in, through the shell's Change", async () => {
+    answers.secret_providers = () => [
+      {
+        id: "bitwarden",
+        name: "Bitwarden",
+        state: "locked",
+        account: null,
+        detail: null,
+        idleLockMinutes: 15,
+        program: "/opt/bw/bw",
+      },
+    ];
+    answers.add_secret_provider = () => null;
+    mount(createElement(PasswordManagers));
+    await flush();
+    act(() => button("Change").click());
+    await flush();
+    const dialog = document.querySelector('[role="dialog"][aria-label="Change Bitwarden"]');
+    expect(dialog).not.toBeNull();
+    const program = dialog!.querySelector<HTMLInputElement>('input[aria-label="Bitwarden program"]')!;
+    const minutes = dialog!.querySelector<HTMLInputElement>('input[aria-label="Minutes before it locks itself"]')!;
+    expect(program.value).toBe("/opt/bw/bw");
+    expect(minutes.value).toBe("15");
+    // Nothing to choose and nothing to look for: it is the one already added.
+    expect(dialog!.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(commands()).not.toContain("secret_provider_catalog");
+    expect(commands()).not.toContain("detect_secret_provider_program");
+
+    typeInto(minutes, "60");
+    act(() => button("Change", dialog!).click());
+    await flush();
+    expect(calls.find((c) => c.cmd === "add_secret_provider")?.args).toEqual({
+      provider: "bitwarden",
+      program: "/opt/bw/bw",
+      idleLockMinutes: 60,
+    });
+    expect(document.querySelector('[role="dialog"][aria-label="Change Bitwarden"]')).toBeNull();
+  });
+
+  it("keeps the change form open and quiet when the shell's Change is cancelled", async () => {
+    answers.add_secret_provider = () => {
+      throw "provider-add-cancelled: nothing was changed";
+    };
+    mount(createElement(PasswordManagers));
+    await flush();
+    act(() => button("Change").click());
+    await flush();
+    const dialog = document.querySelector('[role="dialog"][aria-label="Change Bitwarden"]')!;
+    const program = dialog.querySelector<HTMLInputElement>('input[aria-label="Bitwarden program"]')!;
+    typeInto(program, "/usr/bin/bw");
+    act(() => button("Change", dialog).click());
+    await flush();
+    expect(document.querySelector('[role="dialog"][aria-label="Change Bitwarden"]')).not.toBeNull();
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("points Add at Change once every password manager is added", async () => {
+    answers.secret_provider_catalog = () => [{ id: "bitwarden", name: "Bitwarden" }];
+    mount(createElement(PasswordManagers));
+    await flush();
+    act(() => button("Add").click());
+    await flush();
+    expect(document.querySelector('[data-testid="provider-catalog-empty"]')?.textContent).toContain(
+      "use Change on its row",
+    );
+  });
+
   it("writes an IPv6 address in brackets", () => {
     expect(bindingTarget({ address: "fe80::1", port: 22 })).toBe("[fe80::1]:22");
+  });
+});
+
+// ------------------------------------------------------------ removed provider
+
+describe("knowing a password manager was removed", () => {
+  let seen: (string[] | null)[] = [];
+  function Probe({ needed }: { needed: boolean }): ReactNode {
+    seen.push(useAddedProviderIds(needed));
+    return null;
+  }
+  const last = (): string[] | null | undefined => seen[seen.length - 1];
+
+  beforeEach(() => {
+    seen = [];
+    answers.secret_providers = () => [];
+    answers.credential_status = () => ({ backend: "OsKeychain", vaultExists: false, parkedSaves: 0 });
+  });
+
+  it("asks nothing when no credential is kept in a password manager", async () => {
+    mount(createElement(Probe, { needed: false }));
+    await flush();
+    expect(last()).toBeNull();
+    expect(commands()).toEqual([]);
+  });
+
+  it("gives the added ids once the list arrives", async () => {
+    mount(createElement(Probe, { needed: true }));
+    await flush();
+    expect(last()).toEqual([]);
+    expect(commands()).toContain("secret_providers");
+  });
+
+  it("does not call a provider removed while the credential store is locked", async () => {
+    answers.credential_status = () => ({ backend: "Locked", vaultExists: true, parkedSaves: 0 });
+    mount(createElement(Probe, { needed: true }));
+    await flush();
+    expect(last()).toBeNull();
   });
 });
 
@@ -558,6 +664,9 @@ describe("the vault item search in the saved credential editor", () => {
     act(() => radio("Bitwarden").click());
     const search = document.querySelector<HTMLInputElement>('input[type="search"]');
     expect(search).not.toBeNull();
+    expect(document.body.textContent).toContain(
+      "This credential stores only which Bitwarden item to use, never its password.",
+    );
 
     // Enter in a form's text box clicks the form's default button unless the
     // keydown is cancelled. Here that button is the editor's Add Credential,

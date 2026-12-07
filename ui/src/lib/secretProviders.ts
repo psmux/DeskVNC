@@ -36,6 +36,8 @@ export interface ProviderInfo {
   detail: string | null;
   /** It locks itself after this many minutes unused. */
   idleLockMinutes?: number;
+  /** The program it runs, as it was added. Not a secret; Change starts from it. */
+  program?: string;
 }
 
 /** One provider this build ships, from `secret_provider_catalog`. Starts nothing. */
@@ -284,7 +286,9 @@ export function describeProvider(p: ProviderInfo): string {
   const who = p.account ? ` as ${p.account}` : "";
   switch (p.state) {
     case "ready":
-      return `Unlocked${who}. Saved credentials kept in it sign in without asking.${idleLine(p)}`;
+      // Only where the item's links name the computer. Anywhere else the
+      // shell asks first, once per computer.
+      return `Unlocked${who}. A saved credential kept in it signs in without asking on the computers its item's links name, and asks first anywhere else.${idleLine(p)}`;
     case "locked":
       return `Signed in${who} and locked. Unlock it to use the passwords it holds.`;
     case "signedOut":

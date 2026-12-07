@@ -49,6 +49,7 @@ import {
   type VaultNear,
   type VaultRef,
 } from "../lib/secretProviders";
+import { credentialStatus } from "../lib/credentialStore";
 import { pickOneFile } from "../lib/tauri";
 import { useToasts } from "../state/ToastContext";
 
@@ -65,6 +66,39 @@ export function useProviders(): ProviderInfo[] {
   const [providers, setProviders] = useState<ProviderInfo[]>(() => cachedProviders() ?? []);
   useEffect(() => subscribeProviders(setProviders), []);
   return providers;
+}
+
+/**
+ * The ids of the providers the person added, for saying that a saved
+ * credential names one that was removed. `null` while that is not known:
+ * before the list arrives, outside the app, and while the credential store
+ * is locked (a locked store enables no provider, and that is not a removal).
+ *
+ * Always `null` when `needed` is false: a screen with no credential kept in
+ * a password manager asks the shell nothing.
+ */
+export function useAddedProviderIds(needed: boolean): string[] | null {
+  const [ids, setIds] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!needed) {
+      setIds(null);
+      return;
+    }
+    let live = true;
+    let latest = 0;
+    const stop = subscribeProviders((list) => {
+      const mine = ++latest;
+      void credentialStatus().then((status) => {
+        if (!live || mine !== latest) return;
+        setIds(status && status.backend !== "Locked" ? list.map((p) => p.id) : null);
+      });
+    });
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [needed]);
+  return needed ? ids : null;
 }
 
 // ------------------------------------------------------------ credential editor
@@ -263,7 +297,7 @@ export function VaultItemPicker({
             </>
           ) : null}
           <p className="mt-1.5 text-xs text-tertiary">
-            Only which item it is is stored with this credential, never its password.
+            This credential stores only which {name} item to use, never its password.
           </p>
         </div>
       ) : null}
@@ -287,6 +321,8 @@ export function PasswordManagers(): ReactNode {
   const providers = useProviders();
   const { push } = useToasts();
   const [adding, setAdding] = useState(false);
+  // The provider whose program or auto lock time is being changed.
+  const [changing, setChanging] = useState<ProviderInfo | null>(null);
   const [bindings, setBindings] = useState<ProviderBinding[]>([]);
   const [revoked, setRevoked] = useState(0);
   const any = providers.length > 0;
@@ -373,6 +409,14 @@ export function PasswordManagers(): ReactNode {
                     <button
                       type="button"
                       className="btn-secondary"
+                      aria-label={`Change ${p.name}`}
+                      onClick={() => setChanging(p)}
+                    >
+                      Change
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
                       onClick={() => {
                         // The shell asks first, in a dialog of its own that
                         // says how many saved credentials use it.
@@ -431,6 +475,19 @@ export function PasswordManagers(): ReactNode {
           }}
         />
       ) : null}
+
+      {changing ? (
+        <AddProviderDialog
+          added={providers.map((p) => p.id)}
+          change={changing}
+          onClose={() => setChanging(null)}
+          onAdded={(name) => {
+            setChanging(null);
+            providersChanged();
+            push("success", `${name} changed. It is locked until you unlock it again.`);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -455,25 +512,37 @@ export function parseIdleMinutes(text: string): number | null {
  * program is, and choose when it locks itself. The shell then asks the
  * person in a native dialog of its own, which names the program, and a
  * Cancel there leaves this dialog open with nothing said.
+ *
+ * With `change`, the same form for a provider already added, filled with
+ * its program and auto lock time. The command is the same one: the shell
+ * sees the provider is added and asks "Change" natively, showing the old
+ * and new values, so this dialog decides nothing on its own.
  */
 export function AddProviderDialog({
   added,
+  change = null,
   onClose,
   onAdded,
 }: {
   /** Ids already added, left out of the list. */
   added: string[];
+  /** The added provider to change, or null to add one. */
+  change?: Pick<ProviderInfo, "id" | "name" | "program" | "idleLockMinutes"> | null;
   onClose: () => void;
   onAdded: (name: string) => void;
 }): ReactNode {
   const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null);
-  const [chosen, setChosen] = useState<CatalogEntry | null>(null);
-  const [program, setProgram] = useState("");
-  const [minutes, setMinutes] = useState(String(DEFAULT_IDLE_LOCK_MINUTES));
+  const [chosen, setChosen] = useState<CatalogEntry | null>(() =>
+    change ? { id: change.id, name: change.name } : null,
+  );
+  const [program, setProgram] = useState(change?.program ?? "");
+  const [minutes, setMinutes] = useState(String(change?.idleLockMinutes ?? DEFAULT_IDLE_LOCK_MINUTES));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    // Changing one: there is nothing to choose from.
+    if (change) return;
     let live = true;
     secretProviderCatalog()
       .then((c) => {
@@ -485,12 +554,14 @@ export function AddProviderDialog({
     return () => {
       live = false;
     };
+    // `change` is fixed for the life of the dialog.
   }, []);
 
   // A suggestion only: the person sees it and can change it, and the shell
-  // shows it again in its own confirmation.
+  // shows it again in its own confirmation. A change starts from the program
+  // it was added with, so nothing is looked for.
   useEffect(() => {
-    if (!chosen) return;
+    if (!chosen || change) return;
     let live = true;
     setProgram("");
     void detectSecretProviderProgram(chosen.id).then((found) => {
@@ -521,7 +592,7 @@ export function AddProviderDialog({
   };
 
   return (
-    <Dialog title="Add a password manager" onClose={onClose} width={500}>
+    <Dialog title={change ? `Change ${change.name}` : "Add a password manager"} onClose={onClose} width={500}>
       <form
         className="space-y-4"
         onSubmit={(e) => {
@@ -529,10 +600,10 @@ export function AddProviderDialog({
           if (ready) void submit();
         }}
       >
-        {catalog === null && !error ? <p className="text-sm text-tertiary">Loading…</p> : null}
+        {catalog === null && !error && !change ? <p className="text-sm text-tertiary">Loading…</p> : null}
         {catalog !== null && offered.length === 0 ? (
           <p className="text-sm text-secondary" data-testid="provider-catalog-empty">
-            Every password manager this version supports is already added.
+            Every password manager this version supports is already added. To change where its program is or when it locks, use Change on its row.
           </p>
         ) : null}
         {offered.length > 0 ? (
@@ -604,8 +675,9 @@ export function AddProviderDialog({
               ) : null}
             </label>
             <p className="text-xs text-tertiary">
-              DeskVNC asks you to confirm in a window of its own next. When {chosen.name} needs unlocking, it asks
-              in a small window of its own, and DeskVNC never saves what you type there.
+              {change
+                ? `DeskVNC asks you to confirm in a window of its own next, showing what changes. ${chosen.name} is locked after the change.`
+                : `DeskVNC asks you to confirm in a window of its own next. When ${chosen.name} needs unlocking, it asks in a small window of its own, and DeskVNC never saves what you type there.`}
             </p>
           </>
         ) : null}
@@ -621,7 +693,7 @@ export function AddProviderDialog({
             Cancel
           </button>
           <button type="submit" className="btn-primary disabled:opacity-40" disabled={!ready}>
-            {busy ? "Adding…" : "Add"}
+            {change ? (busy ? "Changing…" : "Change") : busy ? "Adding…" : "Add"}
           </button>
         </div>
       </form>

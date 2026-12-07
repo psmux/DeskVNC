@@ -83,6 +83,20 @@ describe("saved credentials", () => {
     expect(describeCredential(inBitwarden("bw", "bw", null))).toBe("Signs in with a Bitwarden item.");
   });
 
+  it("say so when the credential's password manager was removed", () => {
+    expect(describeCredential(inBitwarden("bw"), [])).toBe(
+      "Signed in with the Bitwarden item Front desk, but Bitwarden was removed from DeskVNC. Edit it to choose again, or keep the login in DeskVNC.",
+    );
+    expect(describeCredential(inBitwarden("bw", "bw", null), [])).toBe(
+      "Signed in with a Bitwarden item, but Bitwarden was removed from DeskVNC. Edit it to choose again, or keep the login in DeskVNC.",
+    );
+    // Still added, or not known yet: what it signs in with.
+    expect(describeCredential(inBitwarden("bw"), ["bitwarden"])).toBe("Signs in with the Bitwarden item Front desk.");
+    expect(describeCredential(inBitwarden("bw"), null)).toBe("Signs in with the Bitwarden item Front desk.");
+    // Only a credential kept in a password manager reads the list.
+    expect(describeCredential(cred("p", "password"), [])).toBe("Signs in as u with its saved password.");
+  });
+
   it("label a picker option with its password manager", () => {
     expect(credentialLabel(inBitwarden("bw", "Front desk"))).toBe("Front desk (Bitwarden)");
     expect(credentialLabel(cred("p", "password", "Office admin"))).toBe("Office admin");

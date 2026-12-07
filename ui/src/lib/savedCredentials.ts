@@ -109,10 +109,27 @@ export function hostHasSavedSecret(host: HostProfile, all: SavedCredential[]): b
   return host.hasPassword || Boolean(c && (c.hasSecret || isInVault(c)));
 }
 
-/** One line under the picker saying what the host will sign in as. */
-export function describeCredential(c: SavedCredential): string {
+/**
+ * One line under the picker saying what the host will sign in as.
+ *
+ * `added` is the ids of the password managers the person added, once that
+ * list is known (see `useAddedProviderIds`). A credential that names one not
+ * in it says that it was removed, rather than that it signs in with it.
+ */
+export function describeCredential(c: SavedCredential, added?: readonly string[] | null): string {
   if (c.vault) {
     const provider = providerName(c.vault.provider);
+    if (added && !added.includes(c.vault.provider)) {
+      return c.vault.itemName
+        ? t(
+            "Signed in with the {provider} item {item}, but {provider} was removed from DeskVNC. Edit it to choose again, or keep the login in DeskVNC.",
+            { provider, item: c.vault.itemName },
+          )
+        : t(
+            "Signed in with a {provider} item, but {provider} was removed from DeskVNC. Edit it to choose again, or keep the login in DeskVNC.",
+            { provider },
+          );
+    }
     return c.vault.itemName
       ? t("Signs in with the {provider} item {item}.", { provider, item: c.vault.itemName })
       : t("Signs in with a {provider} item.", { provider });
