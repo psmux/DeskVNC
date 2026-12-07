@@ -328,6 +328,29 @@ fn wait_or_kill(
     }
 }
 
+/// `taskkill.exe` by its full path under the Windows folder, never by a bare
+/// name a search of the current folder or `PATH` could answer with another
+/// program. `SystemRoot` is used only when it is an absolute path; otherwise
+/// the usual `C:\Windows`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn taskkill_path(system_root: Option<std::ffi::OsString>) -> PathBuf {
+    let root = system_root
+        .map(PathBuf::from)
+        .filter(|root| is_windows_absolute(root))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join("taskkill.exe")
+}
+
+/// Whether `path` is absolute the way Windows means it: a drive letter, a
+/// colon and a separator. Checked by hand so the rule is the same on every
+/// platform the tests run on.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_windows_absolute(path: &std::path::Path) -> bool {
+    let text = path.to_string_lossy();
+    let b = text.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
 /// Stop a child and what it started.
 ///
 /// Killing `bw.cmd` alone stops the command interpreter and leaves the `node`
@@ -338,7 +361,7 @@ fn kill_tree(child: &mut std::process::Child) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
+        let _ = Command::new(taskkill_path(std::env::var_os("SystemRoot")))
             .args(["/PID", &child.id().to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -872,6 +895,24 @@ impl SecretProvider for Bitwarden {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// The review's finding: `taskkill` ran by bare name, which Windows looks
+    /// up in the current folder and `PATH`.
+    #[test]
+    fn taskkill_runs_from_the_windows_folder_by_full_path() {
+        let from = |root: Option<&str>| taskkill_path(root.map(OsString::from));
+        let expected = |root: &str| PathBuf::from(root).join("System32").join("taskkill.exe");
+        assert_eq!(from(Some(r"D:\Win")), expected(r"D:\Win"));
+        for odd in [
+            None,
+            Some(""),
+            Some("Windows"),
+            Some(r"\\server\share"),
+            Some("C:"),
+        ] {
+            assert_eq!(from(odd), expected(r"C:\Windows"), "{odd:?}");
+        }
+    }
 
     /// One recorded call: the arguments and the environment `bw` was given.
     #[derive(Clone, Debug)]

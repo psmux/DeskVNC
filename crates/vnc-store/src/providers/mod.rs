@@ -37,7 +37,7 @@ pub use bitwarden::{Bitwarden, BwOutput, BwRunner};
 pub use registry::{
     catalog, catalog_entry, ApprovedBinding, CatalogEntry, CatalogInfo, Clock, Dialed,
     EnabledProvider, ProviderConfig, ProviderFactory, ProviderRegistry, Resolution, SystemClock,
-    CLOCK_JUMP_SLACK, DEFAULT_IDLE_LOCK_MINUTES, MAX_IDLE_LOCK_MINUTES, PROVIDERS_RECORD,
+    Via, Who, CLOCK_JUMP_SLACK, DEFAULT_IDLE_LOCK_MINUTES, MAX_IDLE_LOCK_MINUTES, PROVIDERS_RECORD,
     TICK_INTERVAL,
 };
 

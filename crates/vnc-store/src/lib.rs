@@ -56,7 +56,7 @@ pub use providers::{
     BwRunner, CatalogEntry, CatalogInfo, Clock, Dialed, EnabledProvider, ProviderConfig,
     ProviderFactory, ProviderRegistry, ProviderState, ProviderStatus, Resolution, SecretProvider,
     SystemClock, UnlockField, UnlockFieldKind, UnlockInput, UnlockPrompt, VaultItem, VaultLogin,
-    VaultNear, VaultRef, VaultTarget, CLOCK_JUMP_SLACK, DEFAULT_IDLE_LOCK_MINUTES,
+    VaultNear, VaultRef, VaultTarget, Via, Who, CLOCK_JUMP_SLACK, DEFAULT_IDLE_LOCK_MINUTES,
     MAX_IDLE_LOCK_MINUTES, MAX_RESULTS, PROVIDERS_RECORD, TICK_INTERVAL,
 };
 pub use rdp::RdpSettings;

@@ -143,8 +143,46 @@ pub struct EnabledProvider {
     pub idle_lock_minutes: u32,
 }
 
+/// A machine a connect goes through on its way to the dialed host, which
+/// decides where the dialed address and port land: an SSH tunnel's gateway,
+/// or an RD Gateway that is offered the vault login.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Via {
+    pub address: String,
+    pub port: u16,
+}
+
+impl Via {
+    pub fn new(address: impl Into<String>, port: u16) -> Self {
+        Self {
+            address: address.into(),
+            port,
+        }
+    }
+
+    /// The same gateway in [`address_key`] form.
+    fn key(&self) -> Self {
+        Self {
+            address: address_key(&self.address),
+            port: self.port,
+        }
+    }
+}
+
+/// Who a connect is for. Only a connect a person started counts as a use
+/// that keeps a provider unlocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    /// A person clicked connect.
+    Person,
+    /// An agent, or the shell on its own (an automatic reconnect).
+    Agent,
+}
+
 /// A vault item the person approved for one host and port, for an item whose
-/// own URIs do not name that host. Not a secret.
+/// own URIs do not name that host, or for any connect that goes through a
+/// gateway. Not a secret.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovedBinding {
@@ -154,15 +192,21 @@ pub struct ApprovedBinding {
     /// IP address in its canonical spelling.
     pub address: String,
     pub port: u16,
+    /// The gateway the approval was given through, in [`address_key`] form.
+    /// `None` is a direct connect. An approval through one gateway never
+    /// covers a direct connect or another gateway, and the reverse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Via>,
 }
 
 impl ApprovedBinding {
-    fn new(provider: &str, item_id: &str, address: &str, port: u16) -> Self {
+    fn new(provider: &str, item_id: &str, address: &str, port: u16, via: Option<&Via>) -> Self {
         Self {
             provider: provider.to_string(),
             item_id: item_id.to_string(),
             address: address_key(address),
             port,
+            via: via.map(Via::key),
         }
     }
 }
@@ -185,6 +229,11 @@ pub struct Dialed {
     pub address: String,
     pub port: u16,
     pub protocol: ProtocolKind,
+    /// The gateway the connect goes through, when it does: the machine that
+    /// decides where `address` and `port` land. With one set, the item's
+    /// URIs never match on their own; only an approval that names this very
+    /// gateway signs in.
+    pub via: Option<Via>,
 }
 
 /// What [`ProviderRegistry::resolve_for_host`] decided.
@@ -203,6 +252,8 @@ pub enum Resolution {
         username: Option<String>,
         address: String,
         port: u16,
+        /// The gateway the connect goes through, for the question to name.
+        via: Option<Via>,
     },
 }
 
@@ -248,6 +299,9 @@ pub struct ProviderRegistry {
     clock: Arc<dyn Clock>,
     factory: ProviderFactory,
     state: Mutex<State>,
+    /// Held across every read, change and write of the protected record, so
+    /// two changes at once cannot drop each other's.
+    record: Mutex<()>,
 }
 
 impl Default for ProviderRegistry {
@@ -272,6 +326,7 @@ impl ProviderRegistry {
             clock,
             factory,
             state: Mutex::new(State::default()),
+            record: Mutex::new(()),
         }
     }
 
@@ -365,10 +420,13 @@ impl ProviderRegistry {
     /// Changing an added provider's config locks it. Runs nothing.
     pub fn add(&self, config: ProviderConfig, creds: &CredentialStore) -> Result<()> {
         let entry = check_config(&config)?;
-        let mut record = read_for_write(creds)?;
-        record.providers.retain(|p| p.id != config.id);
-        record.providers.push(config.clone());
-        write_record(creds, &record)?;
+        {
+            let _record = self.record.lock();
+            let mut record = read_for_write(creds)?;
+            record.providers.retain(|p| p.id != config.id);
+            record.providers.push(config.clone());
+            write_record(creds, &record)?;
+        }
 
         let now = self.clock.now();
         let mut state = self.state.lock();
@@ -421,6 +479,7 @@ impl ProviderRegistry {
         if let Some(removed) = &removed {
             removed.provider.lock();
         }
+        let _record = self.record.lock();
         let mut record = read_for_write(creds)?;
         record.providers.retain(|p| p.id != entry.id);
         record.bindings.retain(|b| b.provider != entry.id);
@@ -512,7 +571,8 @@ impl ProviderRegistry {
         } else {
             return Ok(Vec::new());
         };
-        self.touch(id, None);
+        // Not a use that keeps the provider unlocked: the webview can search
+        // whenever it likes, and must not hold a vault open by doing so.
         Ok(found)
     }
 
@@ -521,10 +581,13 @@ impl ProviderRegistry {
     ///
     /// It may when one of the item's own login URIs names the dialed host
     /// (compared by [`address_key`]; a URI that names a port must name the
-    /// dialed one), or when the person approved exactly this provider, item,
-    /// address and port before ([`ProviderRegistry::approve_binding`]).
-    /// Otherwise the answer is [`Resolution::NeedsApproval`], which carries
-    /// no password.
+    /// dialed one) and the connect goes through no gateway, or when the
+    /// person approved exactly this provider, item, address, port and
+    /// gateway before ([`ProviderRegistry::approve_binding`]). Otherwise the
+    /// answer is [`Resolution::NeedsApproval`], which carries no password.
+    ///
+    /// `who` says whether a person started this connect. Only theirs counts
+    /// as a use that restarts the idle time.
     ///
     /// Errors fail the connect. In particular a provider that is not added
     /// (or was removed) is [`Error::ProviderNotEnabled`], and the caller
@@ -533,6 +596,7 @@ impl ProviderRegistry {
         &self,
         item: &VaultRef,
         dialed: &Dialed,
+        who: Who,
         creds: &CredentialStore,
     ) -> Result<Resolution> {
         let entry = catalog_entry(&item.provider)
@@ -541,22 +605,33 @@ impl ProviderRegistry {
         if !(entry.valid_item_id)(&item.item_id) {
             return Err(not_an_item_id(entry));
         }
-        let address = bare_address(&dialed.address);
-        if address_key(address).is_empty() || dialed.port == 0 {
-            return Err(Error::InvalidData(
-                "a password manager item needs the address and port being dialed".into(),
-            ));
+        check_dial(&dialed.address, dialed.port)?;
+        if let Some(via) = &dialed.via {
+            check_dial(&via.address, via.port)?;
         }
+        let address = bare_address(&dialed.address);
         let login = provider.login(&item.item_id)?;
-        self.touch(entry.id, None);
-        if login
-            .targets
-            .iter()
-            .any(|t| target_names(t, address, dialed.port))
+        if who == Who::Person {
+            self.touch(entry.id, None);
+        }
+        // Through a gateway the URIs mean nothing: the gateway decides where
+        // the address and port land, so only an approval that names it will
+        // do.
+        if dialed.via.is_none()
+            && login
+                .targets
+                .iter()
+                .any(|t| target_names(t, address, dialed.port))
         {
             return Ok(Resolution::Login(login));
         }
-        let wanted = ApprovedBinding::new(entry.id, &item.item_id, address, dialed.port);
+        let wanted = ApprovedBinding::new(
+            entry.id,
+            &item.item_id,
+            address,
+            dialed.port,
+            dialed.via.as_ref(),
+        );
         let approved = match read_record(creds) {
             Ok(record) => record.bindings.contains(&wanted),
             Err(e) => {
@@ -574,21 +649,27 @@ impl ProviderRegistry {
             username: login.username.clone(),
             address: address.to_string(),
             port: dialed.port,
+            via: dialed.via.as_ref().map(|v| Via {
+                address: bare_address(&v.address).to_string(),
+                port: v.port,
+            }),
         })
     }
 
     /// Remember that the person approved `item_id` of `provider` for
-    /// `address` and `port`, in the protected record.
+    /// `address` and `port`, through `via` when the connect goes through a
+    /// gateway, in the protected record.
     ///
     /// Call this only after the person said yes to a question the webview
-    /// cannot answer for them (a native dialog the shell shows), never
-    /// because a webview or an agent asked.
+    /// cannot answer for them (a native dialog the shell shows, naming the
+    /// gateway too), never because a webview or an agent asked.
     pub fn approve_binding(
         &self,
         provider: &str,
         item_id: &str,
         address: &str,
         port: u16,
+        via: Option<&Via>,
         creds: &CredentialStore,
     ) -> Result<()> {
         let entry =
@@ -597,12 +678,12 @@ impl ProviderRegistry {
         if !(entry.valid_item_id)(item_id) {
             return Err(not_an_item_id(entry));
         }
-        if address_key(address).is_empty() || port == 0 {
-            return Err(Error::InvalidData(
-                "an approval needs an address and a port".into(),
-            ));
+        check_dial(address, port)?;
+        if let Some(via) = via {
+            check_dial(&via.address, via.port)?;
         }
-        let binding = ApprovedBinding::new(entry.id, item_id, address, port);
+        let binding = ApprovedBinding::new(entry.id, item_id, address, port, via);
+        let _record = self.record.lock();
         let mut record = read_for_write(creds)?;
         if record.bindings.contains(&binding) {
             return Ok(());
@@ -632,7 +713,9 @@ impl ProviderRegistry {
             &binding.item_id,
             &binding.address,
             binding.port,
+            binding.via.as_ref(),
         );
+        let _record = self.record.lock();
         let mut record = read_for_write(creds)?;
         let before = record.bindings.len();
         record.bindings.retain(|b| *b != wanted);
@@ -709,6 +792,24 @@ impl ProviderRegistry {
 /// names every port of its host.
 fn target_names(t: &VaultTarget, address: &str, port: u16) -> bool {
     same_host(&t.address, address) && t.port.is_none_or(|p| p == port)
+}
+
+/// Refuse an address that is empty, or has whitespace or control characters
+/// anywhere in it, and a port of zero. Such an address could not be dialed
+/// as written, and would print oddly in the approval dialog.
+fn check_dial(address: &str, port: u16) -> Result<()> {
+    if address.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(Error::InvalidData(
+            "a password manager item is not used for an address with spaces or control characters in it"
+                .into(),
+        ));
+    }
+    if address_key(address).is_empty() || port == 0 {
+        return Err(Error::InvalidData(
+            "a password manager item needs the address and port being dialed".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn not_an_item_id(entry: &CatalogEntry) -> Error {
@@ -947,6 +1048,14 @@ mod tests {
             address: address.into(),
             port,
             protocol: ProtocolKind::Rdp,
+            via: None,
+        }
+    }
+
+    fn dialed_via(address: &str, port: u16, gateway: &str, gateway_port: u16) -> Dialed {
+        Dialed {
+            via: Some(Via::new(gateway, gateway_port)),
+            ..dialed(address, port)
         }
     }
 
@@ -970,10 +1079,10 @@ mod tests {
             r.registry.lock("bitwarden"),
             r.registry.search("bitwarden", "desk", None).map(|_| ()),
             r.registry
-                .resolve_for_host(&vault_ref(), &dialed("srv", 3389), &r.creds)
+                .resolve_for_host(&vault_ref(), &dialed("srv", 3389), Who::Person, &r.creds)
                 .map(|_| ()),
             r.registry
-                .approve_binding("bitwarden", ITEM, "srv", 3389, &r.creds),
+                .approve_binding("bitwarden", ITEM, "srv", 3389, None, &r.creds),
         ] {
             assert!(
                 matches!(result, Err(Error::ProviderNotEnabled { ref provider }) if provider == "Bitwarden"),
@@ -998,7 +1107,7 @@ mod tests {
         };
         assert!(matches!(
             r.registry
-                .resolve_for_host(&item, &dialed("srv", 3389), &r.creds),
+                .resolve_for_host(&item, &dialed("srv", 3389), Who::Person, &r.creds),
             Err(Error::UnknownProvider(_))
         ));
         assert!(r
@@ -1104,7 +1213,7 @@ mod tests {
         ] {
             match r
                 .registry
-                .resolve_for_host(&vault_ref(), &dialed(address, port), &r.creds)
+                .resolve_for_host(&vault_ref(), &dialed(address, port), Who::Person, &r.creds)
                 .unwrap()
             {
                 Resolution::Login(login) => {
@@ -1130,7 +1239,7 @@ mod tests {
         ] {
             let got = r
                 .registry
-                .resolve_for_host(&vault_ref(), &dialed(address, port), &r.creds)
+                .resolve_for_host(&vault_ref(), &dialed(address, port), Who::Person, &r.creds)
                 .unwrap();
             let shown = format!("{got:?}");
             assert!(!shown.contains("hunter2"), "{shown}");
@@ -1142,7 +1251,9 @@ mod tests {
                     username,
                     address: a,
                     port: p,
+                    via,
                 } => {
+                    assert_eq!(via, None);
                     assert_eq!(provider, "bitwarden");
                     assert_eq!(item_id, ITEM);
                     assert_eq!(item_name, "Front desk", "the vault's name, not the row's");
@@ -1161,7 +1272,7 @@ mod tests {
         r.unlock();
         assert!(matches!(
             r.registry
-                .resolve_for_host(&vault_ref(), &dialed("srv", 3389), &r.creds)
+                .resolve_for_host(&vault_ref(), &dialed("srv", 3389), Who::Person, &r.creds)
                 .unwrap(),
             Resolution::NeedsApproval { .. }
         ));
@@ -1173,11 +1284,11 @@ mod tests {
         r.add();
         r.unlock();
         r.registry
-            .approve_binding("bitwarden", ITEM, "[FE80::1]", 3389, &r.creds)
+            .approve_binding("bitwarden", ITEM, "[FE80::1]", 3389, None, &r.creds)
             .unwrap();
         // The same approval twice is kept once.
         r.registry
-            .approve_binding("bitwarden", ITEM, "fe80:0::1", 3389, &r.creds)
+            .approve_binding("bitwarden", ITEM, "fe80:0::1", 3389, None, &r.creds)
             .unwrap();
         assert_eq!(r.registry.bindings(&r.creds).unwrap().len(), 1);
 
@@ -1191,7 +1302,7 @@ mod tests {
             .unwrap();
         let resolve = |item: &VaultRef, address: &str, port: u16| {
             fresh
-                .resolve_for_host(item, &dialed(address, port), &r.creds)
+                .resolve_for_host(item, &dialed(address, port), Who::Person, &r.creds)
                 .unwrap()
         };
         assert!(matches!(
@@ -1235,7 +1346,7 @@ mod tests {
         ] {
             assert!(
                 r.registry
-                    .approve_binding("bitwarden", item, address, port, &r.creds)
+                    .approve_binding("bitwarden", item, address, port, None, &r.creds)
                     .is_err(),
                 "{item} {address} {port}"
             );
@@ -1246,11 +1357,11 @@ mod tests {
         };
         assert!(r
             .registry
-            .resolve_for_host(&bad, &dialed("srv", 3389), &r.creds)
+            .resolve_for_host(&bad, &dialed("srv", 3389), Who::Person, &r.creds)
             .is_err());
         assert!(r
             .registry
-            .resolve_for_host(&vault_ref(), &dialed("", 3389), &r.creds)
+            .resolve_for_host(&vault_ref(), &dialed("", 3389), Who::Person, &r.creds)
             .is_err());
         assert_eq!(r.ran(), 0, "nothing invalid reached bw");
     }
@@ -1261,14 +1372,14 @@ mod tests {
         r.add();
         r.unlock();
         r.registry
-            .approve_binding("bitwarden", ITEM, "srv", 3389, &r.creds)
+            .approve_binding("bitwarden", ITEM, "srv", 3389, None, &r.creds)
             .unwrap();
         r.registry.remove("bitwarden", &r.creds).unwrap();
         assert!(r.registry.enabled().is_empty());
         let before = r.ran();
         assert!(matches!(
             r.registry
-                .resolve_for_host(&vault_ref(), &dialed("srv", 3389), &r.creds),
+                .resolve_for_host(&vault_ref(), &dialed("srv", 3389), Who::Person, &r.creds),
             Err(Error::ProviderNotEnabled { .. })
         ));
         assert_eq!(r.ran(), before);
@@ -1286,7 +1397,7 @@ mod tests {
         r.unlock();
         assert!(matches!(
             r.registry
-                .resolve_for_host(&vault_ref(), &dialed("srv", 3389), &r.creds)
+                .resolve_for_host(&vault_ref(), &dialed("srv", 3389), Who::Person, &r.creds)
                 .unwrap(),
             Resolution::NeedsApproval { .. }
         ));
@@ -1305,8 +1416,11 @@ mod tests {
             assert!(r.registry.tick(now).is_empty());
         }
         assert!(r.session_is_held());
-        // A use resets the idle time.
-        r.registry.search("bitwarden", "desk", None).unwrap();
+        // A connect a person started resets the idle time.
+        *r.uris.lock() = vec!["rdp://srv".into()];
+        r.registry
+            .resolve_for_host(&vault_ref(), &dialed("srv", 3389), Who::Person, &r.creds)
+            .unwrap();
         for _ in 0..29 {
             now += TICK_INTERVAL;
             r.clock.advance(TICK_INTERVAL);
@@ -1375,8 +1489,200 @@ mod tests {
         assert!(r.registry.remove("bitwarden", &r.creds).is_err());
         assert!(r
             .registry
-            .approve_binding("bitwarden", ITEM, "srv", 3389, &r.creds)
+            .approve_binding("bitwarden", ITEM, "srv", 3389, None, &r.creds)
             .is_err());
+    }
+
+    /// The review's finding: an agent's connects and the webview's searches
+    /// kept a vault unlocked for ever. Only an unlock and a connect a person
+    /// started count as a use now.
+    #[test]
+    fn only_a_person_keeps_a_provider_unlocked() {
+        let r = rig();
+        r.add();
+        r.unlock();
+        *r.uris.lock() = vec!["rdp://srv".into()];
+        let mut now = start();
+        for _ in 0..31 {
+            now += TICK_INTERVAL;
+            r.clock.advance(TICK_INTERVAL);
+            // Every 30 s an agent signs in and the webview searches.
+            r.registry
+                .resolve_for_host(&vault_ref(), &dialed("srv", 3389), Who::Agent, &r.creds)
+                .unwrap();
+            r.registry.search("bitwarden", "desk", None).unwrap();
+            if !r.registry.tick(now).is_empty() {
+                break;
+            }
+        }
+        assert!(
+            !r.session_is_held(),
+            "agent connects or searches kept the vault open past 15 minutes"
+        );
+    }
+
+    /// The review's finding: through an SSH tunnel or an RD Gateway the
+    /// gateway decides where the dialed address lands, so the item's URIs
+    /// must not sign in on their own.
+    #[test]
+    fn through_a_gateway_the_uris_never_match() {
+        let r = rig();
+        r.add();
+        r.unlock();
+        *r.uris.lock() = vec!["rdp://srv.example".into()];
+        let got = r
+            .registry
+            .resolve_for_host(
+                &vault_ref(),
+                &dialed_via("srv.example", 3389, "[GW.Example.]", 22),
+                Who::Person,
+                &r.creds,
+            )
+            .unwrap();
+        assert!(!format!("{got:?}").contains("hunter2"));
+        match got {
+            Resolution::NeedsApproval {
+                address, port, via, ..
+            } => {
+                assert_eq!((address.as_str(), port), ("srv.example", 3389));
+                assert_eq!(via, Some(Via::new("GW.Example.", 22)));
+            }
+            Resolution::Login(_) => panic!("signed in through a gateway on the URIs alone"),
+        }
+        // A direct connect still matches.
+        assert!(matches!(
+            r.registry
+                .resolve_for_host(
+                    &vault_ref(),
+                    &dialed("srv.example", 3389),
+                    Who::Person,
+                    &r.creds
+                )
+                .unwrap(),
+            Resolution::Login(_)
+        ));
+    }
+
+    /// An approval names its gateway: one through a gateway signs in only
+    /// through that gateway and port, and a direct one never covers a
+    /// gateway.
+    #[test]
+    fn an_approval_through_a_gateway_names_the_gateway() {
+        let r = rig();
+        r.add();
+        r.unlock();
+        let resolve = |d: Dialed| {
+            r.registry
+                .resolve_for_host(&vault_ref(), &d, Who::Person, &r.creds)
+                .unwrap()
+        };
+        r.registry
+            .approve_binding("bitwarden", ITEM, "srv", 3389, None, &r.creds)
+            .unwrap();
+        assert!(matches!(resolve(dialed("srv", 3389)), Resolution::Login(_)));
+        assert!(matches!(
+            resolve(dialed_via("srv", 3389, "gw", 22)),
+            Resolution::NeedsApproval { .. }
+        ));
+        r.registry
+            .approve_binding(
+                "bitwarden",
+                ITEM,
+                "srv",
+                3389,
+                Some(&Via::new("GW.", 22)),
+                &r.creds,
+            )
+            .unwrap();
+        assert!(matches!(
+            resolve(dialed_via("srv", 3389, "gw", 22)),
+            Resolution::Login(_)
+        ));
+        for other in [
+            dialed_via("srv", 3389, "gw", 2222),
+            dialed_via("srv", 3389, "evil", 22),
+            dialed_via("srv", 3390, "gw", 22),
+        ] {
+            assert!(
+                matches!(resolve(other.clone()), Resolution::NeedsApproval { .. }),
+                "{other:?}"
+            );
+        }
+        let bindings = r.registry.bindings(&r.creds).unwrap();
+        assert_eq!(bindings.len(), 2);
+        let through = bindings.iter().find(|b| b.via.is_some()).unwrap().clone();
+        assert_eq!(through.via, Some(Via::new("gw", 22)));
+        // Revoking the one through the gateway leaves the direct one.
+        r.registry.revoke_binding(&through, &r.creds).unwrap();
+        assert!(matches!(
+            resolve(dialed_via("srv", 3389, "gw", 22)),
+            Resolution::NeedsApproval { .. }
+        ));
+        assert!(matches!(resolve(dialed("srv", 3389)), Resolution::Login(_)));
+        // An old record with no `via` reads as a direct approval.
+        let text = r.creds.load_record(PROVIDERS_RECORD).unwrap().unwrap();
+        assert!(!text.contains("\"via\""), "{text}");
+    }
+
+    /// The approval dialog prints the address, so one with spaces, a newline
+    /// or another control character is refused before anything runs.
+    #[test]
+    fn an_address_with_spaces_or_control_characters_is_refused() {
+        let r = rig();
+        r.add();
+        r.unlock();
+        let before = r.ran();
+        for address in [
+            "srv\nYes, this is fine",
+            " srv",
+            "srv ",
+            "s rv",
+            "srv\t",
+            "srv\u{7}",
+            "srv\u{85}",
+        ] {
+            assert!(
+                r.registry
+                    .resolve_for_host(&vault_ref(), &dialed(address, 3389), Who::Person, &r.creds)
+                    .is_err(),
+                "{address:?}"
+            );
+            assert!(
+                r.registry
+                    .resolve_for_host(
+                        &vault_ref(),
+                        &dialed_via("srv", 3389, address, 22),
+                        Who::Person,
+                        &r.creds
+                    )
+                    .is_err(),
+                "via {address:?}"
+            );
+            assert!(r
+                .registry
+                .approve_binding("bitwarden", ITEM, address, 3389, None, &r.creds)
+                .is_err());
+        }
+        assert_eq!(r.ran(), before, "nothing reached bw");
+    }
+
+    /// Changes to the record from several threads at once all land.
+    #[test]
+    fn approvals_at_once_are_all_kept() {
+        let r = rig();
+        r.add();
+        std::thread::scope(|s| {
+            for n in 0..8u16 {
+                let r = &r;
+                s.spawn(move || {
+                    r.registry
+                        .approve_binding("bitwarden", ITEM, "srv", 3000 + n, None, &r.creds)
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(r.registry.bindings(&r.creds).unwrap().len(), 8);
+        assert_eq!(r.registry.enabled().len(), 1, "the provider was kept too");
     }
 
     #[test]
