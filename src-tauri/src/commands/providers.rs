@@ -990,6 +990,7 @@ pub(crate) async fn resolve_link(
     person: Option<&dyn PersonPrompts>,
 ) -> Result<StoredCredentials, String> {
     let kind = dialed.protocol;
+    let provider_id = item.provider.clone();
     let resolved = {
         let (registry, creds, item, dialed) = (
             registry.clone(),
@@ -1023,9 +1024,9 @@ pub(crate) async fn resolve_link(
         },
         Err(e) => {
             if let (vnc_store::Error::ProviderLocked { .. }, Some(person)) = (&e, person) {
-                person.open_unlock(&item.provider);
+                person.open_unlock(&provider_id);
             }
-            return Err(connect_error(&item.provider, &e));
+            return Err(connect_error(&provider_id, &e));
         }
     };
     let refused = || {
@@ -1058,7 +1059,7 @@ pub(crate) async fn resolve_link(
             LINK_ERROR,
             "the approval could not be read back; nothing was sent",
         )),
-        Err(e) => Err(connect_error(&item.provider, &e)),
+        Err(e) => Err(connect_error(&provider_id, &e)),
     }
 }
 
