@@ -3,7 +3,7 @@
 use std::{marker::PhantomData, mem::ManuallyDrop, rc::Rc};
 
 use anyhow::{bail, ensure, Context, Result};
-use remote_video_decode::H264AccessUnit;
+use remote_video_decode::{hevc::HevcAnnexB, H264AccessUnit};
 use windows::core::Interface;
 use windows::Win32::{
     Graphics::{
@@ -114,7 +114,13 @@ impl GpuPicture {
     }
 }
 
-/// A synchronous DXVA decoder for a single negotiated progressive H.264 stream.
+pub enum LiveFrame {
+    Buffered,
+    Reference,
+    Picture(GpuPicture),
+}
+
+/// A synchronous DXVA decoder for one negotiated progressive stream.
 pub struct LiveDecoder {
     transform: IMFTransform,
     _manager: IMFDXGIDeviceManager,
@@ -122,6 +128,7 @@ pub struct LiveDecoder {
     size: (u16, u16),
     timestamp: i64,
     started: bool,
+    hevc: bool,
     _apartment: MediaFoundation,
     _thread: PhantomData<Rc<()>>,
 }
@@ -155,6 +162,14 @@ impl LiveDecoder {
     }
 
     pub fn new(size: (u16, u16), adapter: u32) -> Result<Self> {
+        Self::open(size, adapter, false)
+    }
+
+    pub fn new_hevc(size: (u16, u16), adapter: u32) -> Result<Self> {
+        Self::open(size, adapter, true)
+    }
+
+    fn open(size: (u16, u16), adapter: u32, hevc: bool) -> Result<Self> {
         let (w, h) = size;
         ensure!(
             (48..=4096).contains(&w) && (48..=2160).contains(&h) && w % 2 == 0 && h % 2 == 0,
@@ -164,8 +179,22 @@ impl LiveDecoder {
         let device = Device::open(adapter)?;
         let target = Target::new(&device, (w.into(), h.into()))?;
         unsafe {
-            let transform: IMFTransform =
-                CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?;
+            if hevc {
+                let vd: ID3D11VideoDevice = device.raw.cast()?;
+                ensure!(
+                    vd.CheckVideoDecoderFormat(
+                        &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
+                        windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12
+                    )?
+                    .as_bool(),
+                    "Adapter does not support HEVC Main NV12"
+                );
+            }
+            let transform: IMFTransform = if hevc {
+                hevc_transform()?
+            } else {
+                CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?
+            };
             let attrs = transform.GetAttributes()?;
             attrs.SetUINT32(&CODECAPI_AVLowLatencyMode, 1)?;
             let mut token = 0;
@@ -176,13 +205,23 @@ impl LiveDecoder {
             transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
             let input = MFCreateMediaType()?;
             input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            input.SetGUID(
+                &MF_MT_SUBTYPE,
+                if hevc {
+                    &MFVideoFormat_HEVC
+                } else {
+                    &MFVideoFormat_H264
+                },
+            )?;
+            if hevc {
+                input.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?;
+            }
             input.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(w) << 32) | u64::from(h))?;
             input.SetUINT64(&MF_MT_FRAME_RATE, (60u64 << 32) | 1)?;
             input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
             input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             transform.SetInputType(0, &input, 0)?;
-            Self::select_nv12(&transform, size)?;
+            Self::select_nv12(&transform, size, hevc)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             Ok(Self {
@@ -192,13 +231,14 @@ impl LiveDecoder {
                 size,
                 timestamp: 0,
                 started: false,
+                hevc,
                 _apartment: media,
                 _thread: PhantomData,
             })
         }
     }
 
-    fn select_nv12(transform: &IMFTransform, size: (u16, u16)) -> Result<()> {
+    fn select_nv12(transform: &IMFTransform, size: (u16, u16), hevc: bool) -> Result<()> {
         unsafe {
             for i in 0..32 {
                 let output = transform.GetOutputAvailableType(0, i)?;
@@ -206,9 +246,11 @@ impl LiveDecoder {
                     let dims = output.GetUINT64(&MF_MT_FRAME_SIZE)?;
                     let (w, h) = (dims >> 32, dims & 0xffff_ffff);
                     let (width, height) = (u64::from(size.0), u64::from(size.1));
+                    // Drivers may expose the coded surface padded to a coding-unit boundary.
+                    let block = if hevc { 64 } else { 16 };
                     ensure!(
-                        (width..=width.next_multiple_of(16)).contains(&w)
-                            && (height..=height.next_multiple_of(16)).contains(&h),
+                        (width..=width.next_multiple_of(block)).contains(&w)
+                            && (height..=height.next_multiple_of(block)).contains(&h),
                         "Unexpected DXVA output geometry"
                     );
                     transform.SetOutputType(0, &output, 0)?;
@@ -221,13 +263,30 @@ impl LiveDecoder {
 
     pub fn decode(&mut self, unit: &H264AccessUnit<'_>) -> Result<Option<GpuPicture>> {
         ensure!(
-            unit.size() == self.size
+            !self.hevc
+                && unit.size() == self.size
                 && unit.has_picture()
                 && (self.started || unit.can_start_decoder()),
             "Expected a validated, decodable H.264 picture"
         );
+        Ok(
+            match self.submit(unit.bytes(), unit.can_start_decoder(), true)? {
+                LiveFrame::Picture(picture) => Some(picture),
+                _ => None,
+            },
+        )
+    }
+
+    pub fn decode_hevc(&mut self, unit: &HevcAnnexB<'_>, present: bool) -> Result<LiveFrame> {
+        ensure!(
+            self.hevc && unit.size() == self.size && (self.started || unit.independent()),
+            "Expected a validated, decodable HEVC picture"
+        );
+        self.submit(unit.bytes(), unit.independent(), present)
+    }
+
+    fn submit(&mut self, data: &[u8], independent: bool, present: bool) -> Result<LiveFrame> {
         unsafe {
-            let data = unit.bytes();
             let buffer = MFCreateMemoryBuffer(data.len().try_into()?)?;
             let mut dst = std::ptr::null_mut();
             let mut capacity = 0;
@@ -237,13 +296,13 @@ impl LiveDecoder {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
             }
             buffer.Unlock()?;
-            ensure!(valid, "Invalid H.264 sample buffer");
+            ensure!(valid, "Invalid video sample buffer");
             buffer.SetCurrentLength(data.len() as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(self.timestamp)?;
             sample.SetSampleDuration(166_667)?;
-            if unit.can_start_decoder() {
+            if independent {
                 sample.SetUINT32(&MFSampleExtension_CleanPoint, 1)?;
             }
             self.transform.ProcessInput(0, &sample, 0)?;
@@ -258,21 +317,59 @@ impl LiveDecoder {
                 let sample = ManuallyDrop::take(&mut out.pSample);
                 drop(ManuallyDrop::take(&mut out.pEvents));
                 match result {
-                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
+                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                        return Ok(LiveFrame::Buffered)
+                    }
                     Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                        Self::select_nv12(&self.transform, self.size)?;
+                        Self::select_nv12(&self.transform, self.size, self.hevc)?;
                         continue;
                     }
                     other => other?,
                 }
-                let frame = Frame(sample.context("Missing decoded H.264 sample")?, 0);
+                let frame = Frame(sample.context("Missing decoded video sample")?, 0);
                 let surface = frame.surface()?;
-                return Ok(Some(
+                if !present {
+                    return Ok(LiveFrame::Reference);
+                }
+                return Ok(LiveFrame::Picture(
                     self.target
                         .convert_shared(&surface.texture, surface.subresource)?,
                 ));
             }
         }
         bail!("Repeated DXVA output type changes")
+    }
+}
+
+/// Packaged Windows HEVC extensions are registered with Media Foundation
+/// and need not expose the desktop H.265 COM class.
+fn hevc_transform() -> Result<IMFTransform> {
+    unsafe {
+        let input = MFT_REGISTER_TYPE_INFO {
+            guidMajorType: MFMediaType_Video,
+            guidSubtype: MFVideoFormat_HEVC,
+        };
+        let mut entries = std::ptr::null_mut();
+        let mut count = 0;
+        MFTEnumEx(
+            MFT_CATEGORY_VIDEO_DECODER,
+            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+            Some(&input),
+            None,
+            &mut entries,
+            &mut count,
+        )?;
+        let mut transform = None;
+        if !entries.is_null() {
+            for entry in std::slice::from_raw_parts_mut(entries, count as usize) {
+                if let Some(activation) = entry.take() {
+                    if transform.is_none() {
+                        transform = activation.ActivateObject::<IMFTransform>().ok();
+                    }
+                }
+            }
+            windows::Win32::System::Com::CoTaskMemFree(Some(entries.cast()));
+        }
+        transform.context("No synchronous Windows HEVC decoder")
     }
 }

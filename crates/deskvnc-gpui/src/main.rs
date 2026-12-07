@@ -2,6 +2,7 @@
 
 mod demo;
 mod frame_image;
+mod gamestream_capture;
 mod gamestream_keys;
 #[cfg(windows)]
 mod h264_player;
@@ -27,7 +28,31 @@ use vnc_store::Store;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--gamestream-probe") {
+    let command = args.next();
+    if command.as_deref() == Some("--gamestream-capture") {
+        let host = args
+            .next()
+            .context("Usage: --gamestream-capture HOST PORT OUTPUT.png [720p|1080p]")?;
+        let port = args.next().context("Missing GameStream port")?.parse()?;
+        let output = args.next().context("Missing output PNG path")?;
+        use remote_core::options::GameStreamResolution;
+        let mode = match args.next().as_deref() {
+            None | Some("720p") => GameStreamResolution::Hd,
+            Some("1080p") => GameStreamResolution::FullHd,
+            _ => anyhow::bail!("Expected 720p or 1080p"),
+        };
+        anyhow::ensure!(args.next().is_none(), "Unexpected capture argument");
+        return tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?
+            .block_on(gamestream_capture::capture(
+                &host,
+                port,
+                std::path::Path::new(&output),
+                mode,
+            ));
+    }
+    if command.as_deref() == Some("--gamestream-probe") {
         let host = args
             .next()
             .context("Usage: deskvnc-gpui --gamestream-probe HOST [PORT]")?;
@@ -129,7 +154,7 @@ fn main() -> Result<()> {
         ssh,
         boundary_viewer,
         Arc::new(gamestream_core::GameStreamDriver::new(Arc::new(
-            gamestream_keys::Keys,
+            gamestream_keys::Keys::new(store.data_dir()),
         ))),
     ]);
     let runtime = tokio::runtime::Builder::new_multi_thread()

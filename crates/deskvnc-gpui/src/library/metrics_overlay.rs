@@ -70,7 +70,9 @@ impl Viewer {
                 panel = panel
                     .child(row(
                         palette,
-                        "H.264 video",
+                        self.presentation
+                            .gamestream_decoder
+                            .unwrap_or("GameStream video"),
                         format!(
                             "{:.1} fps · {:.2} Mb/s",
                             wire.fps,

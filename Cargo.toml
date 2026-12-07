@@ -42,6 +42,7 @@ members = [
     "crates/vnc-transport",
     "crates/vnc-discovery",
     "crates/vnc-store",
+    "crates/windows-protected-store",
     "crates/vnc-files",
     "crates/vnc-input-capture",
     # The agent plane (PRDAgentPlug/01 §3, /02, /08 §5). Deliberately two

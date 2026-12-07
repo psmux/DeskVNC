@@ -23,6 +23,8 @@ pub enum ClientCommand {
     },
     /// Release held keys and pointer buttons (blur / disconnect safety).
     ReleaseAllKeys,
+    /// Retry this GameStream session using AVC after a local HEVC decoder failure.
+    GameStreamFallbackToH264,
     ClipboardText(String),
     ClipboardRequest {
         formats: u32,

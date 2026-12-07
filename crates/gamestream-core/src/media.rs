@@ -127,6 +127,7 @@ async fn ping(socket: &UdpSocket, token: &[u8; 16], seq: u32) -> Result<()> {
 pub(crate) struct Session {
     pub key: [u8; 16],
     pub key_id: u32,
+    pub hevc: bool,
     pub size: (u16, u16),
     pub view_only: bool,
     pub audio_output: Option<std::sync::mpsc::SyncSender<remote_core::events::AudioPacket>>,
@@ -142,6 +143,7 @@ pub(crate) async fn play(
     let Session {
         key,
         key_id,
+        hevc,
         size,
         view_only,
         audio_output,
@@ -159,6 +161,7 @@ pub(crate) async fn play(
         audio.local_addr()?.port(),
         &key,
         size,
+        hevc,
     )
     .await?;
     video.connect((addr.ip(), streams.video.port)).await?;
@@ -179,7 +182,8 @@ pub(crate) async fn play(
         )
     });
     let codec = cipher(&key);
-    let mut assembler = Depacketizer::new(Codec::H264).gate_on_keyframes(true);
+    let mut assembler =
+        Depacketizer::new(if hevc { Codec::Hevc } else { Codec::H264 }).gate_on_keyframes(true);
     let rect = Rect::new(0, 0, size.0, size.1);
     let mut connected = false;
     let mut timer = tokio::time::interval(Duration::from_millis(200));
@@ -207,6 +211,9 @@ pub(crate) async fn play(
         let n = tokio::select! {
             result = &mut control => { result??; return Ok(()); }
             _ = timer.tick() => {
+                if !connected && hevc && last_frame.elapsed() >= Duration::from_secs(12) {
+                    return Err(crate::VideoNegotiationFailure("No decodable HEVC keyframe").into());
+                }
                 ensure!(last_frame.elapsed() < Duration::from_secs(12),
                     "Timed out waiting for a decodable Sunshine frame");
                 seq = seq.wrapping_add(1);
@@ -258,14 +265,14 @@ pub(crate) async fn play(
         // A wire keyframe flag alone cannot establish geometry or restart a
         // decoder. The presentation adapter checks every AU before decoding.
         let keyframe = unit.is_keyframe
-            && remote_video_decode::H264AccessUnit::parse(&unit.data, (rect.width, rect.height))
-                .is_ok_and(|au| au.can_start_decoder());
+            && if hevc {
+                remote_video_decode::hevc::HevcAnnexB::parse(&unit.data, size)
+                    .is_ok_and(|au| au.independent())
+            } else {
+                remote_video_decode::H264AccessUnit::parse(&unit.data, size)
+                    .is_ok_and(|au| au.can_start_decoder())
+            };
         if (!connected || unit.is_keyframe) && !keyframe {
-            assembler.require_keyframe();
-            force_idr.store(true, Ordering::Relaxed);
-            continue;
-        }
-        if connected && events.max_capacity().saturating_sub(events.capacity()) >= 3 {
             assembler.require_keyframe();
             force_idr.store(true, Ordering::Relaxed);
             continue;
@@ -282,18 +289,25 @@ pub(crate) async fn play(
                 .await?;
             connected = true;
         }
-        let update = SessionEvent::FramebufferUpdate {
-            damage: rect,
-            rects: vec![DecodedRect {
-                rect,
-                payload: RectPayload::H264 {
-                    data: unit.data,
-                    flags: 0,
-                    context_id: 0,
-                    reset: false,
-                    keyframe,
-                },
-            }],
+        let update = if hevc {
+            SessionEvent::Protocol(remote_core::events::ProtocolEvent::GameStreamHevc {
+                size,
+                data: unit.data,
+            })
+        } else {
+            SessionEvent::FramebufferUpdate {
+                damage: rect,
+                rects: vec![DecodedRect {
+                    rect,
+                    payload: RectPayload::H264 {
+                        data: unit.data,
+                        flags: 0,
+                        context_id: 0,
+                        reset: false,
+                        keyframe,
+                    },
+                }],
+            }
         };
         match events.try_send(update) {
             Ok(()) => {

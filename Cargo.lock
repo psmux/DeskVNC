@@ -3090,6 +3090,7 @@ dependencies = [
  "vnc-core",
  "vnc-store",
  "vnc-transport",
+ "windows-protected-store",
  "zeroize",
 ]
 
@@ -3109,6 +3110,7 @@ dependencies = [
  "directories",
  "gamestream-core",
  "gpui",
+ "hex",
  "image",
  "keyring",
  "os_info",
@@ -3123,6 +3125,7 @@ dependencies = [
  "remote-video-decode",
  "remote-video-render",
  "remote-video-windows",
+ "ring",
  "serde",
  "serde_json",
  "ssh-core",
@@ -3135,6 +3138,7 @@ dependencies = [
  "vnc-files",
  "vnc-input-capture",
  "vnc-store",
+ "windows-protected-store",
  "zeroize",
 ]
 
@@ -10431,7 +10435,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo 0.40.1",
- "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -10439,7 +10442,7 @@ dependencies = [
  "uuid",
  "vnc-core",
  "vnc-store",
- "windows-sys 0.61.2",
+ "windows-protected-store",
  "xcap",
  "zeroize",
 ]
@@ -10527,6 +10530,7 @@ name = "remote-video-hevc"
 version = "0.36.12"
 dependencies = [
  "cc",
+ "remote-video-decode",
 ]
 
 [[package]]
@@ -15326,6 +15330,16 @@ checksum = "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26"
 dependencies = [
  "windows-core 0.62.2",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-protected-store"
+version = "0.36.12"
+dependencies = [
+ "anyhow",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

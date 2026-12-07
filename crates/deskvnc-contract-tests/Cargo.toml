@@ -52,5 +52,6 @@ vnc-store = { path = "../vnc-store" }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+windows-protected-store = { path = "../windows-protected-store" }
 gpui = "=0.2.2"
 remote-video-windows = { path = "../remote-video-windows" }

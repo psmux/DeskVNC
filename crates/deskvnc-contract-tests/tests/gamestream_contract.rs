@@ -13,6 +13,31 @@ fn idr_720() -> &'static [u8] {
     &STREAM_720[..3384]
 }
 
+pub(super) fn hevc_pictures() -> Vec<&'static [u8]> {
+    // Eight 720p solid red pictures from x265, AUD enabled, no B frames.
+    let bytes = include_bytes!("fixtures/gamestream-red-720p.hevc");
+    let starts: Vec<_> = bytes
+        .windows(6)
+        .enumerate()
+        .filter_map(|(i, b)| (b == [0, 0, 0, 1, 70, 1]).then_some(i))
+        .chain(std::iter::once(bytes.len()))
+        .collect();
+    assert_eq!(starts.len(), 9);
+    starts.windows(2).map(|p| &bytes[p[0]..p[1]]).collect()
+}
+
+#[test]
+fn hevc_main_checks_geometry_picture_boundaries_and_random_access() {
+    use remote_video_decode::hevc::HevcAnnexB;
+    let frames = hevc_pictures();
+    let size = (1280, 720);
+    assert!(HevcAnnexB::parse(frames[0], size).unwrap().independent());
+    assert!(!HevcAnnexB::parse(frames[1], size).unwrap().independent());
+    assert!(HevcAnnexB::parse(frames[0], (1920, 1080)).is_err());
+    assert!(HevcAnnexB::parse(&[frames[0], frames[1]].concat(), size).is_err());
+    assert!(HevcAnnexB::parse(idr_720(), size).is_err());
+}
+
 async fn server(response: String) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -106,6 +131,25 @@ fn software_stream_decoder_waits_for_idr_and_preserves_delta_order() {
         }
     }
     assert!(decoder.decode(red(), (640, 480)).is_err());
+}
+
+#[test]
+fn superseded_stream_pictures_preserve_the_moving_window_through_a_burst() {
+    use crate::h264_fixture::{assert_window_position, moving_window, MOVING_SIZE};
+    use remote_video_render::stream::StreamFrame;
+
+    let mut decoder = StreamDecoder::new(false);
+    let frames = moving_window();
+    for (index, data) in frames.iter().enumerate() {
+        let present = index == 0 || index + 1 == frames.len();
+        match decoder.decode_frame(data, MOVING_SIZE, present).unwrap() {
+            StreamFrame::Picture(Picture::Rgba(pixels)) if present => {
+                assert_window_position(&pixels, index);
+            }
+            StreamFrame::Reference if !present => {}
+            _ => panic!("unexpected decoder output for frame {index}"),
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -223,20 +267,28 @@ mod peer {
         TcpListener::bind("127.0.0.1:0").await.unwrap()
     }
 
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum VideoCase {
+        H264Host,
+        H264Client,
+        Hevc,
+        RejectHevc,
+    }
+
     struct Host {
         http: TcpListener,
         https: TcpListener,
         rtsp: TcpListener,
         cert: rcgen::CertifiedKey,
-        pin: oneshot::Receiver<String>,
+        pin: Option<oneshot::Receiver<String>>,
         paired_client: Option<Vec<u8>>,
     }
     impl Host {
-        async fn run(self, wrong_proof: bool, active: u32) {
-            let mut pin = Some(self.pin);
+        async fn run(&mut self, wrong_proof: bool, active: u32, case: VideoCase) {
+            let mut pin = self.pin.take();
             let mut pin_key_bytes = [0; 16];
             let prepaired = self.paired_client.is_some();
-            let mut client_cert = self.paired_client.unwrap_or_default();
+            let mut client_cert = self.paired_client.clone().unwrap_or_default();
             let server_secret = [0x35; 16];
             let server_challenge = [0x61; 16];
             let mut discovery_socket = None;
@@ -246,7 +298,8 @@ mod peer {
                 let url = target(&line);
                 let body = match stage {
                     0 => format!(
-                        "<hostname>Test host</hostname><HttpsPort>{}</HttpsPort><currentgame>{active}</currentgame>",
+                        "<hostname>Test host</hostname><ServerCodecModeSupport>{}</ServerCodecModeSupport><HttpsPort>{}</HttpsPort><currentgame>{active}</currentgame>",
+                        if case == VideoCase::H264Host {1} else {257},
                         self.https.local_addr().unwrap().port()
                     ),
                     1 => {
@@ -286,6 +339,7 @@ mod peer {
                 }
             }
             drop(discovery_socket);
+            self.paired_client = Some(client_cert.clone());
             use rustls_pki_types::{pem::PemObject, CertificateDer, PrivatePkcs8KeyDer};
             let mut trusted = rustls::RootCertStore::empty();
             trusted
@@ -347,11 +401,18 @@ mod peer {
                     return;
                 }
             }
-            media_peer(self.rtsp, &session_key, key_id, active == 123).await;
+            media_peer(&self.rtsp, &session_key, key_id, active == 123, case).await;
         }
     }
 
-    async fn media_peer(rtsp: TcpListener, key: &[u8], key_id: u32, full_hd: bool) {
+    async fn media_peer(
+        rtsp: &TcpListener,
+        key: &[u8],
+        key_id: u32,
+        full_hd: bool,
+        case: VideoCase,
+    ) {
+        let hevc = matches!(case, VideoCase::Hevc | VideoCase::RejectHevc);
         let video = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let audio = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let control = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -411,7 +472,11 @@ mod peer {
                 };
             } else if method == "ANNOUNCE" {
                 let sdp = std::str::from_utf8(&body).unwrap();
-                assert!(sdp.contains("x-nv-vqos[0].bitStreamFormat:0\r\n"));
+                assert!(sdp.contains(&format!(
+                    "x-nv-vqos[0].bitStreamFormat:{}\r\n",
+                    u8::from(hevc)
+                )));
+                assert!(sdp.contains(&format!("x-nv-clientSupportHevc:{}\r\n", u8::from(hevc))));
                 assert!(sdp.contains(if full_hd {
                     "x-ss-general.encryptionEnabled:3\r\n"
                 } else {
@@ -423,8 +488,14 @@ mod peer {
                     "clientViewportHt:720\r\n"
                 }));
             }
+            let reject = method == "ANNOUNCE" && case == VideoCase::RejectHevc;
+            let status = if reject {
+                "415 Unsupported Media Type"
+            } else {
+                "200 OK"
+            };
             let mut response = format!(
-                "RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n{extra}Content-Length: {}\r\n\r\n{reply}",
+                "RTSP/1.0 {status}\r\nCSeq: {seq}\r\n{extra}Content-Length: {}\r\n\r\n{reply}",
                 reply.len()
             )
             .into_bytes();
@@ -440,6 +511,9 @@ mod peer {
             sock.write_all(&[&len[..], &seqno.to_be_bytes(), tag.as_ref(), &response].concat())
                 .await
                 .unwrap();
+            if reject {
+                return;
+            }
         }
         let control_key = key.to_vec();
         let connected = tokio::task::spawn_blocking(move || {
@@ -571,37 +645,51 @@ mod peer {
             audio.send_to(&packet, audio_dest).await.unwrap();
         }
         audio.send_to(&[0x80, 97], audio_dest).await.unwrap();
-        let frame = if full_hd { SPLIT_1080 } else { idr_720() };
-        let mut payload = vec![0, 0, 0, 2, 0, 0, 0, 0];
-        payload.extend_from_slice(frame);
-        let k = payload.len().div_ceil(1024);
-        let last = payload.len() - (k - 1) * 1024;
-        payload[4..6].copy_from_slice(&(last as u16).to_le_bytes());
-        payload.resize(k * 1024, 0);
-        let cipher =
-            aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, key).unwrap());
-        for i in (0..k).rev() {
-            let mut pkt = vec![0; 32];
-            pkt[0] = 0x90;
-            pkt[2..4].copy_from_slice(&(i as u16).to_be_bytes());
-            pkt[16..20].copy_from_slice(&((i as u32) << 8).to_le_bytes());
-            pkt[20..24].copy_from_slice(&1u32.to_le_bytes());
-            pkt[24] = 1 | if i == 0 { 4 } else { 0 } | if i + 1 == k { 2 } else { 0 };
-            pkt[26] = 0x10;
-            pkt[28..32].copy_from_slice(&(((k as u32) << 22) | ((i as u32) << 12)).to_le_bytes());
-            pkt.extend_from_slice(&payload[i * 1024..(i + 1) * 1024]);
-            let mut iv = [0u8; 12];
-            iv[0] = i as u8;
-            iv[11] = b'V';
-            let tag = cipher
-                .seal_in_place_separate_tag(
-                    aead::Nonce::assume_unique_for_key(iv),
-                    aead::Aad::empty(),
-                    &mut pkt,
-                )
-                .unwrap();
-            let packet = [iv.as_slice(), &1u32.to_le_bytes(), tag.as_ref(), &pkt].concat();
-            video.send_to(&packet, dest).await.unwrap();
+        let hevc_frames = hevc_pictures();
+        let frames: &[&[u8]] = if hevc {
+            &hevc_frames[..2]
+        } else if full_hd {
+            &[SPLIT_1080]
+        } else {
+            &[idr_720(), &STREAM_720[3384..]]
+        };
+        let mut sequence = 0u16;
+        for (index, frame) in frames.iter().enumerate() {
+            let number = index as u32 + 1;
+            let mut payload = vec![0, 0, 0, if index == 0 { 2 } else { 1 }, 0, 0, 0, 0];
+            payload.extend_from_slice(frame);
+            let k = payload.len().div_ceil(1024);
+            let last = payload.len() - (k - 1) * 1024;
+            payload[4..6].copy_from_slice(&(last as u16).to_le_bytes());
+            payload.resize(k * 1024, 0);
+            let cipher =
+                aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, key).unwrap());
+            for i in (0..k).rev() {
+                let mut pkt = vec![0; 32];
+                pkt[0] = 0x90;
+                let packet_sequence = sequence + i as u16;
+                pkt[2..4].copy_from_slice(&packet_sequence.to_be_bytes());
+                pkt[16..20].copy_from_slice(&(u32::from(packet_sequence) << 8).to_le_bytes());
+                pkt[20..24].copy_from_slice(&number.to_le_bytes());
+                pkt[24] = 1 | if i == 0 { 4 } else { 0 } | if i + 1 == k { 2 } else { 0 };
+                pkt[26] = 0x10;
+                pkt[28..32]
+                    .copy_from_slice(&(((k as u32) << 22) | ((i as u32) << 12)).to_le_bytes());
+                pkt.extend_from_slice(&payload[i * 1024..(i + 1) * 1024]);
+                let mut iv = [0u8; 12];
+                iv[..2].copy_from_slice(&packet_sequence.to_le_bytes());
+                iv[11] = b'V';
+                let tag = cipher
+                    .seal_in_place_separate_tag(
+                        aead::Nonce::assume_unique_for_key(iv),
+                        aead::Aad::empty(),
+                        &mut pkt,
+                    )
+                    .unwrap();
+                let packet = [iv.as_slice(), &number.to_le_bytes(), tag.as_ref(), &pkt].concat();
+                video.send_to(&packet, dest).await.unwrap();
+            }
+            sequence += k as u16;
         }
         connected.await.unwrap();
     }
@@ -627,7 +715,7 @@ mod peer {
         }
     }
 
-    async fn connect(wrong_proof: bool, active: u32) {
+    async fn connect(wrong_proof: bool, active: u32, case: VideoCase) {
         let (pin_tx, pin) = oneshot::channel();
         let mut pin_tx = Some(pin_tx);
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
@@ -647,20 +735,32 @@ mod peer {
         } else {
             None
         };
-        let host = Host {
+        let mut host = Host {
             http: listener().await,
             https: listener().await,
             rtsp: listener().await,
             cert,
-            pin,
+            pin: Some(pin),
             paired_client,
         };
         let port = host.http.local_addr().unwrap().port();
-        let server = tokio::spawn(host.run(wrong_proof, active));
+        let server = tokio::spawn(async move {
+            host.run(wrong_proof, active, case).await;
+            if case == VideoCase::RejectHevc {
+                host.run(false, active, VideoCase::H264Client).await;
+            }
+        });
         let driver = gamestream_core::GameStreamDriver::new(store.clone());
         let (events, mut rx) = tokio::sync::mpsc::channel(16);
+        // Model a short backlog without depending on the test executor's timing.
+        let _backlog = if active == 0 && !wrong_proof {
+            Some(events.reserve_many(4).await.unwrap())
+        } else {
+            None
+        };
         let mut options = ConnectOptions::gamestream("127.0.0.1", port);
         options.view_only = true;
+        options.gamestream_hevc = case != VideoCase::H264Client;
         let (audio_tx, audio_rx) = std::sync::mpsc::sync_channel(16);
         let mut audio_rx = Some(audio_rx);
         if active == 123 {
@@ -673,7 +773,8 @@ mod peer {
             .spawn("stream".into(), options, events.clone())
             .unwrap();
         let mut timestamps = Vec::new();
-        let mut saw_frame = false;
+        let mut frames = 0;
+        let mut decoder = StreamDecoder::new(false);
         loop {
             match rx.recv().await.unwrap() {
                 SessionEvent::Protocol(ProtocolEvent::GameStreamPairingPin(pin)) => {
@@ -703,16 +804,21 @@ mod peer {
                     check_audio(&packet);
                     timestamps.push(packet.timestamp_ms);
                 }
+                SessionEvent::Protocol(ProtocolEvent::GameStreamHevc { size, data }) => {
+                    assert!(case == VideoCase::Hevc);
+                    assert_eq!(size, (1280, 720));
+                    assert_eq!(data, hevc_pictures()[frames]);
+                    frames += 1;
+                }
                 SessionEvent::FramebufferUpdate { mut rects, .. } => {
+                    assert!(case != VideoCase::Hevc);
                     assert!(!wrong_proof);
                     let frame = rects.remove(0);
                     let RectPayload::H264 { data, .. } = frame.payload else {
                         panic!("Expected coded H.264")
                     };
                     let size = (frame.rect.width, frame.rect.height);
-                    let Some(Picture::Rgba(pixels)) =
-                        StreamDecoder::new(false).decode(&data, size).unwrap()
-                    else {
+                    let Some(Picture::Rgba(pixels)) = decoder.decode(&data, size).unwrap() else {
                         panic!("Expected decoded picture")
                     };
                     assert_eq!(
@@ -723,16 +829,21 @@ mod peer {
                             (1280, 720)
                         }
                     );
-                    assert!(pixels[0] > 200 && pixels[2] < 30);
+                    let blue = frames == 1;
+                    assert!(if blue {
+                        pixels[2] > 200 && pixels[0] < 30
+                    } else {
+                        pixels[0] > 200 && pixels[2] < 30
+                    });
                     let last = &pixels[pixels.len() - 4..];
-                    assert!(if active == 123 {
+                    assert!(if active == 123 || blue {
                         last[2] > 200 && last[0] < 30
                     } else {
                         last[0] > 200 && last[2] < 30
                     });
-                    saw_frame = true;
+                    frames += 1;
                 }
-                SessionEvent::Stats(stats) if saw_frame => {
+                SessionEvent::Stats(stats) if frames == (if active == 123 { 1 } else { 2 }) => {
                     assert_eq!(timestamps, [0, 5, 10, 15, 20]);
                     let audio = stats.gamestream_audio.unwrap();
                     assert_eq!((audio.data_packets, audio.decoded_packets), (5, 4));
@@ -791,24 +902,50 @@ mod peer {
 
     #[tokio::test]
     async fn paired_stream_authenticates_control_and_reorders_encrypted_video_before_decode() {
-        tokio::time::timeout(Duration::from_secs(15), connect(false, 0))
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            connect(false, 0, VideoCase::H264Client),
+        )
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
+    async fn hevc_main_is_negotiated_and_delivered_in_order_when_both_peers_support_it() {
+        tokio::time::timeout(Duration::from_secs(15), connect(false, 0, VideoCase::Hevc))
             .await
             .unwrap();
     }
+
+    #[tokio::test]
+    async fn rejected_hevc_retries_with_avc_using_the_same_pairing() {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            connect(false, 0, VideoCase::RejectHevc),
+        )
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn running_desktop_is_resumed_and_a_different_app_is_left_running() {
         for active in [123, 99] {
-            tokio::time::timeout(Duration::from_secs(15), connect(false, active))
-                .await
-                .unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(15),
+                connect(false, active, VideoCase::H264Host),
+            )
+            .await
+            .unwrap();
         }
     }
 
     #[tokio::test]
     async fn incorrect_server_proof_is_rejected_before_client_secret_or_persistence() {
-        tokio::time::timeout(Duration::from_secs(10), connect(true, 0))
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            connect(true, 0, VideoCase::H264Host),
+        )
+        .await
+        .unwrap();
     }
 }
 
@@ -843,4 +980,29 @@ fn measure_h264_720p_decode_to_surface_and_cpu_rgba() {
             samples[94]
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_pairing_is_protected_and_bound_to_its_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pairing.dpapi");
+    let account = b"deskvnc-gamestream:http://example.test:47989";
+    let identity = "private-key-material".repeat(150);
+    assert!(windows_protected_store::load(&path, account)
+        .unwrap()
+        .is_none());
+    windows_protected_store::save(&path, account, identity.as_bytes()).unwrap();
+    assert!(!std::fs::read(&path)
+        .unwrap()
+        .windows(20)
+        .any(|s| s == b"private-key-material"));
+    assert_eq!(
+        windows_protected_store::load(&path, account)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        identity.as_bytes()
+    );
+    assert!(windows_protected_store::load(&path, b"other endpoint").is_err());
 }

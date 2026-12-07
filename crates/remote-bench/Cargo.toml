@@ -42,6 +42,5 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-tempfile.workspace = true
+windows-protected-store = { path = "../windows-protected-store" }
 uuid.workspace = true
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

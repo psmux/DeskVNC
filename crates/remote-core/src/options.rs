@@ -57,6 +57,8 @@ pub struct ConnectOptions {
     /// connect; `host`/`port` are interpreted by the connector (for an SSH
     /// tunnel, resolved on the far side).
     pub connector: Option<Connector>,
+    /// The consumer can decode HEVC Main pictures on this device.
+    pub gamestream_hevc: bool,
     /// Optional bounded PCM route for GameStream. Headless consumers can use session events.
     pub gamestream_audio_output: Option<std::sync::mpsc::SyncSender<crate::events::AudioPacket>>,
     /// Optional dedicated output for Apple High Performance. Without it PCM
@@ -112,6 +114,7 @@ impl ConnectOptions {
             port,
             connector: None,
             gamestream_audio_output: None,
+            gamestream_hevc: false,
             audio_output: None,
             credentials: Credentials::default(),
             quality: QualityPreset::Auto,

@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use gpui::RenderImage;
 use remote_core::{DecodedRect, Rect, RectPayload};
 use remote_video_decode::H264AccessUnit;
-use remote_video_windows::{GpuPicture, LiveDecoder};
+use remote_video_windows::{GpuPicture, LiveDecoder, LiveFrame};
 use tokio::sync::oneshot;
 
 use crate::frame_image::{FrameImage, ImageTile};
@@ -30,7 +30,8 @@ struct Request {
     size: (u16, u16),
     data: Vec<u8>,
     reset: bool,
-    reply: oneshot::Sender<Result<Option<GpuPicture>>>,
+    present: bool,
+    reply: oneshot::Sender<Result<LiveFrame>>,
 }
 
 /// The COM apartment, transform, and output fence stay on one thread. The
@@ -43,13 +44,51 @@ pub(super) struct VideoWorker {
 impl VideoWorker {
     pub fn start(luid: u64) -> Result<Self> {
         let adapter = LiveDecoder::adapter_index(luid)?;
+        Self::spawn(adapter, None)
+    }
+
+    pub fn gamestream(options: &mut remote_core::ConnectOptions, adapter: u32) -> Result<Self> {
+        let remote_core::options::ProtocolOptions::GameStream(mode) = options.protocol else {
+            anyhow::bail!("Expected GameStream");
+        };
+        anyhow::ensure!(
+            std::env::var_os("DESKVNC_GAMESTREAM_DECODER").is_none_or(|v| v != "software"),
+            "Software decoder selected"
+        );
+        let worker = Self::spawn(adapter, Some(mode.dimensions()))?;
+        options.gamestream_hevc = true;
+        Ok(worker)
+    }
+
+    fn spawn(adapter: u32, hevc_size: Option<(u16, u16)>) -> Result<Self> {
+        let (ready, startup) = mpsc::sync_channel(1);
         let (sender, receiver) = mpsc::sync_channel::<Request>(1);
         thread::Builder::new()
             .name("deskvnc-live-dxva".into())
             .spawn(move || {
                 let mut active: Option<((u16, u16), LiveDecoder)> = None;
+                let mut hevc = match hevc_size
+                    .map(|size| LiveDecoder::new_hevc(size, adapter))
+                    .transpose()
+                {
+                    Ok(decoder) => {
+                        let _ = ready.send(Ok(()));
+                        decoder
+                    }
+                    Err(e) => {
+                        let _ = ready.send(Err(e));
+                        return;
+                    }
+                };
                 while let Ok(request) = receiver.recv() {
                     let result = (|| {
+                        if let Some(decoder) = &mut hevc {
+                            let unit = remote_video_decode::hevc::HevcAnnexB::parse(
+                                &request.data,
+                                request.size,
+                            )?;
+                            return decoder.decode_hevc(&unit, request.present);
+                        }
                         let unit = H264AccessUnit::parse(&request.data, request.size)?;
                         if active
                             .as_ref()
@@ -70,6 +109,7 @@ impl VideoWorker {
                             .context("Missing live decoder")?
                             .1
                             .decode(&unit)
+                            .map(|p| p.map_or(LiveFrame::Buffered, LiveFrame::Picture))
                             .context("Decoding H.264 to a shared texture")
                     })();
                     if request.reply.send(result).is_err() {
@@ -77,6 +117,7 @@ impl VideoWorker {
                     }
                 }
             })?;
+        startup.recv().context("Starting video worker")??;
         Ok(Self {
             requests: sender,
             buffered: 0,
@@ -92,26 +133,51 @@ impl VideoWorker {
         let RectPayload::H264 { data, reset, .. } = &update.payload else {
             anyhow::bail!("Expected H.264")
         };
-        let rect = update.rect;
+        self.submit(update.rect, data.clone(), *reset, true).await
+    }
+
+    pub async fn hevc(
+        &mut self,
+        size: (u16, u16),
+        data: Vec<u8>,
+        present: bool,
+    ) -> Result<Option<FrameImage>> {
+        self.submit(Rect::new(0, 0, size.0, size.1), data, false, present)
+            .await
+    }
+
+    async fn submit(
+        &mut self,
+        rect: Rect,
+        data: Vec<u8>,
+        reset: bool,
+        present: bool,
+    ) -> Result<Option<FrameImage>> {
         let (reply, completed) = oneshot::channel();
         self.requests
             .try_send(Request {
                 size: (rect.width, rect.height),
-                data: data.clone(),
-                reset: *reset,
+                data,
+                reset,
+                present,
                 reply,
             })
             .map_err(|_| anyhow::anyhow!("Live decoder worker unavailable"))?;
         let picture = completed.await.context("Live decoder stopped")??;
-        if *reset {
+        if reset {
             self.buffered = 0;
         }
-        let Some(picture) = picture else {
-            // Permit decoder startup buffering, but a transform that accepts
-            // more than a full AVC picture buffer without output has stalled.
-            self.buffered += 1;
-            anyhow::ensure!(self.buffered <= 16, "DXVA buffered more than 16 pictures");
-            return Ok(None);
+        let picture = match picture {
+            LiveFrame::Buffered => {
+                self.buffered += 1;
+                anyhow::ensure!(self.buffered <= 16, "DXVA buffered more than 16 pictures");
+                return Ok(None);
+            }
+            LiveFrame::Reference => {
+                self.buffered = 0;
+                return Ok(None);
+            }
+            LiveFrame::Picture(picture) => picture,
         };
         self.buffered = 0;
         Ok(Some(FrameImage {

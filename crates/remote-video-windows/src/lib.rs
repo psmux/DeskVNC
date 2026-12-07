@@ -3,7 +3,7 @@
 
 mod decode;
 mod live;
-pub use live::{GpuPicture, LiveDecoder};
+pub use live::{GpuPicture, LiveDecoder, LiveFrame};
 mod playback;
 pub use playback::{Playback, PlaybackStatus, VideoPane};
 mod render;

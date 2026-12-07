@@ -486,22 +486,30 @@ contains non-network work.
 On the GPUI desktop, open a saved GameStream host or enter
 `gamestream://hostname` in Quick Connect. The first connection displays a
 PIN for the Sunshine host. DeskVNC verifies the host proof and keeps the
-paired client identity and the SHA-256 fingerprint of the host certificate
-in the OS credential store. The fingerprint keeps new entries within the
-Windows Credential Manager size limit. Existing entries that contain the
-full host certificate still work.
+paired client identity and the SHA-256 fingerprint of the host certificate.
+Windows protects each new pairing with current-user DPAPI and atomically
+stores the encrypted file in the viewer's data directory. It reads older
+pairings from Credential Manager. Other platforms use their OS credential
+store. Existing entries that contain the full host certificate still work.
 It launches the published Desktop application, or resumes that application
 when it is already running. A different running application produces an error.
 
-The viewer negotiates H.264 SDR at 60 fps. It requests 1920×1080 at 20 Mbps when both physical window dimensions exceed 1280×720 at connection time, and 1280×720 at 10 Mbps otherwise. The selected dimensions also drive decoder validation and pointer coordinates.
+The viewer negotiates 8-bit SDR video at 60 fps. On Windows it opens a Media Foundation HEVC Main decoder on the compositor’s D3D11 adapter, then selects HEVC if Sunshine also advertises it. GPU surfaces stay on the adapter through presentation. Other hosts and decoders use H.264. An HEVC negotiation or decode failure retries once with H.264 using the existing pairing. F9 shows the active codec and decoder. The viewer requests 1920×1080 at 20 Mbps when both physical window dimensions exceed 1280×720 at connection time, and 1280×720 at 10 Mbps otherwise. The selected dimensions also drive decoder validation and pointer coordinates.
 Sunshine's encrypted RTSP negotiates the media ports. The driver receives
 RTP, reassembles frames and requests a keyframe on loss. On macOS,
 `remote-video-macos` requests hardware VideoToolbox decode and returns a
 retained NV12 surface to GPUI. Screenshots read pixels back on demand.
 `remote-video-render` falls back to OpenH264 when hardware is unavailable.
-Set `DESKVNC_GAMESTREAM_DECODER=software` to exercise the CPU path on a Mac.
+Set `DESKVNC_GAMESTREAM_DECODER=software` to force the H.264 CPU path on Windows or macOS.
 The driver maps focused keyboard, absolute mouse, button and scroll commands to encrypted reliable control messages. View-only and focus loss release held input. The audio receiver decrypts negotiated RTP audio, briefly holds out-of-order packets (up to 15 ms) and decodes 5 ms stereo Opus to 48 kHz PCM. The audio socket has its own receiver and sends PCM directly to the playback worker. Headless callers can still receive audio events. The default output begins with a 30 ms reserve and increases the refill target by 15 ms after an underrun, up to 100 ms. F9 reports the Opus payload bitrate, packet loss and concealment, delivery drops, buffered audio and device errors. A capability check is available via
 `deskvnc-gpui --gamestream-probe HOST [PORT]`.
+
+For a view-only check from a terminal, run
+`deskvnc-gpui --gamestream-capture HOST PORT OUTPUT.png [720p|1080p]`. It opens the
+same host identity as the viewer, prints a PIN on first pairing, plays
+the audio stream, saves a decoded desktop frame after five seconds of video
+and reports the video and audio counters. It runs without opening a window
+or capturing local input.
 
 #### Pair a new Windows laptop
 

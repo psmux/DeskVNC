@@ -18,9 +18,9 @@ impl fmt::Display for DecodeError {
 impl std::error::Error for DecodeError {}
 
 pub struct AccessUnit<'a> {
-    pub(super) size: (u16, u16),
-    pub(super) sets: [&'a [u8]; 3],
-    pub(super) data: &'a [u8],
+    size: (u16, u16),
+    sets: [&'a [u8]; 3],
+    data: &'a [u8],
     idr: bool,
 }
 impl<'a> AccessUnit<'a> {
@@ -29,6 +29,13 @@ impl<'a> AccessUnit<'a> {
     }
     pub fn independent(&self) -> bool {
         self.idr && self.sets.iter().all(|s| !s.is_empty())
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        self.size
+    }
+    pub fn parameters(&self) -> [&'a [u8]; 3] {
+        self.sets
     }
 
     pub fn parse(data: &'a [u8], size: (u16, u16)) -> Result<Self, DecodeError> {
@@ -40,16 +47,35 @@ impl<'a> AccessUnit<'a> {
             return Err(invalid);
         }
         let mut tail = data;
+        let nals = std::iter::from_fn(|| {
+            if tail.is_empty() {
+                return None;
+            }
+            let bytes = std::mem::take(&mut tail);
+            Some((|| {
+                let (n, rest) = bytes.split_at_checked(4).ok_or(invalid)?;
+                let len = u32::from_be_bytes(n.try_into().unwrap()) as usize;
+                let (nal, next) = rest.split_at_checked(len).ok_or(invalid)?;
+                tail = next;
+                Ok(nal)
+            })())
+        });
+        Self::validate(data, size, nals, 3)
+    }
+
+    fn validate(
+        data: &'a [u8],
+        size: (u16, u16),
+        nals: impl Iterator<Item = Result<&'a [u8], DecodeError>>,
+        chroma: u32,
+    ) -> Result<Self, DecodeError> {
+        let invalid = DecodeError::Invalid;
         let mut picture = None;
         let mut sets: [&[u8]; 3] = [&[]; 3];
-        let mut count = 0;
-        while !tail.is_empty() {
-            count += 1;
-            let (n, rest) = tail.split_at_checked(4).ok_or(invalid)?;
-            let len = u32::from_be_bytes(n.try_into().unwrap()) as usize;
-            let (nal, next) = rest.split_at_checked(len).ok_or(invalid)?;
-            tail = next;
-            if count > 256
+        for (index, nal) in nals.enumerate() {
+            let nal = nal?;
+            let len = nal.len();
+            if index >= 256
                 || len < 3
                 || nal[0] & 0x81 != 0
                 || nal[1] != 1
@@ -65,7 +91,7 @@ impl<'a> AccessUnit<'a> {
                         return Err(invalid);
                     }
                     if kind == 33 {
-                        check_sps(&nal[2..], size)?;
+                        check_sps(&nal[2..], size, chroma)?;
                     }
                     *slot = nal;
                 }
@@ -121,7 +147,7 @@ impl Bits<'_> {
         Err(DecodeError::Invalid)
     }
 }
-fn check_sps(nal: &[u8], size: (u16, u16)) -> Result<(), DecodeError> {
+fn check_sps(nal: &[u8], size: (u16, u16), chroma: u32) -> Result<(), DecodeError> {
     let mut rbsp = Vec::with_capacity(nal.len());
     let mut zeros = 0;
     for &byte in nal {
@@ -148,7 +174,7 @@ fn check_sps(nal: &[u8], size: (u16, u16)) -> Result<(), DecodeError> {
     if layers != 0 {
         b.at += 2 * (8 - layers) + sub_bits as usize;
     }
-    if b.ue()? > 15 || b.ue()? != 3 || b.read(1)? != 0 {
+    if b.ue()? > 15 || b.ue()? != chroma || (chroma == 3 && b.read(1)? != 0) {
         return Err(invalid);
     }
     let (w, h) = (b.ue()?, b.ue()?);
@@ -160,11 +186,16 @@ fn check_sps(nal: &[u8], size: (u16, u16)) -> Result<(), DecodeError> {
         if b.ue()? != 0 {
             return Err(invalid);
         }
-        width = w.checked_sub(b.ue()?).ok_or(invalid)?;
+        let crop_unit = if chroma == 1 { 2 } else { 1 };
+        width = w
+            .checked_sub(b.ue()?.checked_mul(crop_unit).ok_or(invalid)?)
+            .ok_or(invalid)?;
         if b.ue()? != 0 {
             return Err(invalid);
         }
-        height = h.checked_sub(b.ue()?).ok_or(invalid)?;
+        height = h
+            .checked_sub(b.ue()?.checked_mul(crop_unit).ok_or(invalid)?)
+            .ok_or(invalid)?;
     }
     if (width, height) != (size.0.into(), size.1.into())
         || w - width >= 64
@@ -183,4 +214,47 @@ fn check_sps(nal: &[u8], size: (u16, u16)) -> Result<(), DecodeError> {
         b.ue()?;
     }
     Ok(())
+}
+
+/// A checked 8-bit 4:2:0 HEVC picture in the Annex B format sent by Sunshine.
+pub struct HevcAnnexB<'a>(AccessUnit<'a>);
+
+impl<'a> HevcAnnexB<'a> {
+    pub fn parse(data: &'a [u8], size: (u16, u16)) -> Result<Self, DecodeError> {
+        let invalid = DecodeError::Invalid;
+        if !(1..=4096).contains(&size.0)
+            || !(1..=2160).contains(&size.1)
+            || data.len() > 8 * 1024 * 1024
+        {
+            return Err(invalid);
+        }
+        let mut starts = data
+            .windows(3)
+            .enumerate()
+            .filter_map(|(i, b)| (b == [0, 0, 1]).then_some(i))
+            .peekable();
+        if starts
+            .peek()
+            .is_none_or(|&i| data[..i].iter().any(|&b| b != 0))
+        {
+            return Err(invalid);
+        }
+        let nals = std::iter::from_fn(|| {
+            let start = starts.next()? + 3;
+            let end = starts.peek().copied().unwrap_or(data.len());
+            let bytes = &data[start..end];
+            let end = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+            Some(Ok(&bytes[..end]))
+        });
+        Ok(Self(AccessUnit::validate(data, size, nals, 1)?))
+    }
+    pub fn bytes(&self) -> &[u8] {
+        self.0.bytes()
+    }
+    pub fn independent(&self) -> bool {
+        self.0.independent()
+    }
+    pub fn size(&self) -> (u16, u16) {
+        self.0.size()
+    }
 }

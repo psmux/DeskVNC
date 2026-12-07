@@ -188,3 +188,41 @@ fn live_texture_paints_in_a_hidden_gpui_scene_without_readback() {
     assert!(image.as_bytes(0).is_some());
     assert_eq!(reads.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+#[ignore = "requires Windows HEVC Main DXVA and a physical D3D11 adapter"]
+fn hardware_hevc_main_presents_shared_textures_through_a_burst() {
+    use remote_video_decode::hevc::HevcAnnexB;
+    use remote_video_windows::{LiveDecoder, LiveFrame};
+    let size = (1280, 720);
+    let mut decoder = LiveDecoder::new_hevc(size, 0).unwrap();
+    let mut pictures = 0;
+    let mut references = 0;
+    for (i, data) in crate::gamestream_contract::hevc_pictures()
+        .into_iter()
+        .enumerate()
+    {
+        let present = i % 2 == 0;
+        match decoder
+            .decode_hevc(&HevcAnnexB::parse(data, size).unwrap(), present)
+            .unwrap()
+        {
+            LiveFrame::Buffered => {}
+            LiveFrame::Reference => {
+                assert!(!present);
+                references += 1;
+            }
+            LiveFrame::Picture(frame) => {
+                assert!(present);
+                assert_ne!(frame.shared_handle(), 0);
+                assert!(frame
+                    .read_bgra()
+                    .unwrap()
+                    .chunks_exact(4)
+                    .all(|p| p[2] > 180 && p[1] < 40 && p[0] < 40));
+                pictures += 1;
+            }
+        }
+    }
+    assert!(pictures > 0 && references > 0);
+}

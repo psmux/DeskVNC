@@ -43,6 +43,9 @@ zeroize.workspace = true
 uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows-protected-store = { path = "../windows-protected-store" }
+ring = "0.17"
+hex.workspace = true
 raw-window-handle = "0.6"
 vnc-input-capture = { path = "../vnc-input-capture" }
 remote-video-decode = { path = "../remote-video-decode" }

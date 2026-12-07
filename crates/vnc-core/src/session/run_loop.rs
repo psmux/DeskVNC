@@ -2655,6 +2655,7 @@ impl RunLoop {
                     self.send(&msg).await?;
                 }
             }
+            ClientCommand::GameStreamFallbackToH264 => {}
             ClientCommand::Refresh if self.media.is_some() => {
                 if let Some(media) = &mut self.media {
                     media.refresh().await?;

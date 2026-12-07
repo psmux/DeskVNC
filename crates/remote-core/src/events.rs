@@ -244,6 +244,11 @@ impl VncScreenMode {
 #[non_exhaustive]
 pub enum ProtocolEvent {
     GameStreamPairingPin(PairingPin),
+    /// An ordered, whole HEVC Main picture for an explicitly capable consumer.
+    GameStreamHevc {
+        size: (u16, u16),
+        data: Vec<u8>,
+    },
     /// Host permission for a support session: whether the helper may use
     /// the mouse and keyboard, and whether the person at that computer lets
     /// the helper's tools (DeskVNC's agents) run commands and copy files.

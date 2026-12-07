@@ -9,7 +9,7 @@ mod rtsp;
 mod tls;
 pub use http::{probe_host, HostInfo};
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use http::{Endpoint, Pair};
 use remote_core::{
     driver::OptionsMismatch,
@@ -32,6 +32,16 @@ pub trait PairingStore: Send + Sync + 'static {
     fn load(&self, account: &str) -> Result<Option<Zeroizing<String>>>;
     fn save(&self, account: &str, identity: &str) -> Result<()>;
 }
+
+#[derive(Debug)]
+struct VideoNegotiationFailure(&'static str);
+
+impl std::fmt::Display for VideoNegotiationFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for VideoNegotiationFailure {}
 
 pub struct GameStreamDriver(Arc<dyn PairingStore>);
 impl GameStreamDriver {
@@ -61,30 +71,48 @@ impl ProtocolDriver for GameStreamDriver {
         let stop = cancel.clone();
         let store = self.0.clone();
         tokio::spawn(async move {
-            let idr = Arc::new(AtomicBool::new(false));
-            let (input_tx, input_rx) = mpsc::channel(128);
-            let closed = async {
-                while let Some(cmd) = rx.recv().await {
-                    match cmd {
-                        ClientCommand::Disconnect => break,
-                        ClientCommand::Refresh => idr.store(true, Ordering::Relaxed),
-                        cmd @ (ClientCommand::Key { .. }
-                        | ClientCommand::Pointer { .. }
-                        | ClientCommand::SetViewOnly(_)
-                        | ClientCommand::ReleaseAllKeys) => {
-                            if input_tx.send(cmd).await.is_err() {
-                                break;
+            let mut options = options;
+            let result = loop {
+                let idr = Arc::new(AtomicBool::new(false));
+                let (input_tx, input_rx) = mpsc::channel(128);
+                let hevc_attempt = AtomicBool::new(false);
+                let attempt = options.clone();
+                let commands = async {
+                    while let Some(cmd) = rx.recv().await {
+                        match cmd {
+                            ClientCommand::Disconnect => break,
+                            ClientCommand::GameStreamFallbackToH264
+                                if hevc_attempt.load(Ordering::Relaxed) =>
+                            {
+                                return true
                             }
+                            ClientCommand::Refresh => idr.store(true, Ordering::Relaxed),
+                            cmd @ (ClientCommand::Key { .. }
+                            | ClientCommand::Pointer { .. }
+                            | ClientCommand::SetViewOnly(_)
+                            | ClientCommand::ReleaseAllKeys) => {
+                                if let ClientCommand::SetViewOnly(locked) = cmd {
+                                    options.view_only = locked;
+                                }
+                                if input_tx.send(cmd).await.is_err() {
+                                    break;
+                                }
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
+                    false
+                };
+                tokio::select! {
+                    _=stop.cancelled()=>break Ok(()),
+                    _=events.closed()=>break Ok(()),
+                    retry=commands=>if !retry {break Ok(())},
+                    result=run(attempt,&events,idr.clone(),store.clone(),input_rx,&hevc_attempt)=>{
+                        if !hevc_attempt.load(Ordering::Relaxed) ||
+                            !result.as_ref().is_err_and(|e| e.is::<VideoNegotiationFailure>()) { break result; }
+                    },
                 }
-            };
-            let result = tokio::select! {
-                _=stop.cancelled()=>Ok(()),
-                _=events.closed()=>Ok(()),
-                _=closed=>Ok(()),
-                result=run(options,&events,idr.clone(),store,input_rx)=>result,
+                options.gamestream_hevc = false;
             };
             let reason = result
                 .err()
@@ -113,6 +141,7 @@ async fn run(
     idr: Arc<AtomicBool>,
     store: Arc<dyn PairingStore>,
     input: mpsc::Receiver<ClientCommand>,
+    hevc_attempt: &AtomicBool,
 ) -> Result<()> {
     events
         .send(SessionEvent::StateChanged(SessionState::Connecting))
@@ -124,7 +153,9 @@ async fn run(
     let account = endpoint.account();
     let loader = store.clone();
     let name = account.clone();
-    let saved = tokio::task::spawn_blocking(move || loader.load(&name)).await??;
+    let saved = tokio::task::spawn_blocking(move || loader.load(&name))
+        .await?
+        .context("Could not read the saved GameStream pairing")?;
     let pair = if let Some(raw) = saved {
         serde_json::from_str::<Pair>(&raw)?
     } else {
@@ -146,7 +177,9 @@ async fn run(
             .await?;
         let pair = endpoint.pair(info.https_port, &pin).await?;
         let raw = Zeroizing::new(serde_json::to_string(&pair)?);
-        tokio::task::spawn_blocking(move || store.save(&account, &raw)).await??;
+        tokio::task::spawn_blocking(move || store.save(&account, &raw))
+            .await?
+            .context("Sunshine accepted the PIN, but DeskVNC could not save the pairing")?;
         pair
     };
     events
@@ -156,12 +189,15 @@ async fn run(
         anyhow::bail!("Expected GameStream options");
     };
     let size = mode.dimensions();
+    let hevc = options.gamestream_hevc && info.codecs & 0x100 != 0;
     let (port, key, key_id) = endpoint.launch(info.https_port, &pair, size).await?;
+    hevc_attempt.store(hevc, Ordering::Relaxed);
     media::play(
         media::address(&options.host, port).await?,
         media::Session {
             key,
             key_id,
+            hevc,
             size,
             view_only: options.view_only,
             audio_output: options.gamestream_audio_output,

@@ -38,7 +38,13 @@ pub fn start_session(
     id: String,
     options: ConnectOptions,
 ) -> Result<(SessionHandle, mpsc::Receiver<SessionEvent>), OptionsMismatch> {
-    let (events, receiver) = mpsc::channel(256);
+    // Keep interactive video latency bounded while absorbing short decoder stalls.
+    let capacity = if driver.kind() == ProtocolKind::GameStream {
+        12
+    } else {
+        256
+    };
+    let (events, receiver) = mpsc::channel(capacity);
     let handle = driver.spawn(id, options, events)?;
     Ok((handle, receiver))
 }

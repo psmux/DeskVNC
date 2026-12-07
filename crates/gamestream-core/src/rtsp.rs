@@ -104,10 +104,18 @@ impl Rtsp {
             .split_once("\r\n\r\n")
             .context("Incomplete RTSP response")?;
         let mut lines = head.lines();
-        ensure!(
-            lines.next().and_then(|l| l.split_whitespace().nth(1)) == Some("200"),
-            "Sunshine rejected RTSP {method}"
-        );
+        let status = lines
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .context("Missing RTSP status")?;
+        if status != "200" {
+            if matches!(method, "ANNOUNCE" | "PLAY") {
+                return Err(
+                    crate::VideoNegotiationFailure("Sunshine rejected the video session").into(),
+                );
+            }
+            bail!("Sunshine rejected RTSP {method}");
+        }
         let mut headers = BTreeMap::new();
         for line in lines {
             let (k, v) = line.split_once(':').context("Invalid RTSP header")?;
@@ -182,6 +190,7 @@ pub(crate) async fn negotiate(
     audio: u16,
     key: &[u8; 16],
     size: (u16, u16),
+    hevc: bool,
 ) -> Result<Streams> {
     let mut rtsp = Rtsp {
         addr,
@@ -232,7 +241,9 @@ pub(crate) async fn negotiate(
             "a=x-nv-video[0].videoEncoderSlicesPerFrame:1\r\n",
             "a=x-nv-video[0].maxNumReferenceFrames:1\r\n",
             "a=x-nv-vqos[0].bw.maximumBitrateKbps:{}\r\n",
-            "a=x-nv-vqos[0].bitStreamFormat:0\r\n",
+            "a=x-nv-clientSupportHevc:{}\r\n",
+            "a=x-nv-video[0].dynamicRangeMode:0\r\n",
+            "a=x-nv-vqos[0].bitStreamFormat:{}\r\n",
             "a=x-nv-aqos.packetDuration:5\r\n",
             "a=x-nv-audio.surround.numChannels:2\r\n",
             "a=x-nv-audio.surround.channelMask:3\r\n",
@@ -245,6 +256,8 @@ pub(crate) async fn negotiate(
         size.0,
         size.1,
         if size.1 > 720 { 20000 } else { 10000 },
+        u8::from(hevc),
+        u8::from(hevc),
         if enabled & 4 != 0 { 0xa7 } else { 0x87 },
         enabled
     );

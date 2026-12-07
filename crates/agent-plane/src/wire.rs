@@ -490,6 +490,7 @@ pub fn command_name(command: &ClientCommand) -> &'static str {
         ClientCommand::Apple(_) => "apple-session",
         ClientCommand::RequestResize { .. } => "request-resize",
         ClientCommand::Refresh => "refresh",
+        ClientCommand::GameStreamFallbackToH264 => "gamestream-fallback-to-h264",
         ClientCommand::SetAlwaysRefresh(_) => "set-always-refresh",
         ClientCommand::SetViewOnly(_) => "set-view-only",
         ClientCommand::SetPreferScancodes(_) => "set-prefer-scancodes",

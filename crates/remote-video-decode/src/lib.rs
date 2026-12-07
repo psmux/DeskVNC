@@ -3,6 +3,7 @@
 
 pub mod apple_mvs;
 mod h264;
+pub mod hevc;
 #[cfg(feature = "h264")]
 pub use h264::CpuH264Decoder;
 pub use h264::{H264AccessUnit, H264Error};

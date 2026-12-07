@@ -1,8 +1,7 @@
 //! Low-delay HEVC Range Extensions decoding for one ordered sequence of pictures.
 //! Samples use four-byte big-endian NAL lengths. The platform adapter must
 //! return the submitted picture synchronously, since its destination can change.
-mod sample;
-pub use sample::{AccessUnit, DecodeError};
+pub use remote_video_decode::hevc::{AccessUnit, DecodeError};
 
 pub struct Decoder {
     parameters: [Vec<u8>; 3],
@@ -39,19 +38,19 @@ impl Decoder {
         }
         #[cfg(any(target_os = "macos", windows))]
         {
-            let sets = unit.sets.map(|s| s.as_ptr());
-            let lengths = unit.sets.map(<[u8]>::len);
+            let sets = unit.parameters().map(|s| s.as_ptr());
+            let lengths = unit.parameters().map(<[u8]>::len);
             let handle = unsafe {
                 desk_hevc_open(
-                    unit.size.0.into(),
-                    unit.size.1.into(),
+                    unit.size().0.into(),
+                    unit.size().1.into(),
                     sets.as_ptr(),
                     lengths.as_ptr(),
                 )
             };
             Ok(Self {
-                size: unit.size,
-                parameters: unit.sets.map(<[u8]>::to_vec),
+                size: unit.size(),
+                parameters: unit.parameters().map(<[u8]>::to_vec),
                 handle: std::ptr::NonNull::new(handle).ok_or(DecodeError::Unavailable)?,
             })
         }
@@ -60,7 +59,8 @@ impl Decoder {
     }
 
     pub fn accepts(&self, unit: &AccessUnit<'_>) -> bool {
-        unit.size == self.size && (unit.sets[0].is_empty() || unit.sets == self.parameters)
+        unit.size() == self.size
+            && (unit.parameters()[0].is_empty() || unit.parameters() == self.parameters)
     }
 
     pub fn decode(&mut self, unit: &AccessUnit<'_>) -> Result<Vec<u8>, DecodeError> {
@@ -75,8 +75,8 @@ impl Decoder {
             let status = unsafe {
                 desk_hevc_decode(
                     self.handle.as_ptr(),
-                    unit.data.as_ptr(),
-                    unit.data.len(),
+                    unit.bytes().as_ptr(),
+                    unit.bytes().len(),
                     pixels.as_mut_ptr(),
                 )
             };
