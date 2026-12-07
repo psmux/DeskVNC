@@ -21,6 +21,11 @@ These must be stopped:
 * A malicious server. A host the person dials must not receive the login of
   an item meant for another machine. A server can lie about its name, so the
   rule is about the address and port DeskVNC actually dials.
+* A gateway in the way. An SSH tunnel's gateway decides where the dialed
+  address and port land, and an RD Gateway with no account of its own is
+  sent the login itself. The tunnel and gateway settings live in SQLite, and
+  a first contact host key is accepted on the webview's word. So a gateway
+  is part of the binding, and the item's URIs never approve one.
 * Agent plane clients. An agent can open sessions on hosts. It must not be
   able to approve an item for a host or pull a login out.
 * A tampered profile database. The `credentials` row naming a vault item is
@@ -139,21 +144,39 @@ renders the `UnlockPrompt` it is given.
 
 ## The binding rule
 
+A connect may go through a gateway, `Dialed::via`, a `Via { address, port }`:
+
+* an SSH tunnel's gateway (its host, or the VNC address when it names none,
+  and its port), for every protocol;
+* an RD Gateway, when the login would be offered to it: no access token and
+  no account of its own. Its host and port (443 when none).
+
+A connect through both is refused with `password-manager-link`.
+
 A vault item signs in to a host only when one of these holds:
 
-1. One of the item's login URIs names the dialed host. Addresses compare by
-   `address_key`: brackets and spaces gone, an IP address in its canonical
-   form (`FE80:0::1` is `fe80::1`), anything else through
-   `normalize_address` (case and a trailing dot ignored). No short name
-   folding: `srv01` is not `srv01.corp.example`. A URI that names a port
-   must name the dialed port. A URI with no port names every port. The
-   scheme is not compared.
-2. The person approved exactly this (provider, item id, address, port)
-   before. Approvals live in the protected record.
+1. The connect goes through no gateway, and one of the item's login URIs
+   names the dialed host. Addresses compare by `address_key`: brackets gone,
+   an IP address in its canonical form (`FE80:0::1` is `fe80::1`), anything
+   else through `normalize_address` (case and a trailing dot ignored). No
+   short name folding: `srv01` is not `srv01.corp.example`. A URI that names
+   a port must name the dialed port. A URI with no port names every port.
+   The scheme is not compared.
+2. The person approved exactly this (provider, item id, address, port, via)
+   before. Approvals live in the protected record. An approval through one
+   gateway covers neither a direct connect nor another gateway, and a direct
+   approval covers no gateway. A record written before `via` existed reads
+   as direct approvals.
 
 Otherwise the answer is `Resolution::NeedsApproval`, which carries no
-password. The address and port are the ones actually dialed, after the
-default port is filled in, never a name the server reported.
+password, and names the gateway for the dialog. The address and port are
+the ones actually dialed, after the default port is filled in, never a name
+the server reported. An address (or gateway address) with whitespace or a
+control character anywhere in it is refused before the provider runs.
+
+Only an unlock and a connect a person started (`Who::Person`) restart the
+idle time. An agent's connect, an automatic reconnect and a search from the
+webview do not.
 
 ## API the shell (src-tauri) must call
 
@@ -183,10 +206,12 @@ registry.search(id, query: &str, near: Option<VaultNear>) -> Result<Vec<VaultIte
 
 // connect
 linked_vault_item(&Store, &HostProfile) -> Result<Option<VaultRef>>   // unchanged
-registry.resolve_for_host(&VaultRef, &Dialed { address, port, protocol }, &CredentialStore)
+registry.resolve_for_host(&VaultRef, &Dialed { address, port, protocol, via }, Who,
+                          &CredentialStore)
     -> Result<Resolution>  // Login(VaultLogin) | NeedsApproval { provider, item_id,
-                           //   item_name, username, address, port }
-registry.approve_binding(provider, item_id, address, port, &CredentialStore) -> Result<()>
+                           //   item_name, username, address, port, via }
+registry.approve_binding(provider, item_id, address, port, via: Option<&Via>,
+                         &CredentialStore) -> Result<()>
 
 // timer
 registry.tick(SystemTime::now()) -> Vec<String>       // every TICK_INTERVAL (30 s);
@@ -208,7 +233,16 @@ What the shell must do:
   The add and remove commands should be confirmed outside the webview too.
 * `approve_binding` must only follow a yes in a native dialog shown by Rust
   (for example `tauri-plugin-dialog`), which shows the item name, user name,
-  address and port from `NeedsApproval`. Never expose `approve_binding` as a
+  address and port from `NeedsApproval`, and the gateway when `via` is set.
+  Text from the vault is printed on one line (control characters become
+  spaces).
+* Pass `Who::Person` only for a connect a person started.
+* Give every session that signs in from a vault a reconnect gate
+  (`remote_core::CredentialGate` in `ConnectOptions::credential_gate`). Every
+  automatic reconnect asks it first; it resolves the item again as an agent
+  would, so a lock, a removal or a revoked approval since the session
+  started stops the session instead of signing in with the password it
+  fetched before. Never expose `approve_binding` as a
   command the webview or the agent plane can call directly.
 * On `Resolution::Login`, use `login.into_stored(kind)` as today. On
   `NeedsApproval`, ask; on no, fail the connect. On any `Err`, fail the
@@ -217,4 +251,5 @@ What the shell must do:
   covers `ProviderNotEnabled` after a provider was removed.
 * Agent sessions take the same path, but an agent never gets the approval
   dialog. `NeedsApproval` fails the agent's connect with a message telling
-  the person to connect once by hand.
+  the person to connect once by hand. That message never carries the item's
+  name.

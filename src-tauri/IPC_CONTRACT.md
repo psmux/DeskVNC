@@ -421,9 +421,26 @@ The item signs in only to the machine this connect actually dials: the
 `address` and `port` `connect_session` was given (after the default port is
 filled in) or `files_connect`'s `config.host` and `config.port`, never the
 profile's address or a name the server reports. It may when one of the
-item's login URIs names that host (and that port, when the URI names one),
-or when the person approved exactly this provider, item, address and port
-before. See `docs/CREDENTIAL_PROVIDERS.md`, "The binding rule".
+item's login URIs names that host (and that port, when the URI names one)
+and the connect goes through no gateway, or when the person approved
+exactly this provider, item, address, port and gateway before.
+
+A gateway is a machine that decides where that address and port land: the
+SSH tunnel's gateway of a host with `ssh_tunnel` enabled (its host, or the
+host's address when it names none, and its port), or an RD Gateway that
+would be sent the login (no access token, no account of its own). Through
+one, the URIs never match: the person is asked, and the approval is kept
+for that gateway only. A connect through both a tunnel and such an RD
+Gateway fails with `password-manager-link`. An address with whitespace or a
+control character in it fails with `password-manager-link` before the
+provider runs. See `docs/CREDENTIAL_PROVIDERS.md`, "The binding rule".
+
+A session that signed in from a vault item asks the vault again before
+every automatic reconnect, as an agent would (no dialog, no unlock window).
+If the provider was locked or removed, or the approval revoked, the session
+stops with that error as its `Disconnected` reason instead of signing in
+with the password it fetched before. The Reconnect button connects anew and
+goes through the full rule.
 
 Every failure fails the connect. Nothing falls back to a password DeskVNC
 keeps or to a prompt. The error is a plain string. For the three provider
@@ -438,7 +455,7 @@ and an empty one reads `unknown`. `password-manager-link` carries no id:
 | Symbol | When | A person's connect | An agent's connect |
 |---|---|---|---|
 | `provider-locked` | the provider is locked | Rust opens the unlock window (as `request_secret_provider_unlock` does) over the window that connected, then fails. Retrying after the unlock works. | fails, opens nothing |
-| `provider-binding-refused` | the item's URIs do not name the dialed host and nothing approved it | Rust asks in a native dialog: "Use the Bitwarden login <item> (<username>) for <address>:<port>?". Yes stores the approval and the connect goes on; No fails. | fails, never asks; the person connects once by hand |
+| `provider-binding-refused` | the item's URIs do not name the dialed host, or the connect goes through a gateway, and nothing approved it | Rust asks in a native dialog: "Use the Bitwarden login <item> (<username>) for <address>:<port>?", or with a gateway "... for <address>:<port> through the gateway <gateway>:<port>?". Yes stores the approval and the connect goes on; No fails. | fails, never asks, and the message does not name the item; the person connects once by hand |
 | `provider-removed` | the credential names a provider that is not added (any more) | fails | fails |
 | `password-manager-link` | anything else: the store, the provider's program, an item that is gone | fails | fails |
 
@@ -446,7 +463,9 @@ and an empty one reads `unknown`. `password-manager-link` carries no id:
 rejected password. A connect is an agent's when the agent plane opened its
 session, or asked to open that machine in the last 60 seconds
 (`Providers::note_agent_dial`); a Files sidecar an agent opens is always the
-agent's.
+agent's. The mark is set only when the agent's open will dial (not for a
+machine already open) and the first connect that finds it uses it up. Only
+a person's connect restarts a provider's idle time.
 
 The Files panel of an SSH host (`files_connect` and an agent's sidecar) takes
 the same user name and password. No other protocol has one.
@@ -470,15 +489,15 @@ enabled; `unlock_credentials` loads them again.
 | `secret_provider_catalog` | `invoke("secret_provider_catalog")` | main | `{ id, name }[]`, every provider this build ships. Static, starts nothing. |
 | `secret_providers` | `invoke("secret_providers")` | main | `ProviderInfo[]` for ADDED providers only: `{ id, name, state, account, detail, idleLockMinutes }`. `state` is `"ready" \| "locked" \| "signedOut" \| "notInstalled" \| "error"`; `account` and `detail` are `string \| null`. With none added, `[]` and no process starts. |
 | `detect_secret_provider_program` | `invoke("detect_secret_provider_program", { provider })` | main | `string \| null`, a suggested program path for the add dialog. Looks at files only. |
-| `add_secret_provider` | `invoke("add_secret_provider", { provider, program, idleLockMinutes })` | main | `void`. `program` must be an absolute path to an existing file, `idleLockMinutes` 1 to 1440. Rust then shows a NATIVE confirmation naming the provider and the program; Cancel rejects with `provider-add-cancelled: …`. Adding one already added replaces its program and idle time and locks it. |
+| `add_secret_provider` | `invoke("add_secret_provider", { provider, program, idleLockMinutes })` | main | `void`. `program` must be an absolute path to an existing file, with no line break or other control character. `idleLockMinutes` is clamped to 1 to 1440. Rust then shows a NATIVE confirmation naming the provider, the program and the idle time; Cancel rejects with `provider-add-cancelled: …`. For a provider already added the dialog is titled "Change", its button says "Change", and it shows the old and new program and idle time where they differ; a yes replaces them and locks it. |
 | `remove_secret_provider` | `invoke("remove_secret_provider", { provider })` | main | `void`, after a NATIVE confirmation that says how many saved credentials use it; Cancel rejects with `provider-remove-cancelled: …`. Its approvals are deleted. Credentials that name its items are kept and fail with `provider-removed` until edited. |
 | `request_secret_provider_unlock` | `invoke("request_secret_provider_unlock", { provider })` | main, `session-*` | `void`. Opens (or focuses) the window `provider-unlock-<provider>` at `index.html?providerUnlock=<provider>`, 420 by 320, centred, owned by the calling window. Rejects with `provider-removed: …` for a provider that is not added. |
 | `secret_provider_unlock_prompt` | `invoke("secret_provider_unlock_prompt", { provider })` | `provider-unlock-<provider>` only | `{ name, kind: "delegated" } \| { name, kind: "fields", fields: { id, label, kind: "secret" \| "text" \| "filePath" }[] }`. `name` is the provider's display name, e.g. `"Bitwarden"`. |
 | `unlock_secret_provider` | `invoke("unlock_secret_provider", { provider, fields })` | `provider-unlock-<provider>` only | `void`. `fields` is `{ [id]: string }`, keyed by the prompt's field ids. Rejects with the provider's sentence on a wrong master password. On success `secret-providers-changed` is emitted and the page closes its own window. |
 | `lock_secret_provider` | `invoke("lock_secret_provider", { provider })` | main | `void` |
 | `search_secret_provider` | `invoke("search_secret_provider", { provider, query, near? })` | main | `VaultItem[]`, at most 50. Never a password. |
-| `secret_provider_bindings` | `invoke("secret_provider_bindings")` | main | `{ provider, itemId, itemName, address, port }[]`, the approvals a person gave in the native dialog. `itemName` is the name a saved credential recorded for the item, or `null`; nothing is read from the vault. `address` is lower case, no brackets, canonical for an IP. |
-| `revoke_secret_provider_binding` | `invoke("revoke_secret_provider_binding", { provider, itemId, address, port })` | main | `void`. Revoking one that is not there is not an error. |
+| `secret_provider_bindings` | `invoke("secret_provider_bindings")` | main | `{ provider, itemId, itemName, address, port, via }[]`, the approvals a person gave in the native dialog. `itemName` is the name a saved credential recorded for the item, or `null`; nothing is read from the vault. `address` is lower case, no brackets, canonical for an IP. `via` is `{ address, port }` (same form) for an approval given through a gateway, `null` for a direct one. |
+| `revoke_secret_provider_binding` | `invoke("revoke_secret_provider_binding", { provider, itemId, address, port, via? })` | main | `void`. `via` as listed; absent or `null` names the direct approval. Revoking one that is not there is not an error. |
 
 The Windows column is enforced twice: by the capability files
 (`default.json` for main, `session.json` for `session-*`,
