@@ -69,6 +69,7 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ### Fixed
 
+* An RDP host whose Windows account has no password can now connect: tick "This account has no password" in the host editor or at the sign in prompt, and if Windows refuses it by policy the message names the setting to change (#124).
 * Escape closes only the dialog on top. With the master password dialog open
   over the host editor, Preferences, a session or its file panel or terminal,
   one Escape used to close both.

@@ -974,6 +974,10 @@ export function Library({
             domain: draft.rdpDomain,
             password: draft.password,
             gatewayPassword: draft.rdgPassword,
+            noPassword: Boolean(draft.rdpNoPassword),
+            // Unticked over a saved blank with nothing typed: the person
+            // wants to be asked again (issue #124).
+            forgetPassword: Boolean(draft.rdpBlankSaved && !draft.rdpNoPassword && !draft.password),
           });
         } else if (draft.protocol === "ssh") {
           // `save_password` (Rust) already carries `sshUser` / `sshPassword`

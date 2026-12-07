@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   portOnProtocolChange,
   portWasTouched,
+  rdpCredentialPayload,
   vncCredentialPayload,
   vncTakesUsername,
 } from "./hostDraft";
@@ -103,6 +104,33 @@ describe("vncCredentialPayload", () => {
     // A name left in the box from an earlier security type is not saved.
     expect(vncCredentialPayload("alice", "pw", false)).toEqual({ vncPassword: "pw" });
     expect(vncCredentialPayload("", "", false)).toBeNull();
+  });
+});
+
+// Issue #124: a Windows account with no password.
+describe("rdpCredentialPayload", () => {
+  const base = { user: "alice", domain: "", password: "" };
+
+  it("sends no password for an empty box, so nothing saved still asks", () => {
+    expect(rdpCredentialPayload(base)).toEqual({
+      payload: { rdpUser: "alice" },
+      forgetPassword: false,
+    });
+  });
+
+  it("sends an explicit blank only when the box is ticked", () => {
+    expect(rdpCredentialPayload({ ...base, noPassword: true }).payload).toEqual({
+      rdpUser: "alice",
+      rdpPassword: "",
+    });
+    // A password typed before ticking the box does not go with it.
+    expect(rdpCredentialPayload({ ...base, password: "pw", noPassword: true }).payload.rdpPassword).toBe("");
+    expect(rdpCredentialPayload({ ...base, password: "pw" }).payload.rdpPassword).toBe("pw");
+  });
+
+  it("forgets a saved blank only when nothing replaces it", () => {
+    expect(rdpCredentialPayload({ ...base, forgetPassword: true }).forgetPassword).toBe(true);
+    expect(rdpCredentialPayload({ ...base, password: "pw", forgetPassword: true }).forgetPassword).toBe(false);
   });
 });
 

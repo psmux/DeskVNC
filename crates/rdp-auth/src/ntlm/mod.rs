@@ -672,6 +672,37 @@ mod tests {
         );
     }
 
+    /// A local account with no password (issue #124) signs in with a full
+    /// NTLMv2 response computed from the empty password, not an anonymous
+    /// one. The proof is recomputed here from `NTOWFv2("", ...)` and the
+    /// `temp` the client sent, so a client that quietly put anything else in
+    /// place of the blank would fail it.
+    #[test]
+    fn a_blank_password_produces_a_real_ntlmv2_response() {
+        let mut blank = config();
+        blank.identity = Identity::from_prompt("User", "Domain", "").unwrap();
+        let mut client = NtlmClient::new(blank);
+        let _ = client.step(&[]).unwrap();
+        let GssStep::FinalToken(auth) = client.step(&modern_challenge()).unwrap() else {
+            panic!("the second step must produce the AUTHENTICATE token");
+        };
+        assert!(client.is_complete());
+
+        let parsed = messages::decode_authenticate(&auth).unwrap();
+        assert_eq!(parsed.user_name, crypto::unicode("User"));
+        let response = &parsed.nt_challenge_response;
+        assert!(response.len() > 16 + 28, "an anonymous response is empty");
+        let (proof, temp) = response.split_at(16);
+        let server_challenge = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+        let key = crypto::ntowf_v2("", "User", "Domain");
+        assert_eq!(&*crypto::nt_proof_str(&key, &server_challenge, temp), proof);
+        let other = crypto::ntowf_v2("Password", "User", "Domain");
+        assert_ne!(
+            &*crypto::nt_proof_str(&other, &server_challenge, temp),
+            proof
+        );
+    }
+
     #[test]
     fn two_exchanges_with_one_password_produce_different_key_material() {
         // NTLMSSP_NEGOTIATE_KEY_EXCH is what makes this true: the exported

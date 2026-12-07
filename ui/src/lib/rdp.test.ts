@@ -90,6 +90,21 @@ describe("the disconnect copy", () => {
     );
   });
 
+  // Issue #124: the exact reason the RDP driver sends when Windows refuses a
+  // blank password by policy (`BLANK_PASSWORD_REFUSED` in rdp-core's nla.rs).
+  it("explains the Windows policy when a blank password is refused", () => {
+    const reason =
+      "authentication failed: the remote computer does not accept a blank password over " +
+      'remote desktop. Its policy "Accounts: Limit local account use of blank passwords ' +
+      'to console logon only" is enabled';
+    const text = diagnose(reason);
+    expect(text).toContain("Limit local account use of blank passwords to console logon only");
+    expect(text).toContain("Disabled");
+    expect(text).not.toContain("Incorrect password");
+    // Reconnecting asks again, where a real password can be typed instead.
+    expect(isAuthFailure(reason)).toBe(true);
+  });
+
   it("does not report a policy refusal as a wrong password", () => {
     expect(diagnose("ntlm-refused-by-policy")).not.toContain("Incorrect password");
   });

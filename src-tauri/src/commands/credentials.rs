@@ -24,11 +24,18 @@ use crate::state::AppState;
 /// saving one silently erased the other. This is the same rule the
 /// post-connect save applies (`PendingCredentialSave::merge_into`). Removing
 /// credentials is `delete_password`, which drops the whole entry.
+///
+/// `forget_rdp_password` is the one field level removal, and it exists for
+/// the explicit blank of issue #124: a host saved as "this account has no
+/// password" whose box is then unticked with nothing typed goes back to
+/// having no RDP password saved, so the next connect asks. Absent, which is
+/// what every older webview sends, it changes nothing.
 #[tauri::command]
 pub async fn save_password(
     state: State<'_, AppState>,
     host_id: String,
     creds: StoredCredentials,
+    forget_rdp_password: Option<bool>,
 ) -> Result<(), String> {
     refuse_saved_credential_account(&host_id)?;
     let credentials = state.credentials.clone();
@@ -43,17 +50,35 @@ pub async fn save_password(
                 StoredCredentials::default()
             }
         };
-        let merged = merge_dialog_write(creds, existing);
+        let forget = forget_rdp_password.unwrap_or(false);
+        let merged = dialog_write(creds, existing, forget);
         credentials.save(&host_id, &merged)?;
         // The library row carries the flag the editor and the key icon read.
         // Only a successful connect used to set it, so a password saved in
         // the editor came back looking blank the next time it was opened.
         if holds_password(&merged) {
             mark_saved(&store, &host_id, true);
+        } else if forget {
+            mark_saved(&store, &host_id, false);
         }
         Ok::<(), vnc_store::Error>(())
     })
     .await
+}
+
+/// [`merge_dialog_write`], then the RDP password dropped when the editor
+/// asked for that and sent no new one.
+fn dialog_write(
+    creds: StoredCredentials,
+    existing: StoredCredentials,
+    forget_rdp_password: bool,
+) -> StoredCredentials {
+    let sent_one = creds.rdp_password.is_some();
+    let mut merged = merge_dialog_write(creds, existing);
+    if forget_rdp_password && !sent_one {
+        merged.rdp_password = None;
+    }
+    merged
 }
 
 /// A saved credential's secret is written only by `save_saved_credential`.
@@ -99,6 +124,10 @@ pub struct SavedUserNames {
     pub rdp_user: Option<String>,
     pub rdp_domain: Option<String>,
     pub ssh_user: Option<String>,
+    /// The RDP password saved is the explicit blank of issue #124, so the
+    /// editor can show its "this account has no password" box ticked. A
+    /// choice the person made, not a secret: the blank is the absence of one.
+    pub rdp_blank_password: bool,
 }
 
 impl From<&StoredCredentials> for SavedUserNames {
@@ -108,6 +137,7 @@ impl From<&StoredCredentials> for SavedUserNames {
             rdp_user: c.rdp_user.clone(),
             rdp_domain: c.rdp_domain.clone(),
             ssh_user: c.ssh_user.clone(),
+            rdp_blank_password: c.rdp_password.as_deref() == Some(""),
         }
     }
 }
@@ -382,8 +412,42 @@ mod tests {
         let json = serde_json::to_string(&names).unwrap();
         assert_eq!(
             json,
-            r#"{"vncUser":"alice","rdpUser":"bob","rdpDomain":"CORP","sshUser":null}"#
+            r#"{"vncUser":"alice","rdpUser":"bob","rdpDomain":"CORP","sshUser":null,"rdpBlankPassword":false}"#
         );
+    }
+
+    /// Issue #124. The editor's "this account has no password" box sends
+    /// `rdpPassword: ""`, which is kept as a blank and counts as saved, and
+    /// replaces a real password saved before it. Unticking the box with
+    /// nothing typed forgets it, so the next connect asks again; unticking it
+    /// and typing one stores that one.
+    #[test]
+    fn an_explicit_blank_rdp_password_is_saved_and_can_be_forgotten() {
+        let existing = StoredCredentials {
+            rdp_user: Some("alice".into()),
+            rdp_password: Some("old".into()),
+            rdg_password: Some("gw".into()),
+            ..Default::default()
+        };
+        let blank = dialog_write(sent(r#"{"rdpPassword":""}"#), existing, false);
+        assert_eq!(blank.rdp_password.as_deref(), Some(""));
+        assert_eq!(blank.rdp_user.as_deref(), Some("alice"));
+        assert!(holds_password(&blank));
+        assert!(SavedUserNames::from(&blank).rdp_blank_password);
+
+        // A blank box without the tick is still "keep what is saved".
+        let kept = dialog_write(sent(r#"{"rdpUser":"alice"}"#), blank.clone(), false);
+        assert_eq!(kept.rdp_password.as_deref(), Some(""));
+
+        let forgotten = dialog_write(sent(r#"{"rdpUser":"alice"}"#), blank.clone(), true);
+        assert_eq!(forgotten.rdp_password, None);
+        assert_eq!(forgotten.rdp_user.as_deref(), Some("alice"));
+        assert_eq!(forgotten.rdg_password.as_deref(), Some("gw"));
+        assert!(!SavedUserNames::from(&forgotten).rdp_blank_password);
+
+        let replaced = dialog_write(sent(r#"{"rdpPassword":"new"}"#), blank, true);
+        assert_eq!(replaced.rdp_password.as_deref(), Some("new"));
+        assert!(!SavedUserNames::from(&replaced).rdp_blank_password);
     }
 
     #[test]

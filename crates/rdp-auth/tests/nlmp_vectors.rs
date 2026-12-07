@@ -208,6 +208,32 @@ fn ntowf_v2_matches_4_2_4_1_1() {
     assert_eq!(*crypto::lmowf_v2(PASSWORD, USER, DOMAIN), NTOWF_V2);
 }
 
+/// `NTOWFv2("", "User", "Domain")`, for a local account with no password
+/// (issue #124). Windows takes one over Remote Desktop when "Accounts: Limit
+/// local account use of blank passwords to console logon only" is Disabled.
+///
+/// Section 4.2 has no blank password example, so this value is built from two
+/// published facts instead: the NT hash of the empty string, `MD4("")`, is
+/// `31d6cfe0d16ae931b73c59d7e0c089c0`, and the HMAC over
+/// `UNICODE("USER") || UNICODE("Domain")` keyed with it was computed outside
+/// this crate. The same outside computation keyed with the NT hash of
+/// "Password" reproduces 4.2.4.1.1's `NTOWF_V2`, which is why the method can
+/// be trusted for the blank one.
+const NTOWF_V2_BLANK: [u8; 16] = [
+    0x7b, 0x88, 0xe8, 0x91, 0x9e, 0x1e, 0x3a, 0xea, 0x96, 0x3a, 0xc3, 0x47, 0xf2, 0x78, 0xb1, 0xc9,
+];
+
+/// An empty password is a real password to NTLMv2. It hashes to the NT hash of
+/// the empty string and goes through the same HMAC; it is not the anonymous
+/// case, which MS-NLMP 3.3.2 reserves for an empty user and an empty password
+/// together.
+#[test]
+fn ntowf_v2_of_a_blank_password() {
+    assert_eq!(*crypto::ntowf_v2("", USER, DOMAIN), NTOWF_V2_BLANK);
+    assert_eq!(*crypto::lmowf_v2("", USER, DOMAIN), NTOWF_V2_BLANK);
+    assert_ne!(NTOWF_V2_BLANK, NTOWF_V2);
+}
+
 /// The un-uppercased domain is a real distinction, not a restatement.
 #[test]
 fn only_the_user_name_is_uppercased() {
