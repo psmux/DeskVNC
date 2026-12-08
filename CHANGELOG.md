@@ -10,6 +10,16 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Security
+
+* Hardening: a saved host's password, RD Gateway password, SSH key
+  passphrase and SSH tunnel are now used only when the address and port
+  being dialled are that host's own. A host edited while one of its sessions
+  is open is refused on Reconnect, with a message asking to open it again
+  from the library. The Files panel, the terminal and the WSL Detect button
+  check the address the same way and sign in without the stored secret when
+  it differs.
+
 ## [0.36.14] (2026-12-05)
 
 ### Changed
