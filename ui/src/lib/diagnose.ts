@@ -157,6 +157,21 @@ export function diagnose(reason: unknown): string {
   // dismissing the password prompt would be reported as a failed login.
   if (r.includes("cancel")) return "Authentication was cancelled. Reconnect to try again.";
 
+  // Issue #124. A blank password Windows refused by policy, which the RDP
+  // driver names with this fragment of the policy's title. Above the generic
+  // password arm, which would call it a wrong password: nothing typed here
+  // will fix it, a setting on the remote computer will.
+  if (r.includes("limit local account use of blank passwords")) {
+    return (
+      "The remote computer does not accept a blank password over Remote " +
+      "Desktop. That is Windows' default. To allow it, open Local Security " +
+      "Policy on that computer, go to Local Policies, then Security Options, " +
+      "and set “Accounts: Limit local account use of blank passwords to " +
+      "console logon only” to Disabled. Or give the account a password and " +
+      "untick “This account has no password” for this computer."
+    );
+  }
+
   // Ordered above the generic password match for the same reason "cancel"
   // is: a message that mentions authentication and a domain policy must not
   // be reported as a wrong password. The two deserve opposite advice, and

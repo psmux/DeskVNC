@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { act } from "react";
 import { HostDialog, draftFromHost, type HostDraft } from "./HostDialog";
 import { blankHostProfile } from "../lib/types";
-import { vncCredentialPayload, vncTakesUsername } from "../lib/hostDraft";
+import { rdpCredentialPayload, vncCredentialPayload, vncTakesUsername } from "../lib/hostDraft";
+import { savedUserNames } from "../lib/tauri";
 
 // The editor asks the keychain for saved names and whether a password is
 // there. Those answers are what a host saved by 0.29.0 would give.
@@ -186,5 +187,96 @@ describe("a host imported from a .rdp file", () => {
   it("shows no note for a host typed in by hand", async () => {
     await open(() => {});
     expect(document.querySelector('[role="note"]')).toBeNull();
+  });
+});
+
+// Issue #124: a Windows account with no password.
+describe("the RDP no password box", () => {
+  function savedPc(): HostDraft {
+    return draftFromHost({
+      ...blankHostProfile("rdp"),
+      id: "pc-1",
+      friendlyName: "Office PC",
+      address: "192.0.2.30",
+      hasPassword: false,
+    });
+  }
+
+  async function openPc(onSave: (d: HostDraft) => void): Promise<void> {
+    await act(async () => {
+      root.render(createElement(HostDialog, { draft: savedPc(), groups: [], tags: [], onSave, onClose: () => {} }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  function box(): HTMLInputElement {
+    const b = document.querySelector<HTMLInputElement>('input[name="rdp-no-password"]');
+    if (!b) throw new Error("no 'This account has no password' box");
+    return b;
+  }
+
+  function forget(d: HostDraft): boolean {
+    // The rule Library applies when it saves the draft.
+    return Boolean(d.rdpBlankSaved && !d.rdpNoPassword && !d.password);
+  }
+
+  it("starts unticked, so an empty box still means nothing is saved", async () => {
+    const saved: HostDraft[] = [];
+    await openPc((d) => saved.push(d));
+    expect(box().checked).toBe(false);
+    await act(async () => {
+      button("Save Changes").click();
+    });
+    const d = saved[0];
+    expect(d.rdpNoPassword).toBeFalsy();
+    expect(rdpCredentialPayload({ user: d.rdpUser, domain: d.rdpDomain, password: d.password }).payload).toEqual({});
+  });
+
+  it("saves an explicit blank when ticked", async () => {
+    const saved: HostDraft[] = [];
+    await openPc((d) => saved.push(d));
+    type(field("User name"), "alice");
+    act(() => box().click());
+    expect(field("Password").disabled).toBe(true);
+    await act(async () => {
+      button("Save Changes").click();
+    });
+    const d = saved[0];
+    expect(d.rdpNoPassword).toBe(true);
+    expect(
+      rdpCredentialPayload({ user: d.rdpUser, domain: d.rdpDomain, password: d.password, noPassword: d.rdpNoPassword })
+        .payload,
+    ).toEqual({ rdpUser: "alice", rdpPassword: "" });
+  });
+
+  it("shows a saved blank ticked, and unticking it forgets the blank", async () => {
+    vi.mocked(savedUserNames).mockResolvedValueOnce({
+      vncUser: null,
+      rdpUser: "alice",
+      rdpDomain: null,
+      sshUser: null,
+      rdpBlankPassword: true,
+    });
+    const saved: HostDraft[] = [];
+    await openPc((d) => saved.push(d));
+    expect(box().checked).toBe(true);
+    act(() => box().click());
+    expect(document.body.textContent).toContain("you will be asked when you connect");
+    await act(async () => {
+      button("Save Changes").click();
+    });
+    const d = saved[0];
+    expect(d.rdpNoPassword).toBe(false);
+    expect(forget(d)).toBe(true);
+    expect(
+      rdpCredentialPayload({ user: d.rdpUser, domain: d.rdpDomain, password: d.password, forgetPassword: forget(d) }),
+    ).toEqual({ payload: { rdpUser: "alice" }, forgetPassword: true });
+  });
+
+  it("is not offered for a VNC host", async () => {
+    await open(() => {});
+    expect(document.querySelector('input[name="rdp-no-password"]')).toBeNull();
   });
 });

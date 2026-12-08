@@ -224,6 +224,7 @@ pub async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
     identity: &ServerIdentity,
 ) -> Result<rdp_auth::Outcome> {
     let mut client = credssp_client(creds, opts, identity)?;
+    let blank = creds.password.as_deref() == Some("");
     let started = std::time::Instant::now();
     let mut input: Vec<u8> = Vec::new();
 
@@ -233,7 +234,7 @@ pub async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
                 stage: ConnectStage::Credssp,
             });
         }
-        match client.step(&input)? {
+        match client.step(&input).map_err(|e| auth_error(e, blank))? {
             Step::SendAndExpect(bytes) => {
                 framer.write_pdu(&bytes).await?;
                 // A TSRequest is a bare DER SEQUENCE inside TLS: no TPKT, no
@@ -271,6 +272,34 @@ pub async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     Ok(outcome)
+}
+
+/// `STATUS_ACCOUNT_RESTRICTION`, MS-ERREF 2.3.1. What Windows puts in
+/// `TSRequest.errorCode` when it refuses a blank password over the network.
+const STATUS_ACCOUNT_RESTRICTION: u32 = 0xC000_006E;
+
+/// The sentence a refused blank password produces. It names the Windows
+/// policy by its exact title so a person can find it in `secpol.msc`, and
+/// `ui/src/lib/diagnose.ts` matches it to give the longer advice.
+pub const BLANK_PASSWORD_REFUSED: &str =
+    "the remote computer does not accept a blank password over remote desktop. Its policy \
+     \"Accounts: Limit local account use of blank passwords to console logon only\" is enabled";
+
+/// A CredSSP failure, read with the knowledge of whether the password was the
+/// explicit blank (issue #124).
+///
+/// `STATUS_ACCOUNT_RESTRICTION` covers several policies, and for an ordinary
+/// password it keeps its general meaning. For a blank one it is almost
+/// always the console only policy, which is the default on every Windows
+/// release, and saying so is the difference between "policy says no" and a
+/// setting the person can actually go and change. It is reported as an
+/// authentication failure, not a fatal one, so a blank typed at the prompt
+/// can be answered with a real password on the next attempt.
+fn auth_error(e: rdp_auth::AuthError, blank: bool) -> RdpError {
+    if blank && e == rdp_auth::AuthError::ServerStatus(STATUS_ACCOUNT_RESTRICTION) {
+        return RdpError::AuthFailed(BLANK_PASSWORD_REFUSED.to_owned());
+    }
+    e.into()
 }
 
 /// `AUTHZ_SUCCESS`, MS-RDPBCGR 2.2.10.2.
@@ -556,5 +585,33 @@ f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e16
         assert!(!RdpError::NlaRefused.is_transient());
         assert!(RdpError::NlaRefused.needs_user_action());
         assert_eq!(RdpError::NlaRefused.symbol(), Some("nla-refused"));
+    }
+
+    /// Issue #124. A blank password refused with `STATUS_ACCOUNT_RESTRICTION`
+    /// names the Windows policy and stays an authentication failure, so the
+    /// prompt can ask for a real password. The same code for an ordinary
+    /// password keeps its general meaning.
+    #[test]
+    fn a_refused_blank_password_names_the_windows_policy() {
+        let refused = rdp_auth::AuthError::ServerStatus(STATUS_ACCOUNT_RESTRICTION);
+
+        let blank = auth_error(refused, true);
+        assert!(matches!(blank, RdpError::AuthFailed(_)), "{blank:?}");
+        assert!(blank.needs_user_action());
+        assert!(
+            blank
+                .user_message()
+                .contains("Limit local account use of blank passwords to console logon only"),
+            "{blank}"
+        );
+
+        let ordinary = auth_error(refused, false);
+        assert!(
+            !ordinary.user_message().contains("blank password"),
+            "{ordinary}"
+        );
+
+        let wrong = auth_error(rdp_auth::AuthError::ServerStatus(0xC000_006D), true);
+        assert!(!wrong.user_message().contains("blank password"), "{wrong}");
     }
 }

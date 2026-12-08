@@ -11,6 +11,7 @@ import {
 import { blankHostProfile, type HostGroup, type HostProfile, type HostTag } from "../lib/types";
 import { inTauri, mustInvoke, safeInvoke, safeListen } from "../lib/tauri";
 import { saveCredentials } from "../lib/credentialStore";
+import { rdpCredentialPayload, type RdpCredentialInput } from "../lib/hostDraft";
 import { mergeGroupLocal, mergeTagLocal } from "../lib/groupTagEdit";
 import { listSavedCredentials, type SavedCredential } from "../lib/savedCredentials";
 import { CREDENTIALS_UNLOCKED } from "../components/CredentialUnlock";
@@ -88,10 +89,7 @@ interface HostsContextValue {
    * because `save_password` merges per field on the Rust side, so writing
    * them never disturbs a VNC password or an SSH passphrase on the same host.
    */
-  saveRdpCredentials: (
-    hostId: string,
-    creds: { user: string; domain: string; password: string; gatewayPassword?: string },
-  ) => Promise<void>;
+  saveRdpCredentials: (hostId: string, creds: RdpCredentialInput) => Promise<void>;
   deletePassword: (hostId: string) => Promise<void>;
   wakeHost: (hostId: string) => Promise<void>;
   /**
@@ -546,26 +544,20 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
   );
 
   const saveRdpCredentials = useCallback(
-    async (
-      hostId: string,
-      creds: { user: string; domain: string; password: string; gatewayPassword?: string },
-    ): Promise<void> => {
-      // Only non-empty fields are sent: `save_password` fills in rather than
-      // overwrites, so an empty box in the editor means "keep what is
-      // stored" exactly as the password box already does.
-      const payload: Record<string, string> = {};
-      if (creds.user.trim()) payload.rdpUser = creds.user.trim();
-      if (creds.domain.trim()) payload.rdpDomain = creds.domain.trim();
-      if (creds.password) payload.rdpPassword = creds.password;
-      if (creds.gatewayPassword) payload.rdgPassword = creds.gatewayPassword;
-      if (Object.keys(payload).length === 0) return;
+    async (hostId: string, creds: RdpCredentialInput): Promise<void> => {
+      const { payload, forgetPassword } = rdpCredentialPayload(creds);
+      if (Object.keys(payload).length === 0 && !forgetPassword) return;
       if (!inTauri()) return;
-      const outcome = await saveCredentials(hostId, payload);
-      if (outcome === "saved" && payload.rdpPassword) {
+      const outcome = await saveCredentials(hostId, payload, { forgetRdpPassword: forgetPassword });
+      if (outcome === "saved" && payload.rdpPassword !== undefined) {
         setHosts((prev) => prev.map((h) => (h.id === hostId ? { ...h, hasPassword: true } : h)));
+      } else if (outcome === "saved" && forgetPassword) {
+        // The blank was the only password, or it was not: the library row
+        // knows which, so read it back rather than guess.
+        await refresh();
       }
     },
-    [],
+    [refresh],
   );
 
   const deletePassword = useCallback(

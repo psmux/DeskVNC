@@ -117,6 +117,19 @@ export interface HostDraft {
    *  blob's `domain`. Blank means "leave what is stored alone". */
   rdpDomain: string;
   /**
+   * "This account has no password" (issue #124). Ticked, the save stores the
+   * RDP password as an explicit blank, which is not the same as nothing
+   * saved: nothing saved still asks at connect time, the blank signs in with
+   * an empty password. Absent means unticked.
+   */
+  rdpNoPassword?: boolean;
+  /**
+   * UI-only: the keychain already holds that explicit blank. Unticking the
+   * box with nothing typed then forgets it, so the next connect asks again.
+   * Never persisted.
+   */
+  rdpBlankSaved?: boolean;
+  /**
    * The RD Gateway account's password, for a gateway with an account of its
    * own. Written on save as `StoredCredentials.rdgPassword`, never into the
    * profile. Seeded blank like every password box: blank means "keep what is
@@ -380,6 +393,10 @@ export function HostDialog({
         rdpUser: prev.rdpUser || names.rdpUser || "",
         rdpDomain: prev.rdpDomain || names.rdpDomain || "",
         sshUser: prev.sshUser || names.sshUser || "",
+        rdpBlankSaved: Boolean(names.rdpBlankPassword),
+        // A box the person already changed is theirs; otherwise it shows
+        // what is saved.
+        rdpNoPassword: prev.rdpNoPassword ?? Boolean(names.rdpBlankPassword),
       }));
     });
     return () => {
@@ -396,6 +413,9 @@ export function HostDialog({
   const isSsh = d.protocol === "ssh";
   const isBoundary = d.protocol === "boundary";
   const caps = PROTOCOL_CAPS[d.protocol];
+  // A Windows logon, which is what has a domain, can be an account with no
+  // password at all (issue #124).
+  const rdpBlank = caps.domain && Boolean(d.rdpNoPassword);
   // Keyed on `rfbSecurity` rather than on the protocol's name: the security
   // type is what decides whether an RFB logon has an account in it.
   const showVncUser = caps.rfbSecurity && vncTakesUsername(d.securityPref, d.osHint);
@@ -814,13 +834,46 @@ export function HostDialog({
             <input
               className="field"
               type="password"
-              value={d.password}
-              placeholder={d.hasPassword ? t("••••••••  (unchanged)") : t("Optional")}
+              value={rdpBlank ? "" : d.password}
+              disabled={rdpBlank}
+              placeholder={
+                rdpBlank
+                  ? t("No password")
+                  : d.hasPassword
+                    ? t("••••••••  (unchanged)")
+                    : t("Optional")
+              }
               autoComplete="off"
               onChange={(e) => set({ password: e.target.value })}
             />
           </Field>
         )}
+        {/*
+          Issue #124. A Windows account with no password is a real account,
+          and Windows lets it in over Remote Desktop when its "Limit local
+          account use of blank passwords to console logon only" policy is
+          Disabled. An empty password box already means "keep what is saved"
+          or "ask me", so the blank needs a box of its own.
+        */}
+        {caps.domain ? (
+          <label className="flex items-start gap-2.5 text-sm text-primary">
+            <input
+              type="checkbox"
+              name="rdp-no-password"
+              className="mt-0.5 accent-(--accent)"
+              checked={rdpBlank}
+              onChange={(e) => set({ rdpNoPassword: e.target.checked, password: "" })}
+            />
+            <span>
+              {t("This account has no password")}
+              <span className="block text-xs text-tertiary">
+                {d.rdpBlankSaved && !rdpBlank && !d.password
+                  ? t("Saving forgets the blank password, so you will be asked when you connect.")
+                  : t("Windows accepts this only when the remote computer allows blank passwords over Remote Desktop.")}
+              </span>
+            </span>
+          </label>
+        ) : null}
           </>
         )}
 

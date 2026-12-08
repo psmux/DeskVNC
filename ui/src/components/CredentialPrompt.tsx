@@ -69,6 +69,11 @@ export function CredentialPrompt({
   const [domain, setDomain] = useState(start.domain);
   const [password, setPassword] = useState("");
   const [save, setSave] = useState(start.save); // opt-in, per PRD/10 §3.4
+  // A Windows account can have no password at all, and Windows takes one
+  // over Remote Desktop when its "Limit local account use of blank passwords
+  // to console logon only" policy is Disabled (issue #124). An empty box
+  // still means "not typed yet", so the blank has to be chosen on purpose.
+  const [noPassword, setNoPassword] = useState(false);
   const submitted = useRef(false);
 
   // A rejected attempt re-raises the prompt with a higher `attempt`. Clear the
@@ -105,14 +110,18 @@ export function CredentialPrompt({
   const retry = request.attempt > 1;
   const truncating = request.truncatesPassword && password.length > VNC_PASSWORD_LIMIT;
 
+  // Only RDP offers the blank: it is the protocol with Windows accounts.
+  const blank = needsDomain && noPassword;
+  const ready = blank || password.length > 0;
+
   const submit = (e: FormEvent): void => {
     e.preventDefault();
-    if (submitted.current || password.length === 0) return;
+    if (submitted.current || !ready) return;
     submitted.current = true;
     onSubmit(
       needsUsername ? username : null,
       needsDomain && domain.trim() !== "" ? domain.trim() : null,
-      password,
+      blank ? "" : password,
       save,
     );
   };
@@ -214,10 +223,30 @@ export function CredentialPrompt({
             autoComplete="current-password"
             spellCheck={false}
             aria-describedby={truncating ? "vnc-truncation-warning" : undefined}
-            value={password}
+            value={blank ? "" : password}
+            disabled={blank}
+            placeholder={blank ? t("No password") : undefined}
             onChange={(e) => setPassword(e.target.value)}
           />
         </label>
+
+        {needsDomain ? (
+          <label className="flex items-start gap-2.5 text-sm text-primary">
+            <input
+              type="checkbox"
+              name="no-password"
+              className="mt-0.5 accent-(--accent)"
+              checked={noPassword}
+              onChange={(e) => setNoPassword(e.target.checked)}
+            />
+            <span>
+              {t("This account has no password")}
+              <span className="block text-xs text-tertiary">
+                {t("Windows accepts this only when the remote computer allows blank passwords over Remote Desktop.")}
+              </span>
+            </span>
+          </label>
+        ) : null}
 
         {truncating ? (
           <p
@@ -258,7 +287,7 @@ export function CredentialPrompt({
           <button type="button" className="btn-secondary" onClick={onCancel}>
             {t("Cancel")}
           </button>
-          <button type="submit" className="btn-primary disabled:opacity-40" disabled={!password}>
+          <button type="submit" className="btn-primary disabled:opacity-40" disabled={!ready}>
             {t("Connect")}
           </button>
         </div>

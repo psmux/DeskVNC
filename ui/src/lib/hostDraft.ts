@@ -106,3 +106,39 @@ export function vncCredentialPayload(
   }
   return Object.keys(payload).length > 0 ? payload : null;
 }
+
+/** What the host editor hands over to save an RDP sign in. */
+export interface RdpCredentialInput {
+  user: string;
+  domain: string;
+  password: string;
+  gatewayPassword?: string;
+  /** "This account has no password" is ticked (issue #124). */
+  noPassword?: boolean;
+  /** The box was unticked over a saved blank with nothing typed. */
+  forgetPassword?: boolean;
+}
+
+/**
+ * The `save_password` payload for an RDP host, and whether to forget the
+ * saved RDP password.
+ *
+ * Only non-empty fields are sent: `save_password` fills in rather than
+ * overwrites, so an empty box means "keep what is stored". The one exception
+ * is the explicit blank of issue #124, sent as `rdpPassword: ""`, which the
+ * Rust side keeps as a blank rather than as nothing. Old saved data never
+ * holds one, because nothing before this sent an empty RDP password.
+ */
+export function rdpCredentialPayload(creds: RdpCredentialInput): {
+  payload: StoredCredentials;
+  forgetPassword: boolean;
+} {
+  const payload: StoredCredentials = {};
+  if (creds.user.trim()) payload.rdpUser = creds.user.trim();
+  if (creds.domain.trim()) payload.rdpDomain = creds.domain.trim();
+  if (creds.noPassword) payload.rdpPassword = "";
+  else if (creds.password) payload.rdpPassword = creds.password;
+  if (creds.gatewayPassword) payload.rdgPassword = creds.gatewayPassword;
+  const forgetPassword = Boolean(creds.forgetPassword) && payload.rdpPassword === undefined;
+  return { payload, forgetPassword };
+}
