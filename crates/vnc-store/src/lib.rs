@@ -4,6 +4,13 @@
 //!   TOFU certificate pins, and a file-based thumbnail cache.
 //! - [`CredentialStore`]: secrets in the OS keychain, with an encrypted-file
 //!   fallback (Argon2id + XChaCha20-Poly1305) when no keychain is available.
+//! - [`ProviderRegistry`]: password managers (Bitwarden today) a saved
+//!   credential can keep its user name and password in instead of DeskVNC,
+//!   for a person who added one. The credential stores only which vault
+//!   item it is, as a [`VaultRef`], [`linked_vault_item`] decides whether a
+//!   host's connect reads it, and [`ProviderRegistry::resolve_for_host`]
+//!   whether that item may sign in to the host being dialed. See
+//!   `docs/CREDENTIAL_PROVIDERS.md`.
 //! - [`RdpSettings`]: the typed form of the `hosts.rdp_settings` blob, which
 //!   the store itself never parses (PRDRDP/08 §2.4).
 //! - [`SshSettings`]: the typed form of the `hosts.ssh_settings` blob, on the
@@ -27,6 +34,7 @@ mod credprofile;
 mod creds;
 mod error;
 pub(crate) mod models;
+mod providers;
 mod rdp;
 mod rdpfile;
 mod ssh;
@@ -38,10 +46,19 @@ pub use credprofile::{
     save_credential_profile, CredentialKind, CredentialProfile, CREDENTIAL_ACCOUNT_PREFIX,
 };
 pub use creds::{
-    CredentialBackend, CredentialStore, LockedSaveListener, KEYRING_SERVICE, MAX_CREDENTIAL_BLOB,
+    overlay as overlay_credentials, CredentialBackend, CredentialStore, LockedSaveListener,
+    KEYRING_SERVICE, MAX_CREDENTIAL_BLOB, RECORD_ACCOUNT_PREFIX,
 };
 pub use error::{Error, Result};
 pub use models::{CertPin, Group, HistoryEntry, HostProfile, StoredCredentials, Tag};
+pub use providers::{
+    catalog, catalog_entry, linked_vault_item, rank_near, ApprovedBinding, Bitwarden, BwOutput,
+    BwRunner, CatalogEntry, CatalogInfo, Clock, Dialed, EnabledProvider, ProviderConfig,
+    ProviderFactory, ProviderRegistry, ProviderState, ProviderStatus, Resolution, SecretProvider,
+    SystemClock, UnlockField, UnlockFieldKind, UnlockInput, UnlockPrompt, VaultItem, VaultLogin,
+    VaultNear, VaultRef, VaultTarget, Via, Who, CLOCK_JUMP_SLACK, DEFAULT_IDLE_LOCK_MINUTES,
+    MAX_IDLE_LOCK_MINUTES, MAX_RESULTS, PROVIDERS_RECORD, TICK_INTERVAL,
+};
 pub use rdp::RdpSettings;
 pub use rdpfile::{parse_rdp_file, RdpImport, MAX_RDP_FILE_BYTES, MAX_RDP_SETTINGS_BYTES};
 pub use ssh::SshSettings;

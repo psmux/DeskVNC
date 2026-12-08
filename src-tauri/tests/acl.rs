@@ -47,15 +47,67 @@ fn every_registered_command_is_in_the_manifest() {
     );
 }
 
+/// Commands only a password manager's unlock window is granted. The main
+/// window opens that window (`request_secret_provider_unlock`) and never
+/// unlocks a provider itself.
+const UNLOCK_WINDOW_ONLY: [&str; 2] = ["secret_provider_unlock_prompt", "unlock_secret_provider"];
+
+fn grant(command: &str) -> String {
+    format!("\"allow-{}\"", command.replace('_', "-"))
+}
+
 #[test]
 fn the_main_window_is_granted_every_command() {
     let default = read("capabilities/default.json");
     let missing: Vec<_> = manifest()
         .into_iter()
-        .filter(|c| !default.contains(&format!("\"allow-{}\"", c.replace('_', "-"))))
+        .filter(|c| !UNLOCK_WINDOW_ONLY.contains(&c.as_str()))
+        .filter(|c| !default.contains(&grant(c)))
         .collect();
     assert!(
         missing.is_empty(),
         "grant these in capabilities/default.json: {missing:?}"
     );
+}
+
+/// The unlock pair is granted to the unlock windows and to nobody else, and
+/// those windows get nothing beyond what the page needs.
+#[test]
+fn only_the_unlock_window_may_unlock_a_provider() {
+    let unlock = read("capabilities/provider-unlock.json");
+    assert!(unlock.contains("\"provider-unlock-*\""));
+    for command in UNLOCK_WINDOW_ONLY {
+        assert!(unlock.contains(&grant(command)), "{command}");
+        for other in ["capabilities/default.json", "capabilities/session.json"] {
+            assert!(
+                !read(other).contains(&grant(command)),
+                "{other} grants {command}"
+            );
+        }
+    }
+    let granted = unlock.matches("\"allow-").count()
+        + unlock.matches("\"core:").count()
+        + unlock.matches("\"dialog:").count();
+    assert_eq!(granted, 5, "the unlock window was granted more: {unlock}");
+    assert!(unlock.contains("\"dialog:allow-open\""));
+}
+
+/// A session window may ask for the unlock window and nothing else of a
+/// password manager.
+#[test]
+fn a_session_window_gets_no_provider_command_but_the_unlock_request() {
+    let session = read("capabilities/session.json");
+    let provider_commands: Vec<String> = manifest()
+        .into_iter()
+        .filter(|c| c.contains("secret_provider"))
+        .collect();
+    assert!(provider_commands.len() >= 12, "{provider_commands:?}");
+    for command in provider_commands {
+        let granted = session.contains(&grant(&command));
+        assert_eq!(
+            granted,
+            command == "request_secret_provider_unlock",
+            "session.json and {command}"
+        );
+    }
 }

@@ -59,4 +59,23 @@ pub enum Error {
 
     #[error("could not determine the application data directory")]
     NoDataDir,
+
+    #[error("{provider} is locked; unlock it to use the passwords it holds")]
+    ProviderLocked { provider: String },
+
+    #[error("{provider}: {message}")]
+    Provider { provider: String, message: String },
+
+    #[error("this version of the app knows no password manager called {0:?}")]
+    UnknownProvider(String),
+
+    /// A password manager this build knows but the person has not added, or
+    /// has removed. A credential that still names one of its items fails
+    /// with this at connect, and never falls back to a password DeskVNC
+    /// keeps.
+    #[error(
+        "{provider} is not added in DeskVNC (it was removed, or never added); \
+         add it again in Preferences to use the passwords it holds"
+    )]
+    ProviderNotEnabled { provider: String },
 }

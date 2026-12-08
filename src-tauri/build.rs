@@ -157,6 +157,23 @@ fn main() {
             "credential_backend",
             "unlock_credentials",
             "credential_status",
+            // password managers. The login itself is fetched in Rust at
+            // connect time and never returned. Add, remove and lock answer
+            // the main window only, the unlock pair only a
+            // `provider-unlock-*` window, and there is deliberately no
+            // command that approves an item for a host.
+            "secret_provider_catalog",
+            "secret_providers",
+            "detect_secret_provider_program",
+            "add_secret_provider",
+            "remove_secret_provider",
+            "request_secret_provider_unlock",
+            "secret_provider_unlock_prompt",
+            "unlock_secret_provider",
+            "lock_secret_provider",
+            "search_secret_provider",
+            "secret_provider_bindings",
+            "revoke_secret_provider_binding",
             // discovery
             "start_discovery",
             "stop_discovery",

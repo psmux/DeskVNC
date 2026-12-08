@@ -12,14 +12,34 @@
 //! account `credential:<id>`, so it gets the keychain, the encrypted file
 //! fallback, the parked save while locked and the 2560 byte cap without a
 //! second implementation of any of them.
+//!
+//! A password credential can instead be kept in a password manager: the row
+//! then names the vault item (`vault`) and holds no user name, domain or
+//! secret of its own, and nothing is kept under `credential:<id>`. The login
+//! is read from the vault at each connect, in the shell, never here.
 
 use remote_core::options::{SshAuthKind, SshOptions};
 use remote_core::ProtocolKind;
 use zeroize::Zeroize;
 
+use crate::store::{VAULT_NEEDS_ITEM, VAULT_NOT_A_KEY};
 use crate::{
     now_ts, CredentialStore, Error, HostProfile, Result, SshSettings, Store, StoredCredentials,
+    VaultRef,
 };
+
+/// A secret was sent with a credential kept in a password manager.
+const VAULT_HAS_NO_SECRET: &str =
+    "a credential kept in a password manager has no password in DeskVNC";
+/// Moving a credential into a password manager would leave its old password
+/// in the encrypted file, which cannot be removed while it is locked. Worded
+/// so the webview does not read it as the generic "store is locked" error and
+/// offer to park the save.
+const VAULT_MOVE_WHILE_LOCKED: &str =
+    "unlock DeskVNC's saved passwords first, so the password kept for this credential can be removed";
+/// A keep-a-copy delete of a credential kept in a password manager.
+const VAULT_NOT_COPIED: &str =
+    "a credential kept in a password manager is not copied onto its hosts; delete it and they will ask";
 
 /// The prefix of the credential store account a saved credential's secret
 /// lives under. A host id is a bare UUID, so the two can never collide.
@@ -78,6 +98,10 @@ pub struct CredentialProfile {
     /// flag, like `hosts.has_password`; the webview never sees the secret.
     #[serde(default)]
     pub has_secret: bool,
+    /// Where the secret lives: None = DeskVNC's keychain (`credential:<id>`),
+    /// Some = a password manager item read at each connect. Never a secret.
+    #[serde(default)]
+    pub vault: Option<VaultRef>,
     #[serde(default)]
     pub created_at: i64,
     #[serde(default)]
@@ -94,6 +118,7 @@ impl Default for CredentialProfile {
             domain: None,
             key_path: None,
             has_secret: false,
+            vault: None,
             created_at: 0,
             updated_at: 0,
         }
@@ -284,6 +309,13 @@ pub fn resolve_host_credentials(
 /// The row is written first. When the credential store is locked the secret
 /// waits for the unlock (see [`CredentialStore::save`]) and this returns
 /// [`Error::Locked`], with the row already saved and `has_secret` set.
+///
+/// A credential kept in a password manager (`vault` set) takes no secret, must
+/// be a password credential naming an item, and is saved with no user name,
+/// domain or key path. Moving one there removes the password DeskVNC kept for
+/// it before the row changes; while the encrypted file is locked that cannot
+/// happen, so the move is refused and nothing changes. Moving one back to
+/// DeskVNC keeps no secret until one is given.
 pub fn save_credential_profile(
     store: &Store,
     creds: &CredentialStore,
@@ -298,28 +330,81 @@ pub fn save_credential_profile(
     let secret = secret.filter(|s| !s.is_empty());
     let account = CredentialProfile::secret_account(&row.id);
     let kind_changed = existing.as_ref().is_some_and(|e| e.kind != row.kind);
-    row.has_secret = match (&existing, secret) {
-        (_, Some(_)) => true,
-        (Some(e), None) => e.has_secret && !kind_changed,
-        (None, None) => false,
+    let in_vault = if let Some(v) = &row.vault {
+        if secret.is_some() {
+            return Err(Error::InvalidData(VAULT_HAS_NO_SECRET.into()));
+        }
+        if row.credential_kind() != Some(CredentialKind::Password) {
+            return Err(Error::InvalidData(VAULT_NOT_A_KEY.into()));
+        }
+        if v.provider.trim().is_empty() || v.item_id.trim().is_empty() {
+            return Err(Error::InvalidData(VAULT_NEEDS_ITEM.into()));
+        }
+        // The row is written by the webview, so what it names is checked
+        // here: a provider this build ships, and exactly one of its item ids
+        // (for Bitwarden a word would be a search by name at connect).
+        let entry = crate::catalog_entry(v.provider.trim())
+            .ok_or_else(|| Error::UnknownProvider(v.provider.trim().to_string()))?;
+        if !(entry.valid_item_id)(v.item_id.trim()) {
+            return Err(Error::InvalidData(format!(
+                "that is not a {} item id",
+                entry.name
+            )));
+        }
+        row.username = None;
+        row.domain = None;
+        row.key_path = None;
+        row.has_secret = false;
+        true
+    } else {
+        row.has_secret = match (&existing, secret) {
+            (_, Some(_)) => true,
+            // Back from a password manager: nothing of DeskVNC's is kept for
+            // it, whatever an old flag says, so it asks until one is given.
+            (Some(e), None) if e.vault.is_some() => false,
+            (Some(e), None) => e.has_secret && !kind_changed,
+            (None, None) => false,
+        };
+        false
     };
     if let Some(e) = &existing {
         row.created_at = e.created_at;
     } else if row.created_at <= 0 {
         row.created_at = now_ts();
     }
-    store.save_credential(&row)?;
-    if kind_changed && secret.is_none() {
-        creds.delete(&account)?;
+    let drop_old_secret = in_vault && existing.as_ref().is_some_and(|e| e.has_secret);
+    // A locked encrypted file could not remove the old password, so the move
+    // is refused before anything changes.
+    if drop_old_secret && creds.is_locked() {
+        return Err(Error::InvalidData(VAULT_MOVE_WHILE_LOCKED.into()));
     }
-    if let Some(secret) = secret {
-        creds.save(
-            &account,
-            &StoredCredentials {
-                secret: Some(secret.to_string()),
-                ..Default::default()
-            },
-        )?;
+    // The row first: a save that fails leaves the old password where it was,
+    // still the credential's, rather than deleted with nothing pointing
+    // elsewhere.
+    store.save_credential(&row)?;
+    if drop_old_secret {
+        // The row now says the vault; the old password is only an orphan.
+        // Not being able to remove it is still said, so it is not left
+        // behind unnoticed.
+        if let Err(e) = creds.delete(&account) {
+            return Err(Error::InvalidData(format!(
+                "the credential now uses the password manager, but the password DeskVNC kept for it could not be removed: {e}"
+            )));
+        }
+    }
+    if !in_vault {
+        if kind_changed && secret.is_none() {
+            creds.delete(&account)?;
+        }
+        if let Some(secret) = secret {
+            creds.save(
+                &account,
+                &StoredCredentials {
+                    secret: Some(secret.to_string()),
+                    ..Default::default()
+                },
+            )?;
+        }
     }
     Ok(store.get_credential(&row.id)?.unwrap_or(row))
 }
@@ -335,6 +420,10 @@ pub fn save_credential_profile(
 ///
 /// A copy that cannot be written (the store is locked) fails the whole call
 /// before anything is deleted.
+///
+/// A credential kept in a password manager is never copied: its login is in
+/// the vault, not in DeskVNC, so `keep_on_hosts` is refused for it before
+/// anything changes. Nothing in the password manager is changed by a delete.
 pub fn delete_credential_profile(
     store: &Store,
     creds: &CredentialStore,
@@ -344,6 +433,9 @@ pub fn delete_credential_profile(
     let mut copied = Vec::new();
     if keep_on_hosts {
         let cred = store.get_credential(id)?;
+        if cred.as_ref().is_some_and(|c| c.vault.is_some()) {
+            return Err(Error::InvalidData(VAULT_NOT_COPIED.into()));
+        }
         for (host_id, _) in store.hosts_using_credential(id)? {
             let Some(mut host) = store.get_host(&host_id)? else {
                 continue;
@@ -768,5 +860,393 @@ mod tests {
                 .as_deref(),
             Some(cred.id.as_str())
         );
+    }
+
+    fn item() -> VaultRef {
+        VaultRef {
+            provider: "bitwarden".into(),
+            item_id: "0e9a1c2e-1111-4222-8333-444455556666".into(),
+            item_name: Some("Front desk".into()),
+        }
+    }
+
+    fn in_vault() -> CredentialProfile {
+        CredentialProfile {
+            name: "Front desk".into(),
+            vault: Some(item()),
+            ..Default::default()
+        }
+    }
+
+    fn secret_of(creds: &CredentialStore, id: &str) -> Option<String> {
+        creds
+            .load(&CredentialProfile::secret_account(id))
+            .unwrap()
+            .and_then(|s| s.secret.clone())
+    }
+
+    #[test]
+    fn a_vault_credential_keeps_no_secret_user_or_domain() {
+        let (_dir, store, creds) = stores();
+        let saved = save_credential_profile(
+            &store,
+            &creds,
+            &CredentialProfile {
+                username: Some("admin".into()),
+                domain: Some("CORP".into()),
+                key_path: Some("/keys/k".into()),
+                has_secret: true,
+                ..in_vault()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(saved.vault, Some(item()));
+        assert_eq!(saved.username, None);
+        assert_eq!(saved.domain, None);
+        assert_eq!(saved.key_path, None);
+        assert!(!saved.has_secret);
+        assert_eq!(secret_of(&creds, &saved.id), None);
+        assert_eq!(store.list_credentials().unwrap(), vec![saved.clone()]);
+        // An empty secret is no secret, as everywhere else.
+        assert!(save_credential_profile(&store, &creds, &saved, Some("")).is_ok());
+    }
+
+    #[test]
+    fn only_a_password_credential_may_be_kept_in_a_vault() {
+        let (_dir, store, creds) = stores();
+        let key = CredentialProfile {
+            kind: "ssh-key".into(),
+            key_path: Some("/keys/k".into()),
+            ..in_vault()
+        };
+        let err = save_credential_profile(&store, &creds, &key, None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "invalid data: a credential kept in a password manager signs in with a password, not an SSH key"
+        );
+        let blank = CredentialProfile {
+            vault: Some(VaultRef {
+                item_id: "  ".into(),
+                ..item()
+            }),
+            ..in_vault()
+        };
+        let err = save_credential_profile(&store, &creds, &blank, None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "invalid data: a credential kept in a password manager needs an item"
+        );
+        assert!(store.list_credentials().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_secret_sent_with_a_vault_credential_is_refused_and_nothing_changes() {
+        let (_dir, store, creds) = stores();
+        let saved = save_credential_profile(&store, &creds, &admin(), Some("pw")).unwrap();
+        let moved = CredentialProfile {
+            vault: Some(item()),
+            ..saved.clone()
+        };
+        let err = save_credential_profile(&store, &creds, &moved, Some("typed"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "invalid data: a credential kept in a password manager has no password in DeskVNC"
+        );
+        assert_eq!(
+            store.get_credential(&saved.id).unwrap(),
+            Some(saved.clone())
+        );
+        assert_eq!(secret_of(&creds, &saved.id).as_deref(), Some("pw"));
+
+        let err = save_credential_profile(&store, &creds, &in_vault(), Some("typed"));
+        assert!(err.is_err());
+        assert_eq!(store.list_credentials().unwrap(), vec![saved]);
+    }
+
+    #[test]
+    fn moving_a_credential_to_a_vault_removes_its_saved_password() {
+        let (_dir, store, creds) = stores();
+        let saved = save_credential_profile(&store, &creds, &admin(), Some("pw")).unwrap();
+        let moved = save_credential_profile(
+            &store,
+            &creds,
+            &CredentialProfile {
+                vault: Some(item()),
+                ..saved.clone()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(moved.vault, Some(item()));
+        assert!(!moved.has_secret);
+        assert_eq!(moved.username, None);
+        assert_eq!(moved.created_at, saved.created_at);
+        assert!(creds
+            .load(&CredentialProfile::secret_account(&saved.id))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn a_locked_file_store_stops_a_move_to_a_vault_before_the_row_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let creds = CredentialStore::new_with_file_backend(dir.path().to_path_buf());
+        creds.set_kdf_params_for_tests(8, 1, 1);
+        let master = test_secret();
+        creds.unlock(&master).unwrap();
+        let saved = save_credential_profile(&store, &creds, &admin(), Some("pw")).unwrap();
+        creds.lock();
+
+        let err = save_credential_profile(
+            &store,
+            &creds,
+            &CredentialProfile {
+                vault: Some(item()),
+                ..saved.clone()
+            },
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            err,
+            "invalid data: unlock DeskVNC's saved passwords first, so the password kept for this credential can be removed"
+        );
+        // Not the generic locked error, which the webview would offer to
+        // park the save for.
+        assert!(!err.to_lowercase().contains("credential store is locked"));
+        assert!(!err.to_lowercase().contains("is locked; unlock it"));
+        assert_eq!(
+            store.get_credential(&saved.id).unwrap(),
+            Some(saved.clone())
+        );
+        creds.unlock(&master).unwrap();
+        assert_eq!(secret_of(&creds, &saved.id).as_deref(), Some("pw"));
+    }
+
+    /// The row is written before the old password is removed, so a save
+    /// that fails loses nothing.
+    #[test]
+    fn a_move_to_a_vault_that_fails_to_save_keeps_the_password() {
+        let (dir, store, creds) = stores();
+        let saved = save_credential_profile(&store, &creds, &admin(), Some("pw")).unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("deskvnc.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON credentials
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+        let moved = CredentialProfile {
+            vault: Some(item()),
+            ..saved.clone()
+        };
+        assert!(save_credential_profile(&store, &creds, &moved, None).is_err());
+        assert_eq!(
+            store.get_credential(&saved.id).unwrap(),
+            Some(saved.clone())
+        );
+        assert_eq!(secret_of(&creds, &saved.id).as_deref(), Some("pw"));
+    }
+
+    /// What a vault credential names comes from the webview: a provider this
+    /// build ships, and exactly one of its item ids.
+    #[test]
+    fn a_vault_credential_names_a_known_provider_and_a_real_item_id() {
+        let (_dir, store, creds) = stores();
+        let unknown = CredentialProfile {
+            vault: Some(VaultRef {
+                provider: "keepass".into(),
+                ..item()
+            }),
+            ..in_vault()
+        };
+        assert!(matches!(
+            save_credential_profile(&store, &creds, &unknown, None),
+            Err(Error::UnknownProvider(_))
+        ));
+        for bad in [
+            "github",
+            "--session",
+            "0e9a1c2e111142228333444455556666",
+            "{0e9a1c2e-1111-4222-8333-444455556666}",
+        ] {
+            let named = CredentialProfile {
+                vault: Some(VaultRef {
+                    item_id: bad.into(),
+                    ..item()
+                }),
+                ..in_vault()
+            };
+            let err = save_credential_profile(&store, &creds, &named, None)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("not a Bitwarden item id"), "{bad}: {err}");
+        }
+        assert!(store.list_credentials().unwrap().is_empty());
+    }
+
+    #[test]
+    fn moving_back_to_deskvnc_asks_until_a_password_is_given() {
+        let (_dir, store, creds) = stores();
+        let saved = save_credential_profile(&store, &creds, &in_vault(), None).unwrap();
+        let back = save_credential_profile(
+            &store,
+            &creds,
+            &CredentialProfile {
+                vault: None,
+                username: Some("admin".into()),
+                // An old flag from a confused webview does not carry over.
+                has_secret: true,
+                ..saved.clone()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(back.vault, None);
+        assert!(!back.has_secret);
+        assert_eq!(back.username.as_deref(), Some("admin"));
+
+        let given = save_credential_profile(&store, &creds, &back, Some("pw")).unwrap();
+        assert!(given.has_secret);
+        assert_eq!(secret_of(&creds, &saved.id).as_deref(), Some("pw"));
+    }
+
+    /// The base the vault login is laid over at connect: every sign-in slot
+    /// of the protocol blank, the RD Gateway password and a VNC host's tunnel
+    /// passphrase kept. A secret somebody left under `credential:<id>` (an
+    /// older build editing the row) is never read.
+    #[test]
+    fn a_vault_credential_resolves_to_no_sign_in_of_its_own() {
+        let (_dir, store, creds) = stores();
+        let cred = save_credential_profile(&store, &creds, &in_vault(), None).unwrap();
+        let planted = test_secret();
+        creds
+            .save(
+                &CredentialProfile::secret_account(&cred.id),
+                &StoredCredentials {
+                    secret: Some(planted.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut rdp = host("Desk", ProtocolKind::Rdp);
+        rdp.credential_id = Some(cred.id.clone());
+        store.save_host(&rdp).unwrap();
+        let gateway = test_secret();
+        let mut own = StoredCredentials::default();
+        own.set_rdp_identity(Some("own"), Some("OWNDOM"), &test_secret());
+        own.rdg_password = Some(gateway.clone());
+        creds.save(&rdp.id, &own).unwrap();
+        let got = resolve_host_credentials(&store, &creds, &rdp.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.rdp_user, None);
+        assert_eq!(got.rdp_domain, None);
+        assert_eq!(got.rdp_password, None);
+        assert_eq!(got.rdg_password.as_deref(), Some(gateway.as_str()));
+
+        let mut vnc = host("Pi", ProtocolKind::Vnc);
+        vnc.credential_id = Some(cred.id.clone());
+        store.save_host(&vnc).unwrap();
+        let tunnel = test_secret();
+        let mut own = StoredCredentials::default();
+        own.set_vnc_credential(Some("own"), &test_secret());
+        own.ssh_passphrase = Some(tunnel.clone());
+        creds.save(&vnc.id, &own).unwrap();
+        let got = resolve_host_credentials(&store, &creds, &vnc.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.vnc_password, None);
+        assert_eq!(got.vencrypt_user, None);
+        assert_eq!(got.vencrypt_pass, None);
+        assert_eq!(got.ssh_passphrase.as_deref(), Some(tunnel.as_str()));
+
+        let mut ssh = host("Box", ProtocolKind::Ssh);
+        ssh.credential_id = Some(cred.id.clone());
+        store.save_host(&ssh).unwrap();
+        let own = StoredCredentials {
+            ssh_user: Some("own".into()),
+            ssh_password: Some(test_secret()),
+            ..Default::default()
+        };
+        creds.save(&ssh.id, &own).unwrap();
+        let got = resolve_host_credentials(&store, &creds, &ssh.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.ssh_user, None);
+        assert_eq!(got.ssh_password, None);
+        assert_eq!(got.ssh_passphrase, None);
+
+        for id in [&rdp.id, &vnc.id, &ssh.id] {
+            let got = resolve_host_credentials(&store, &creds, id)
+                .unwrap()
+                .unwrap();
+            assert!(
+                !format!("{got:?}").contains(&planted),
+                "the planted secret was read"
+            );
+            assert!(got.secret.is_none());
+        }
+    }
+
+    #[test]
+    fn deleting_a_vault_credential_cannot_keep_copies_on_hosts() {
+        let (_dir, store, creds) = stores();
+        let cred = save_credential_profile(&store, &creds, &in_vault(), None).unwrap();
+        let mut a = host("A", ProtocolKind::Rdp);
+        a.credential_id = Some(cred.id.clone());
+        store.save_host(&a).unwrap();
+        let err = delete_credential_profile(&store, &creds, &cred.id, true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "invalid data: a credential kept in a password manager is not copied onto its hosts; delete it and they will ask"
+        );
+        assert!(store.get_credential(&cred.id).unwrap().is_some());
+        assert_eq!(
+            store.get_host(&a.id).unwrap().unwrap().credential_id,
+            Some(cred.id.clone())
+        );
+        assert!(creds.load(&a.id).unwrap().is_none(), "nothing was copied");
+    }
+
+    #[test]
+    fn deleting_a_vault_credential_unlinks_its_hosts() {
+        let (_dir, store, creds) = stores();
+        let cred = save_credential_profile(&store, &creds, &in_vault(), None).unwrap();
+        let mut a = host("A", ProtocolKind::Rdp);
+        a.credential_id = Some(cred.id.clone());
+        store.save_host(&a).unwrap();
+        assert_eq!(
+            delete_credential_profile(&store, &creds, &cred.id, false).unwrap(),
+            vec![a.id.clone()]
+        );
+        assert!(store.get_credential(&cred.id).unwrap().is_none());
+        assert_eq!(store.get_host(&a.id).unwrap().unwrap().credential_id, None);
+        assert_eq!(crate::linked_vault_item(&store, &a).unwrap(), None);
+    }
+
+    #[test]
+    fn a_vault_credential_makes_an_ssh_host_sign_in_with_a_password() {
+        let (_dir, store, creds) = stores();
+        let cred = save_credential_profile(&store, &creds, &in_vault(), None).unwrap();
+        let mut ssh = host("Box", ProtocolKind::Ssh);
+        ssh.ssh_settings = Some(r#"{"v":1,"auth":"agent"}"#.into());
+        ssh.credential_id = Some(cred.id.clone());
+        store.save_host(&ssh).unwrap();
+        let settings = SshSettings::parse(effective_ssh_settings(&store, &ssh).as_deref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(settings.options.auth, SshAuthKind::Password);
     }
 }

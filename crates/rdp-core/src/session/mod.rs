@@ -306,6 +306,16 @@ impl ConnectOnce for RdpConnect {
     fn absorb_while_disconnected(&mut self, cmd: &ClientCommand) {
         self.settings.absorb(cmd);
     }
+
+    fn credential_gate(&self) -> Option<remote_core::CredentialGate> {
+        self.options.credential_gate.clone()
+    }
+
+    /// The host a Server Redirection wrote into the profile, so the gate
+    /// checks the vault login against the machine it would be sent to.
+    fn dial_target(&self) -> (&str, u16) {
+        (&self.options.host, self.options.port)
+    }
 }
 
 /// Turn one attempt's failure into the supervisor's input, going round again

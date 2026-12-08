@@ -12,6 +12,7 @@ pub mod files;
 pub mod hosts;
 pub mod i18n;
 pub mod menu;
+pub mod providers;
 pub mod rdpfile;
 pub mod session;
 pub mod ssh;

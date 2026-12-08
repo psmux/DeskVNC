@@ -10,6 +10,48 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Password managers, Bitwarden first. Nothing changes unless you add one:
+  passwords you type into DeskVNC are still kept in the system keychain, or
+  in the encrypted file where there is none, and with no password manager
+  added DeskVNC runs nothing to do with them.
+* Preferences, Security, Password managers: Add Bitwarden. DeskVNC suggests
+  where the `bw` program is, you confirm the path in a system dialog, and
+  from then on it only ever runs that program. The list of added managers is
+  kept with your saved passwords, not in the settings database.
+* A saved credential can then be kept in Bitwarden instead of DeskVNC. Choose
+  Stored in: Bitwarden when you add or edit one and pick the item; DeskVNC
+  keeps only which item it is and reads the user name and password from
+  Bitwarden each time you connect. It works for VNC, RDP and SSH hosts that
+  sign in with a password, and for the Files panel of such an SSH host.
+  `bw` has to be installed and signed in once with `bw login`.
+* When you add a saved credential from a host's editor, logins whose address
+  matches the host are listed before you type, and picking one for a host
+  with no address fills the address (and the port, when the item's link is
+  for this protocol or names none).
+* On a host whose saved credential is kept in Bitwarden, ticking Remember
+  after a failed sign in saves what you typed for that host, but the next
+  connect still uses the Bitwarden item until you pick another credential.
+* A Bitwarden login only goes to the computers its own URIs name, on the port
+  they name. Used for any other address or port, DeskVNC asks first in a
+  system dialog ("Use the Bitwarden login "..." for host:port?", with Use it
+  and Don't use) and remembers Use it. Preferences lists what you approved
+  and lets you take it back.
+* When an RDP server redirects a session that signed in with a Bitwarden
+  login, the login only follows it to the same host, to a host the item's
+  URIs name, or to one you approved for it. Anywhere else the session stops
+  and says where the server tried to send it; connect there directly to
+  approve it.
+* Connecting while Bitwarden is locked opens a small unlock window over the
+  one you are using. The master password goes to `bw` and is not saved.
+  Bitwarden locks again after 15 minutes unused, when the computer sleeps
+  and when DeskVNC quits. Change on its row in Preferences changes the idle
+  time or where `bw` is, after a system dialog that shows both values. The
+  unlock window has no menu bar.
+* A saved credential whose password manager was removed says so, and asks
+  you to choose again or keep the login in DeskVNC.
+
 ### Security
 
 * Hardening: a saved host's password, RD Gateway password, SSH key
@@ -19,6 +61,27 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   from the library. The Files panel, the terminal and the WSL Detect button
   check the address the same way and sign in without the stored secret when
   it differs.
+* An agent never sees an unlock window or an approval dialog and cannot
+  approve a login for a host. Its connect fails instead, and `hosts.list`
+  only reports a Bitwarden credential as stored while Bitwarden is unlocked.
+* A connect whose Bitwarden item cannot be read fails and says why. It never
+  falls back to a password DeskVNC keeps or to a prompt.
+
+### Fixed
+
+* Escape closes only the dialog on top. With the master password dialog open
+  over the host editor, Preferences, a session or its file panel or terminal,
+  one Escape used to close both.
+
+### Known limitations
+
+* The toolbar terminal, an SSH tunnel's own login, the WSL list and the phone
+  app do not read password managers; they ask.
+* An SSH key credential is kept in DeskVNC only.
+* A credential kept in Bitwarden cannot be copied onto its hosts when you
+  delete it; its hosts ask instead. Nothing in Bitwarden is changed.
+* The add, remove and approval dialogs are in English for now.
+* Bitwarden's master password reprompt on an item is not honoured.
 
 ## [0.36.14] (2026-12-05)
 

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { SettingsProvider, useSettings } from "./state/SettingsContext";
 import { ToastProvider, useToasts } from "./state/ToastContext";
 import { CredentialUnlockHost } from "./components/CredentialUnlock";
+import { ProviderUnlockWindow } from "./components/ProviderUnlockWindow";
+import { unlockWindowProvider, windowKind } from "./lib/secretProviders";
 import { HostsProvider, useHosts } from "./state/HostsContext";
 import { DiscoveryProvider } from "./state/DiscoveryContext";
 import { SessionsProvider } from "./state/SessionsContext";
@@ -87,6 +89,21 @@ export default function App(): ReactNode {
    * fields keep theirs, see `lib/contextMenu.ts`.
    */
   useEffect(() => installContextMenuSuppressor(), []);
+
+  // A password manager's unlock window (`request_secret_provider_unlock`)
+  // shows its unlock form and nothing else: no library, no sessions, no
+  // toasts from elsewhere. It is the only window a master password is typed in.
+  // A malformed id still makes this an unlock window, just an empty one,
+  // never the main window.
+  const unlockProvider = useMemo(() => unlockWindowProvider(), []);
+  const isUnlockWindow = useMemo(() => windowKind() === "unlock", []);
+  if (isUnlockWindow) {
+    return unlockProvider ? (
+      <SettingsProvider>
+        <ProviderUnlockWindow provider={unlockProvider} />
+      </SettingsProvider>
+    ) : null;
+  }
 
   return (
     <SettingsProvider>

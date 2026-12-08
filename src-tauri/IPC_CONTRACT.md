@@ -301,7 +301,7 @@ never erase a saved credential's secret.
 | `delete_saved_credential` | `invoke("delete_saved_credential", { credentialId, keepOnHosts })` | `string[]`: ids of the hosts that were unlinked |
 
 `SavedCredential` is `vnc_store::CredentialProfile`:
-`{ id, name, kind, username?, domain?, keyPath?, hasSecret, createdAt, updatedAt }`.
+`{ id, name, kind, username?, domain?, keyPath?, hasSecret, vault, createdAt, updatedAt }`.
 `kind` is `"password"` (fits VNC, RDP and SSH) or `"ssh-key"` (SSH only);
 `domain` is read by RDP only and `keyPath` by `ssh-key` only. Nothing in it is
 secret: the password or key passphrase is `secret`, sent JS to Rust only, and
@@ -311,6 +311,45 @@ kept in the same credential store a host's password is in, under the account
 secret is forgotten (a password is not a passphrase). A locked encrypted
 file parks the secret as `save_password` does and the call fails with the
 locked message after the row is saved.
+
+`vault` says where the user name and password live: `null` for DeskVNC's own
+store, as above, or `{ provider, itemId, itemName }` (`vnc_store::VaultRef`,
+`itemName` is `string | null`) for an item in a password manager, read at each
+connect; see [below](#saved-credentials-kept-in-a-password-manager). It names
+the item and holds no secret. It is `#[serde(default)]`, so a webview that
+predates it, or sends `null`, saves a credential kept in DeskVNC. Saving one
+with `vault` set:
+
+- `kind` must be `"password"`; an SSH key credential is kept in DeskVNC only.
+- `provider` and `itemId` must be non-blank; they are stored trimmed, and a
+  blank `itemName` is stored as `null`. `itemName` is the item's name when it
+  was picked, for display, and is refreshed only when the item is picked
+  again.
+- `secret` must be absent or empty.
+- `username`, `domain` and `keyPath` are stored as `null` and `hasSecret` as
+  false, whatever was sent.
+- A credential that was kept in DeskVNC loses its secret (`credential:<id>`)
+  before the row changes. With the encrypted file locked that is refused, and
+  nothing changes.
+
+Moving a credential back to DeskVNC (`vault: null`) writes the three columns
+as `null`, and `hasSecret` is whether a `secret` came with it; an empty
+credential asks until one is saved. A row with only one of provider and item
+id (a hand edit) reads as `vault: null` with no secret, so its hosts ask.
+
+The refusals reach the webview as these exact strings:
+
+| When | Error |
+|---|---|
+| `vault` set and a `secret` sent | `invalid data: a credential kept in a password manager has no password in DeskVNC` |
+| `vault` set and `kind` is not `"password"` | `invalid data: a credential kept in a password manager signs in with a password, not an SSH key` |
+| `vault` set and `provider` or `itemId` blank | `invalid data: a credential kept in a password manager needs an item` |
+| moving to a vault while the encrypted file is locked and a secret is kept | `invalid data: unlock DeskVNC's saved passwords first, so the password kept for this credential can be removed` |
+| `keepOnHosts` on a credential kept in a password manager | `invalid data: a credential kept in a password manager is not copied onto its hosts; delete it and they will ask` |
+
+The locked one deliberately matches neither `/credential store is locked/i`
+nor `/is locked; unlock it/i`, the patterns the webview reads as a locked
+store.
 
 Every connect path resolves a host through `vnc_store::resolve_host_credentials`:
 the host's own entry, with the saved credential written over the fields its
@@ -323,17 +362,212 @@ to key file and its `keyPath`, in the terminal and in the Files sidecar.
 When a linked host's sign in fails and the person types something else at
 the prompt with "remember" ticked, the typed credential is saved on that host
 and the host is unlinked; the saved credential and its other hosts are left
-alone.
+alone. The exception is a credential kept in a password manager: the typed
+login is saved as that host's own, but the host keeps naming the credential,
+so the next connect still uses the item until another credential is picked
+in the editor. A `credentialId` that names nothing is cleared as before.
 
 `delete_saved_credential` unlinks every host that used the credential in one
 transaction and removes its secret. With `keepOnHosts`, each of those hosts
 first gets its own copy (and, for a key, the key file in its SSH settings),
 so it keeps connecting; a copy that cannot be written (the store is locked)
 fails the call before anything is deleted. Without it, those hosts ask on
-their next connect.
+their next connect. A credential kept in a password manager has nothing to
+copy, so `keepOnHosts: true` on one is refused before anything changes.
+Deleting it never changes anything in the password manager.
 
 The agent plane's `hosts.list` counts a saved credential with a secret in
-`credentialStored` and sends nothing else about it.
+`credentialStored`, and one kept in a password manager only while that
+provider is added and unlocked (an agent cannot unlock one, so a locked or
+removed provider means the connect would fail). It sends nothing else about
+it: not which item, nor its name.
+
+### Saved credentials kept in a password manager
+
+A host signs in from a password manager by naming, with `credentialId`, a
+saved credential whose `vault` is set. Whether it does is decided in one
+place, `vnc_store::linked_vault_item`, and every connect path asks it. It
+returns the item when the credential the host names fits the host's protocol
+(so never on a Boundary computer) and is a password credential with a
+`vault`; for anything else, including a dangling id, it returns none and the
+host resolves as described above. A store error while deciding fails the
+connect with `password-manager-link: `; it is never read as "no vault item",
+which would sign in with a password DeskVNC keeps, or prompt.
+
+A credential kept in a password manager is a password credential, so an SSH
+host that picks one signs in with a password, exactly as with a password
+credential kept in DeskVNC. An SSH host on a key or an agent names no
+password credential and never reaches a vault.
+
+What a connect signs in with, in order:
+
+1. The host's own entry.
+2. The saved credential written over it. For a credential kept in a password
+   manager that blanks the fields its protocol reads, since DeskVNC holds no
+   user name or password for it.
+3. The item's user name and password, fetched in Rust (`linked_credentials`)
+   and laid over that result with the protocol's own sign in fields removed.
+   What an item has no slot for, an RD Gateway password or an SSH key's
+   passphrase, is still read from DeskVNC's store. The user name goes to the
+   driver whole: for RDP a `DOMAIN\user` name is not split here, so its own
+   domain wins over the profile's configured one, and a bare name gets the
+   configured one.
+
+A connect that asks to be prompted (`ignoreStoredCredentials: true`) does not
+read the item, and still leaves those sign in fields out, so the prompt opens
+without a user name rather than with an account saved before.
+
+The item signs in only to the machine this connect actually dials: the
+`address` and `port` `connect_session` was given (after the default port is
+filled in) or `files_connect`'s `config.host` and `config.port`, never the
+profile's address or a name the server reports. It may when one of the
+item's login URIs names that host (and that port, when the URI names one)
+and the connect goes through no gateway, or when the person approved
+exactly this provider, item, address, port and gateway before.
+
+A gateway is a machine that decides where that address and port land: the
+SSH tunnel's gateway of a host with `ssh_tunnel` enabled (its host, or the
+host's address when it names none, and its port), or any RD Gateway,
+whether it is sent the login or signs in with an account or access token of
+its own, since either way it picks where the inner session lands. Through
+one, the URIs never match: the person is asked, and the approval is kept
+for that gateway only. A connect through both a tunnel and an RD Gateway
+fails with `password-manager-link`. An address with whitespace or a
+control character in it fails with `password-manager-link` before the
+provider runs. See `docs/CREDENTIAL_PROVIDERS.md`, "The binding rule".
+
+A session that signed in from a vault item asks the vault again before
+every automatic reconnect, as an agent would (no dialog, no unlock window).
+If the provider was locked or removed, or the approval revoked, the session
+stops with that error as its `Disconnected` reason instead of signing in
+with the password it fetched before. The Reconnect button connects anew and
+goes through the full rule.
+
+An RDP Server Redirection is checked the same way, against the machine the
+server named. The login follows it to the same host and port, to a host the
+item's URIs name (never through a gateway), or to a target approved for this
+item through the same gateway. Anywhere else the session stops before
+dialing with `Disconnected` reason `provider-binding-refused:<id> the server
+redirected this session to <host>:<port>, which the login is not allowed
+for; connect to it directly to approve it`. No dialog is shown mid session,
+for a person or an agent. Sessions whose login is not from a vault follow
+every redirection as before.
+
+Every failure fails the connect. Nothing falls back to a password DeskVNC
+keeps or to a prompt. The error is a plain string. For the three provider
+symbols it is the symbol, a colon, the provider id, a space and a sentence:
+`provider-locked:bitwarden Bitwarden is locked; unlock it to use the
+passwords it holds`. The webview takes the id from between the colon and the
+first space and passes it to `request_secret_provider_unlock` for "Unlock and
+retry". The id comes from a stored row, so only `a-z`, `0-9` and `-` are kept
+and an empty one reads `unknown`. `password-manager-link` carries no id:
+`password-manager-link: <sentence>`.
+
+| Symbol | When | A person's connect | An agent's connect |
+|---|---|---|---|
+| `provider-locked` | the provider is locked | Rust opens the unlock window (as `request_secret_provider_unlock` does) over the window that connected, then fails. Retrying after the unlock works. | fails, opens nothing |
+| `provider-binding-refused` | the item's URIs do not name the dialed host, or the connect goes through a gateway, and nothing approved it | Rust asks in a native dialog: `Use the Bitwarden login "<item>" (<username>) for <address>:<port>?`, or with a gateway `... for <address>:<port> through the gateway <gateway>:<port>?`, with the buttons "Use it" and "Don't use". Use it stores the approval and the connect goes on; Don't use fails. | fails, never asks, and the message does not name the item; the person connects once and chooses Use it |
+| `provider-removed` | the credential names a provider that is not added (any more) | fails | fails |
+| `password-manager-link` | anything else: the store, the provider's program, an item that is gone | fails | fails |
+
+`diagnose.ts` keys on these symbols, so a locked vault is not read as a
+rejected password. A connect is an agent's when the agent plane opened its
+session, or asked to open that machine in the last 60 seconds
+(`Providers::note_agent_dial`); a Files sidecar an agent opens is always the
+agent's. The mark is set only when the agent's open will dial (not for a
+machine already open) and the first connect that finds it uses it up. Only
+a person's connect restarts a provider's idle time.
+
+The Files panel of an SSH host (`files_connect` and an agent's sidecar) takes
+the same user name and password. No other protocol has one.
+
+Not covered: the toolbar terminal (`ssh_connect`), an SSH tunnel's own login
+(`tunnel::establish`), the WSL distro list and the phone app read DeskVNC's
+own store only, so they ask. Bitwarden's master password reprompt on an item
+is not honoured.
+
+## Password managers, `commands/providers.rs`
+
+Opt in. Nothing here runs until a person adds a provider: the registry starts
+empty, which providers were added is read from a record in the credential
+store (never SQLite, which the webview can write through `set_app_setting`),
+and with none added every command answers from memory, starts no process and
+no timer runs. While the encrypted file fallback is locked no provider is
+enabled; `unlock_credentials` loads them again.
+
+| Command | JS call | Windows | Returns |
+|---|---|---|---|
+| `secret_provider_catalog` | `invoke("secret_provider_catalog")` | main | `{ id, name }[]`, every provider this build ships. Static, starts nothing. |
+| `secret_providers` | `invoke("secret_providers")` | main | `ProviderInfo[]` for ADDED providers only: `{ id, name, state, account, detail, idleLockMinutes, program }`. `program` is the absolute path the provider was added with (not a secret), so Preferences can offer Change prefilled. `state` is `"ready" \| "locked" \| "signedOut" \| "notInstalled" \| "error"`; `account` and `detail` are `string \| null`. With none added, `[]` and no process starts. |
+| `detect_secret_provider_program` | `invoke("detect_secret_provider_program", { provider })` | main | `string \| null`, a suggested program path for the add dialog. Looks at files only. |
+| `add_secret_provider` | `invoke("add_secret_provider", { provider, program, idleLockMinutes })` | main | `void`. `program` must be an absolute path to an existing file, with no line break or other control character. `idleLockMinutes` is clamped to 1 to 1440. Rust then shows a NATIVE confirmation naming the provider, the program and the idle time; Cancel rejects with `provider-add-cancelled: …`. For a provider already added the dialog is titled "Change", its button says "Change", and it shows the old and new program and idle time where they differ; a yes replaces them and locks it. Preferences reaches this through each added provider's Change button. |
+| `remove_secret_provider` | `invoke("remove_secret_provider", { provider })` | main | `void`, after a NATIVE confirmation that says how many saved credentials use it; Cancel rejects with `provider-remove-cancelled: …`. Its approvals are deleted. Credentials that name its items are kept and fail with `provider-removed` until edited. |
+| `request_secret_provider_unlock` | `invoke("request_secret_provider_unlock", { provider })` | main, `session-*` | `void`. Opens (or focuses) the window `provider-unlock-<provider>` at `index.html?providerUnlock=<provider>`, 420 by 320, centred, owned by the calling window, with no menu bar (built hidden, the app menu taken off on Windows and Linux, then shown). Rejects with `provider-removed: …` for a provider that is not added. |
+| `secret_provider_unlock_prompt` | `invoke("secret_provider_unlock_prompt", { provider })` | `provider-unlock-<provider>` only | `{ name, kind: "delegated" } \| { name, kind: "fields", fields: { id, label, kind: "secret" \| "text" \| "filePath" }[] }`. `name` is the provider's display name, e.g. `"Bitwarden"`. |
+| `unlock_secret_provider` | `invoke("unlock_secret_provider", { provider, fields })` | `provider-unlock-<provider>` only | `void`. `fields` is `{ [id]: string }`, keyed by the prompt's field ids. Rejects with the provider's sentence on a wrong master password. On success `secret-providers-changed` is emitted and the page closes its own window. |
+| `lock_secret_provider` | `invoke("lock_secret_provider", { provider })` | main | `void` |
+| `search_secret_provider` | `invoke("search_secret_provider", { provider, query, near? })` | main | `VaultItem[]`, at most 50. Never a password. |
+| `secret_provider_bindings` | `invoke("secret_provider_bindings")` | main | `{ provider, itemId, itemName, address, port, via }[]`, the approvals a person gave in the native dialog. `itemName` is the name a saved credential recorded for the item, or `null`; nothing is read from the vault. `address` is lower case, no brackets, canonical for an IP. `via` is `{ address, port }` (same form) for an approval given through a gateway, `null` for a direct one. |
+| `revoke_secret_provider_binding` | `invoke("revoke_secret_provider_binding", { provider, itemId, address, port, via? })` | main | `void`. `via` as listed; absent or `null` names the direct approval. Revoking one that is not there is not an error. |
+
+The Windows column is enforced twice: by the capability files
+(`default.json` for main, `session.json` for `session-*`,
+`provider-unlock.json` for `provider-unlock-*`) and again in Rust from the
+calling window's label, so a capability edited by mistake does not widen it.
+The unlock pair answers only the unlock window of that very provider. The
+unlock window is granted exactly `core:window:allow-close`,
+`dialog:allow-open` (a file picker for a `filePath` box), `allow-ui-language`
+and the unlock pair. The main window's `dialog:default` already includes
+`dialog:allow-open`, which the add dialog's Browse button uses.
+
+Errors from these commands are plain strings. A provider that is not added
+rejects with `provider-removed: <sentence>` (no id: the caller named it). A
+No to a native confirmation rejects with `provider-add-cancelled: …` or
+`provider-remove-cancelled: …`; the webview treats any
+`provider-*-cancelled` as a quiet cancel.
+
+There is deliberately no command that approves an item for a host. An
+approval is stored only after Use it in the native dialog a person's connect
+shows; neither the webview nor the agent plane can reach it.
+
+`provider` is a provider id: `"bitwarden"` is the only one this version
+ships. An unknown or not added id rejects with `provider-removed: …`. As with
+the keychain, **no password from a provider is ever returned to the webview**:
+there is no command that fetches a login, only the connect paths do, in Rust.
+
+The shell locks a provider after `idleLockMinutes` unused, every provider
+when the computer slept or the clock jumped (a timer every 30 seconds that
+starts only once a provider is added), and every provider when the app exits.
+
+`VaultItem` is `{ id, name, username, targets, matchesHost }`. `username` is
+`string | null`. `targets` are the machines the item's login URIs name, in
+the item's order, deduplicated and at most 10, each
+`{ scheme, address, port }`: `scheme` is lower case or `null` when the URI
+had no `://`, `address` is the host as written with no brackets or user
+info, and `port` is a number or `null`. A URI that names no machine (an app
+id, a blank or malformed one) is left out. Item names, user names and these
+targets reach the webview; passwords do not.
+
+`near` is an optional `{ address, port? }`, the host being edited. With it,
+an item matches when one of its targets names the same host, compared with
+`normalize_address` (case and a trailing dot ignored, brackets around an IPv6
+`near` address dropped), with no DNS and no folding of a short name into a
+full one. The scheme and the
+provider's own URI match types are ignored. Matching items come first, ranked:
+
+1. Same host and same port, or the target has a port and `near` gives none.
+2. Same host, and the target names no port.
+3. Same host, another port.
+
+Each group keeps the provider's order, and `matchesHost` is set on every item
+in them. The cap of 50 is applied after ranking.
+
+- `query` non-blank: the provider searches the text; matching items come
+  first, then the rest.
+- `query` blank and `near.address` non-blank: the provider searches the
+  address, and only matching items are returned. This is the list a host's
+  editor shows before anything is typed.
+- Otherwise `[]`, and no process starts.
 
 ---
 
@@ -754,6 +988,17 @@ Emitted to every window when a save reached the encrypted credential file
 while it was locked. The shell keeps the credential in memory and writes it
 when `unlock_credentials` succeeds; the main window asks for the master
 password. Payload: `{ "hostId": "…" }`.
+
+### `secret-providers-changed`, a provider changed
+
+Emitted to every window when a provider was unlocked, locked (by hand, by the
+idle timer or after a sleep), added or removed, and for each added provider
+after the list is loaded, so each window re-reads `secret_providers` rather
+than showing the state it last saw. Payload: `{ "provider": "bitwarden" }`.
+
+There is no `secret-provider-locked` event any more. A connect that needs a
+locked provider opens the unlock window itself and fails with
+`provider-locked`.
 
 ### `session://event`, per-session control (JSON)
 

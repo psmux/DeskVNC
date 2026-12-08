@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "provider-unlock-windows",
+  "description": "The small window that unlocks one password manager (labels `provider-unlock-<provider>`). It reads which boxes to show, sends what was typed, reads the interface language, opens a file picker for a box that asks for a file, and closes itself. Nothing else: no library, no sessions, no other provider command. The Rust side also refuses the unlock pair from any window but that provider's own unlock window, so a capability edited by mistake does not widen it.",
+  "windows": ["provider-unlock-*"],
+  "permissions": [
+    "core:window:allow-close",
+    "dialog:allow-open",
+    "allow-ui-language",
+    "allow-secret-provider-unlock-prompt",
+    "allow-unlock-secret-provider"
+  ]
+}

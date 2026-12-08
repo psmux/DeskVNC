@@ -25,6 +25,25 @@ pub const MAX_CREDENTIAL_BLOB: usize = 2560;
 
 const PROBE_ACCOUNT: &str = "__deskvnc_probe__";
 
+/// The prefix of every named record's account (see
+/// [`CredentialStore::save_record`]). A host id is a bare UUID and a saved
+/// credential's account starts `credential:`, so neither can be one of these,
+/// and [`CredentialStore::save`], `load` and `delete` refuse any id that
+/// starts with it, so a host id sent by the webview can never reach a record.
+pub const RECORD_ACCOUNT_PREFIX: &str = "deskvnc-record:";
+
+/// The most bytes of a record kept in one keychain entry. Windows Credential
+/// Manager stores a password as UTF-16 and caps the blob at 2560 bytes, so a
+/// piece of at most 1000 UTF-8 bytes (at most 2000 bytes as UTF-16) always
+/// fits.
+const RECORD_PIECE: usize = 1000;
+/// The largest record kept, so a damaged header cannot ask for thousands of
+/// keychain reads.
+const MAX_RECORD_BYTES: usize = 256 * 1024;
+const MAX_RECORD_PIECES: usize = MAX_RECORD_BYTES / RECORD_PIECE + 1;
+/// The first word of a record's header entry.
+const RECORD_HEADER: &str = "dvrec1";
+
 const CRED_FILE: &str = "credentials.enc";
 const MAGIC: &[u8; 4] = b"DVCV";
 const FORMAT_VERSION: u8 = 1;
@@ -175,6 +194,7 @@ impl CredentialStore {
 
     /// Saves (or replaces) the credentials for a host profile.
     pub fn save(&self, host_id: &str, creds: &StoredCredentials) -> Result<()> {
+        refuse_record_account(host_id)?;
         // The serialized blob holds every password in cleartext on its way to
         // the keychain, so it is wiped when it goes out of scope. `Zeroizing`
         // wipes the buffer the `String` owns at that moment; `serde_json`
@@ -223,6 +243,7 @@ impl CredentialStore {
 
     /// Loads the credentials for a host profile (`None` if none stored).
     pub fn load(&self, host_id: &str) -> Result<Option<StoredCredentials>> {
+        refuse_record_account(host_id)?;
         let mut inner = self.inner.lock();
         self.resolve_backend(&mut inner);
         if inner.backend == Backend::Keychain {
@@ -251,6 +272,7 @@ impl CredentialStore {
     /// Deletes the credentials for a host profile. Missing entries are not
     /// an error.
     pub fn delete(&self, host_id: &str) -> Result<()> {
+        refuse_record_account(host_id)?;
         let mut inner = self.inner.lock();
         self.resolve_backend(&mut inner);
         // Evicting the cache entry frees a decrypted credential, so wipe it
@@ -270,6 +292,97 @@ impl CredentialStore {
         }
         let vault = inner.vault.as_mut().ok_or(Error::Locked)?;
         if vault.entries.remove(host_id).is_some() {
+            self.write_vault(vault)?;
+        }
+        Ok(())
+    }
+
+    /// Saves (or replaces) the named record `name`: a value DeskVNC itself
+    /// keeps where the webview cannot write it, such as which password
+    /// managers a person has added (see `crate::ProviderRegistry`).
+    ///
+    /// Kept beside the host credentials, in the keychain or the encrypted
+    /// file, under an account no host id can name. In the keychain a value
+    /// longer than one entry holds is split over several, written under a
+    /// fresh generation before the header that names them, so a crash part
+    /// way through leaves the previous value whole.
+    ///
+    /// `name` is lower case letters, digits and `-`. While the encrypted file
+    /// is locked this fails with [`Error::Locked`] and nothing is kept for
+    /// later, unlike [`CredentialStore::save`].
+    pub fn save_record(&self, name: &str, value: &str) -> Result<()> {
+        check_record_name(name)?;
+        if value.len() > MAX_RECORD_BYTES {
+            return Err(Error::CredentialTooLarge {
+                size: value.len(),
+                limit: MAX_RECORD_BYTES,
+            });
+        }
+        let mut inner = self.inner.lock();
+        self.resolve_backend(&mut inner);
+        if inner.backend == Backend::Keychain {
+            match write_record(&KeychainSlots, name, value) {
+                Ok(()) => return Ok(()),
+                Err(Error::Keyring(e)) if is_unavailable(&e) => {
+                    tracing::warn!(error = %e, "keychain became unavailable; falling back to encrypted file");
+                    inner.backend = Backend::File;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let vault = inner.vault.as_mut().ok_or(Error::Locked)?;
+        let entry = StoredCredentials {
+            secret: Some(value.to_string()),
+            ..Default::default()
+        };
+        if let Some(mut old) = vault.entries.insert(record_account(name), entry) {
+            old.zeroize();
+        }
+        self.write_vault(vault)
+    }
+
+    /// The named record `name`, or `None` when it was never saved. Fails with
+    /// [`Error::Locked`] while the encrypted file is locked.
+    pub fn load_record(&self, name: &str) -> Result<Option<Zeroizing<String>>> {
+        check_record_name(name)?;
+        let mut inner = self.inner.lock();
+        self.resolve_backend(&mut inner);
+        if inner.backend == Backend::Keychain {
+            match read_record(&KeychainSlots, name) {
+                Ok(value) => return Ok(value),
+                Err(Error::Keyring(e)) if is_unavailable(&e) => {
+                    tracing::warn!(error = %e, "keychain became unavailable; falling back to encrypted file");
+                    inner.backend = Backend::File;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let vault = inner.vault.as_ref().ok_or(Error::Locked)?;
+        Ok(vault
+            .entries
+            .get(&record_account(name))
+            .and_then(|entry| entry.secret.clone())
+            .map(Zeroizing::new))
+    }
+
+    /// Deletes the named record `name`. A missing record is not an error.
+    pub fn delete_record(&self, name: &str) -> Result<()> {
+        check_record_name(name)?;
+        let mut inner = self.inner.lock();
+        self.resolve_backend(&mut inner);
+        if inner.backend == Backend::Keychain {
+            match remove_record(&KeychainSlots, name) {
+                Ok(()) => return Ok(()),
+                Err(Error::Keyring(e)) if is_unavailable(&e) => {
+                    tracing::warn!(error = %e, "keychain became unavailable; falling back to encrypted file");
+                    inner.backend = Backend::File;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let vault = inner.vault.as_mut().ok_or(Error::Locked)?;
+        if let Some(mut old) = vault.entries.remove(&record_account(name)) {
+            old.zeroize();
             self.write_vault(vault)?;
         }
         Ok(())
@@ -426,7 +539,7 @@ impl CredentialStore {
 
 /// `top` written over `base` field by field: a field `top` leaves empty keeps
 /// what `base` holds.
-fn overlay(base: Option<StoredCredentials>, top: &StoredCredentials) -> StoredCredentials {
+pub fn overlay(base: Option<StoredCredentials>, top: &StoredCredentials) -> StoredCredentials {
     let mut out = base.unwrap_or_default();
     let pick = |dst: &mut Option<String>, src: &Option<String>| {
         if src.is_some() {
@@ -444,6 +557,160 @@ fn overlay(base: Option<StoredCredentials>, top: &StoredCredentials) -> StoredCr
     pick(&mut out.ssh_password, &top.ssh_password);
     pick(&mut out.rdg_password, &top.rdg_password);
     out
+}
+
+/// Refuses a host or credential id that would name a record's account.
+fn refuse_record_account(id: &str) -> Result<()> {
+    if id.starts_with(RECORD_ACCOUNT_PREFIX) {
+        return Err(Error::InvalidData(
+            "that id is reserved for DeskVNC's own records".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_record_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::InvalidData(format!("{name:?} is not a record name")))
+    }
+}
+
+/// The account a record's header lives under.
+fn record_account(name: &str) -> String {
+    format!("{RECORD_ACCOUNT_PREFIX}{name}")
+}
+
+/// The account of one piece of a record, of one generation.
+fn record_piece_account(name: &str, generation: &str, index: usize) -> String {
+    format!("{RECORD_ACCOUNT_PREFIX}{name}#{generation}.{index}")
+}
+
+/// Somewhere a record's entries go: the keychain, or a map in the tests.
+trait RecordSlots {
+    fn get(&self, account: &str) -> std::result::Result<Option<String>, keyring::Error>;
+    fn set(&self, account: &str, value: &str) -> std::result::Result<(), keyring::Error>;
+    fn delete(&self, account: &str) -> std::result::Result<(), keyring::Error>;
+}
+
+struct KeychainSlots;
+
+impl RecordSlots for KeychainSlots {
+    fn get(&self, account: &str) -> std::result::Result<Option<String>, keyring::Error> {
+        keychain_get(account)
+    }
+    fn set(&self, account: &str, value: &str) -> std::result::Result<(), keyring::Error> {
+        keychain_set(account, value)
+    }
+    fn delete(&self, account: &str) -> std::result::Result<(), keyring::Error> {
+        keychain_delete(account)
+    }
+}
+
+/// A record's header: `dvrec1 <generation> <pieces>`.
+fn parse_record_header(header: &str) -> Result<(String, usize)> {
+    let bad = || Error::MalformedCredentialFile("a record's header is damaged".into());
+    let mut words = header.split(' ');
+    if words.next() != Some(RECORD_HEADER) {
+        return Err(bad());
+    }
+    let generation = words
+        .next()
+        .filter(|g| !g.is_empty() && g.len() <= 32 && g.bytes().all(|b| b.is_ascii_hexdigit()));
+    let pieces = words.next().and_then(|n| n.parse::<usize>().ok());
+    match (generation, pieces, words.next()) {
+        (Some(generation), Some(pieces), None) if pieces <= MAX_RECORD_PIECES => {
+            Ok((generation.to_string(), pieces))
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// `value` cut into pieces of at most [`RECORD_PIECE`] bytes, each ending on
+/// a character boundary.
+fn record_pieces(value: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = value;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(RECORD_PIECE);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (piece, tail) = rest.split_at(end);
+        pieces.push(piece);
+        rest = tail;
+    }
+    pieces
+}
+
+fn write_record(slots: &impl RecordSlots, name: &str, value: &str) -> Result<()> {
+    let header_account = record_account(name);
+    // What the header names now, removed once the new value is in place.
+    let previous = slots
+        .get(&header_account)?
+        .and_then(|h| parse_record_header(&h).ok());
+    let mut generation = [0u8; 8];
+    rand_fill(&mut generation);
+    let generation = hex::encode(generation);
+    let pieces = record_pieces(value);
+    for (index, piece) in pieces.iter().enumerate() {
+        slots.set(&record_piece_account(name, &generation, index), piece)?;
+    }
+    slots.set(
+        &header_account,
+        &format!("{RECORD_HEADER} {generation} {}", pieces.len()),
+    )?;
+    if let Some((old, count)) = previous {
+        for index in 0..count {
+            if let Err(e) = slots.delete(&record_piece_account(name, &old, index)) {
+                tracing::debug!("an old piece of a record was not removed: {e}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_record(slots: &impl RecordSlots, name: &str) -> Result<Option<Zeroizing<String>>> {
+    let Some(header) = slots.get(&record_account(name))? else {
+        return Ok(None);
+    };
+    let (generation, count) = parse_record_header(&header)?;
+    let mut value = Zeroizing::new(String::new());
+    for index in 0..count {
+        let piece = slots
+            .get(&record_piece_account(name, &generation, index))?
+            .map(Zeroizing::new)
+            .ok_or_else(|| Error::MalformedCredentialFile("a record is missing a piece".into()))?;
+        value.push_str(&piece);
+        if value.len() > MAX_RECORD_BYTES {
+            return Err(Error::MalformedCredentialFile(
+                "a record is too long".into(),
+            ));
+        }
+    }
+    Ok(Some(value))
+}
+
+fn remove_record(slots: &impl RecordSlots, name: &str) -> Result<()> {
+    let header_account = record_account(name);
+    let Some(header) = slots.get(&header_account)? else {
+        return Ok(());
+    };
+    slots.delete(&header_account)?;
+    if let Ok((generation, count)) = parse_record_header(&header) {
+        for index in 0..count {
+            if let Err(e) = slots.delete(&record_piece_account(name, &generation, index)) {
+                tracing::debug!("a piece of a deleted record was not removed: {e}");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Parses + decrypts a credential file with the given master password.
@@ -1030,5 +1297,159 @@ mod tests {
         store.delete(&host_id).unwrap();
         // Cache was cleared too, so this is a real keychain miss.
         assert!(store.load(&host_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_record_round_trips_through_the_encrypted_file_and_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = file_store(dir.path());
+        assert!(matches!(store.load_record("providers"), Err(Error::Locked)));
+        assert!(matches!(
+            store.save_record("providers", "{}"),
+            Err(Error::Locked)
+        ));
+        assert_eq!(store.parked_saves(), 0, "a record is never parked");
+
+        store.unlock("pw").unwrap();
+        assert!(store.load_record("providers").unwrap().is_none());
+        store.save_record("providers", r#"{"v":1}"#).unwrap();
+        store.save("host-1", &sample_creds()).unwrap();
+        drop(store);
+
+        let reopened = file_store(dir.path());
+        reopened.unlock("pw").unwrap();
+        assert_eq!(
+            reopened
+                .load_record("providers")
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some(r#"{"v":1}"#)
+        );
+        assert!(reopened.load("host-1").unwrap().is_some());
+        reopened.delete_record("providers").unwrap();
+        reopened.delete_record("providers").unwrap();
+        assert!(reopened.load_record("providers").unwrap().is_none());
+    }
+
+    /// A host id the webview sends can never read, overwrite or delete a
+    /// record, whatever it is.
+    #[test]
+    fn a_host_id_can_never_name_a_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = file_store(dir.path());
+        store.unlock("pw").unwrap();
+        store.save_record("providers", "kept").unwrap();
+        let account = format!("{RECORD_ACCOUNT_PREFIX}providers");
+        assert!(matches!(
+            store.save(&account, &sample_creds()),
+            Err(Error::InvalidData(_))
+        ));
+        assert!(matches!(store.load(&account), Err(Error::InvalidData(_))));
+        assert!(matches!(store.delete(&account), Err(Error::InvalidData(_))));
+        assert_eq!(
+            store
+                .load_record("providers")
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("kept")
+        );
+        for bad in ["", "Providers", "a b", "x:y", "../x", &"a".repeat(65)] {
+            assert!(store.save_record(bad, "x").is_err(), "{bad:?}");
+        }
+    }
+
+    /// Keychain entries in a map, optionally refusing every write after the
+    /// first `writes_left`, and refusing a value Windows would not take.
+    #[derive(Default)]
+    struct MemorySlots {
+        map: Mutex<HashMap<String, String>>,
+        writes_left: Mutex<Option<usize>>,
+    }
+
+    impl RecordSlots for MemorySlots {
+        fn get(&self, account: &str) -> std::result::Result<Option<String>, keyring::Error> {
+            Ok(self.map.lock().get(account).cloned())
+        }
+        fn set(&self, account: &str, value: &str) -> std::result::Result<(), keyring::Error> {
+            if value.encode_utf16().count() * 2 > MAX_CREDENTIAL_BLOB {
+                return Err(keyring::Error::TooLong(account.into(), 2560));
+            }
+            if let Some(left) = self.writes_left.lock().as_mut() {
+                if *left == 0 {
+                    return Err(keyring::Error::NoStorageAccess("full".into()));
+                }
+                *left -= 1;
+            }
+            self.map.lock().insert(account.into(), value.into());
+            Ok(())
+        }
+        fn delete(&self, account: &str) -> std::result::Result<(), keyring::Error> {
+            self.map.lock().remove(account);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_long_record_is_split_over_entries_windows_takes() {
+        let slots = MemorySlots::default();
+        // Multi byte characters across every piece boundary.
+        let value: String = "ab\u{e9}\u{1f512}".repeat(2000);
+        write_record(&slots, "providers", &value).unwrap();
+        assert!(slots.map.lock().len() > 5);
+        let got = read_record(&slots, "providers").unwrap().unwrap();
+        assert_eq!(got.as_str(), value);
+
+        // Replacing it leaves only the new generation behind.
+        write_record(&slots, "providers", "short").unwrap();
+        assert_eq!(slots.map.lock().len(), 2);
+        assert_eq!(
+            read_record(&slots, "providers")
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("short")
+        );
+        remove_record(&slots, "providers").unwrap();
+        assert!(slots.map.lock().is_empty());
+        assert!(read_record(&slots, "providers").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_write_that_fails_part_way_leaves_the_old_record_whole() {
+        let slots = MemorySlots::default();
+        let old = "o".repeat(2500);
+        write_record(&slots, "providers", &old).unwrap();
+        *slots.writes_left.lock() = Some(1);
+        assert!(write_record(&slots, "providers", &"n".repeat(5000)).is_err());
+        assert_eq!(
+            read_record(&slots, "providers").unwrap().unwrap().as_str(),
+            old
+        );
+    }
+
+    #[test]
+    fn a_damaged_record_header_is_an_error_not_a_huge_read() {
+        let slots = MemorySlots::default();
+        for header in [
+            "nonsense",
+            "dvrec1 abc",
+            "dvrec1 xyz 1",
+            "dvrec1 abc 99999999",
+            "dvrec1 abc 1 extra",
+        ] {
+            slots
+                .map
+                .lock()
+                .insert(format!("{RECORD_ACCOUNT_PREFIX}providers"), header.into());
+            assert!(read_record(&slots, "providers").is_err(), "{header}");
+        }
+        // A header naming a piece that is not there.
+        slots.map.lock().insert(
+            format!("{RECORD_ACCOUNT_PREFIX}providers"),
+            "dvrec1 ab 1".into(),
+        );
+        assert!(read_record(&slots, "providers").is_err());
     }
 }

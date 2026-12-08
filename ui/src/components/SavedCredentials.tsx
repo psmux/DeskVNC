@@ -11,10 +11,12 @@ import {
   deleteSummary,
   describeCredential,
   hostsUsing,
+  isInVault,
   type SavedCredential,
 } from "../lib/savedCredentials";
 import { SavedCredentialDialog } from "./HostDialog";
 import { Dialog } from "./primitives";
+import { useAddedProviderIds } from "./PasswordSource";
 import { t, tn, useT } from "../i18n";
 
 export function SavedCredentialsSection(): ReactNode {
@@ -24,6 +26,9 @@ export function SavedCredentialsSection(): ReactNode {
   const [deleting, setDeleting] = useState<SavedCredential | null>(null);
   const [error, setError] = useState<string | null>(null);
   const list = savedCredentials ?? [];
+  // Asked only when a credential is kept in a password manager, to say when
+  // that password manager was removed.
+  const addedProviders = useAddedProviderIds(list.some(isInVault));
 
   const remove = async (c: SavedCredential, keepOnHosts: boolean): Promise<void> => {
     try {
@@ -59,7 +64,7 @@ export function SavedCredentialsSection(): ReactNode {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm text-primary">{c.name}</p>
                   <p className="truncate text-xs text-tertiary">
-                    {describeCredential(c)} {n === 0 ? t("No host uses it.") : tn(n, "Used by 1 host.", "Used by {count} hosts.")}
+                    {describeCredential(c, addedProviders)} {n === 0 ? t("No host uses it.") : tn(n, "Used by 1 host.", "Used by {count} hosts.")}
                   </p>
                 </div>
                 <button type="button" className="btn-secondary" onClick={() => setEditing(c)}>
@@ -104,12 +109,15 @@ export function SavedCredentialsSection(): ReactNode {
             </button>
             {using.length > 0 ? (
               <>
-                <button type="button" className="btn-secondary" onClick={() => void remove(deleting, false)}>
+                <button type="button" className={isInVault(deleting) ? "btn-danger" : "btn-secondary"} onClick={() => void remove(deleting, false)}>
                   {t("Delete, hosts will ask")}
                 </button>
-                <button type="button" className="btn-danger" onClick={() => void remove(deleting, true)}>
-                  {t("Delete, keep a copy on each host")}
-                </button>
+                {/* A password manager item is never copied onto its hosts. */}
+                {isInVault(deleting) ? null : (
+                  <button type="button" className="btn-danger" onClick={() => void remove(deleting, true)}>
+                    {t("Delete, keep a copy on each host")}
+                  </button>
+                )}
               </>
             ) : (
               <button type="button" className="btn-danger" onClick={() => void remove(deleting, false)}>

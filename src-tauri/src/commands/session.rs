@@ -394,7 +394,12 @@ fn write_credentials(
             // the typed one again on the next connect. The saved credential
             // itself is left alone, because other hosts may still be right
             // with it (issue #98).
-            let unlink = unlink_after_typed_save(&profile);
+            let named = profile
+                .credential_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .and_then(|id| store.get_credential(id).ok().flatten());
+            let unlink = unlink_after_typed_save(&profile, named.as_ref());
             if unlink {
                 tracing::info!(profile = %profile_id, "a typed credential replaces the saved one this host used");
                 profile.credential_id = None;
@@ -415,13 +420,25 @@ fn write_credentials(
 }
 
 /// Whether a proven save typed at a prompt has to unlink the host from the
-/// saved credential it named. Any link at all: the save is what the person
-/// typed for this host, and the link would hide it.
-fn unlink_after_typed_save(profile: &vnc_store::HostProfile) -> bool {
+/// saved credential it named (`credential`, `None` when the id names nothing).
+/// A credential kept in DeskVNC, or an id that names nothing, is unlinked:
+/// the save is what the person typed for this host, and the link would hide
+/// it.
+///
+/// A credential kept in a password manager is not unlinked. The typed login
+/// is saved as the host's own, but the vault item is still what the person
+/// chose for this host, so it is used again on the next connect for as long
+/// as the host names that credential. Picking another is the host editor's
+/// job, where the person can see it change.
+fn unlink_after_typed_save(
+    profile: &vnc_store::HostProfile,
+    credential: Option<&vnc_store::CredentialProfile>,
+) -> bool {
     profile
         .credential_id
         .as_deref()
         .is_some_and(|id| !id.is_empty())
+        && !credential.is_some_and(|c| c.vault.is_some())
 }
 
 /// Where a proven credential belongs.
@@ -1134,6 +1151,37 @@ pub enum SessionConnectOutcome {
     },
 }
 
+/// The gateway a password manager login goes through on this connect, when a
+/// machine other than the one dialed decides where `options.host` lands:
+///
+/// * an SSH tunnel's gateway, which opens the onward connection itself, and
+///   for VNC lets VeNCrypt Plain send the login in clear inside the tunnel;
+/// * any RD Gateway. One with no account of its own is offered the login
+///   itself; one with its own account or an access token still decides where
+///   the inner session lands, so the login could reach a machine the item
+///   never named. Both kinds need an approval that names the gateway.
+///
+/// A connect through both is refused rather than approved for one of them:
+/// nothing would show the person the whole route.
+fn vault_via(
+    options: &ConnectOptions,
+    tunnel: Option<&crate::tunnel::SshTunnelSettings>,
+) -> Result<Option<vnc_store::Via>, String> {
+    let tunnel = tunnel.map(|t| vnc_store::Via::new(t.gateway_host(&options.host), t.port));
+    let rd_gateway = options
+        .rdp_options()
+        .and_then(|r| r.gateway.as_ref())
+        .filter(|g| !g.host.trim().is_empty())
+        .map(|g| vnc_store::Via::new(g.host.trim(), g.effective_port()));
+    match (tunnel, rd_gateway) {
+        (Some(_), Some(_)) => Err(format!(
+            "{}: a password manager login is not sent through both an SSH tunnel and an RD Gateway; give the gateway an account of its own, or type the password",
+            super::providers::LINK_ERROR
+        )),
+        (tunnel, rd_gateway) => Ok(tunnel.or(rd_gateway)),
+    }
+}
+
 /// Resolve which protocol this connect is for, from the explicit argument,
 /// then the profile, then VNC.
 ///
@@ -1360,9 +1408,11 @@ pub async fn connect_session(
         }
     }
 
-    // The profile's tunnel blob, applied after credentials are loaded so a
-    // host-key prompt is the LAST possible early return: nothing below spawns
-    // until the tunnel (when there is one) is up.
+    // The profile's tunnel blob. It is read now, because a password manager
+    // item is checked against the tunnel's gateway as well as the host, but
+    // the tunnel is dialled after credentials are loaded, so a host-key
+    // prompt is the LAST possible early return: nothing below spawns until
+    // the tunnel (when there is one) is up.
     let mut ssh_tunnel_raw: Option<String> = None;
 
     // Common settings every protocol reads the same way.
@@ -1371,6 +1421,12 @@ pub async fn connect_session(
         options.view_only = profile.view_only;
         ssh_tunnel_raw = profile.ssh_tunnel.clone();
     }
+    let tunnel = ssh_tunnel_raw
+        .as_deref()
+        .map(crate::tunnel::SshTunnelSettings::parse)
+        .transpose()?
+        .flatten()
+        .filter(|s| s.enabled);
 
     // The protocol specific half.
     match kind {
@@ -1465,17 +1521,100 @@ pub async fn connect_session(
         if !with_password {
             tracing::info!(profile = %pid, "ignoring the stored password for this attempt");
         }
+        // A host whose saved credential is kept in a password manager signs
+        // in with that item (`vnc_store::linked_vault_item`). It is fetched
+        // now, in Rust, and laid over what DeskVNC holds for this host, so an
+        // SSH key passphrase or an RD Gateway password saved here still
+        // applies.
+        //
+        // The vault is not read when the caller asked to be prompted: that
+        // request means "not the saved password", and the vault's is the
+        // saved password of such a host. The host still names the credential,
+        // though. What DeskVNC holds for it is some other account (the one
+        // the host saved for itself before), and that must not come back as
+        // the user name and domain the prompt opens with. So an empty sign in
+        // is laid over it, which drops those the same way a fetched item does.
+        //
+        // The item is checked against the address and port this connect
+        // dials (`options.host`, `options.port`), never the profile's or a
+        // name the server reports. A connect an agent started never shows a
+        // person a dialog or an unlock window.
+        //
+        // Through a gateway that decides where that address lands (the SSH
+        // tunnel's, or an RD Gateway offered the login itself), the gateway
+        // is part of the check: the item's URIs no longer sign in on their
+        // own, and the person approves the item for this host through this
+        // gateway, in a dialog that names it.
+        let linked = match &profile {
+            Some(profile) => {
+                if with_password {
+                    // Not `?` here: a refused route only matters to a host
+                    // that signs in from a vault, which `linked_credentials`
+                    // decides first.
+                    let via = vault_via(&options, tunnel.as_ref());
+                    let asker = if super::providers::agent_connect(
+                        &app,
+                        &id,
+                        profile_id.as_deref(),
+                        &options.host,
+                        options.port,
+                    ) {
+                        super::providers::Asker::Agent
+                    } else {
+                        super::providers::Asker::Person {
+                            window_label: window.label().to_string(),
+                        }
+                    };
+                    match super::providers::linked_credentials(
+                        &app,
+                        &asker,
+                        profile,
+                        kind,
+                        &options.host,
+                        options.port,
+                        via,
+                    )
+                    .await?
+                    {
+                        Some((stored, gate)) => {
+                            // Every automatic reconnect asks the vault again.
+                            options.credential_gate = Some(gate);
+                            Some(stored)
+                        }
+                        None => None,
+                    }
+                } else if super::providers::link_in_effect(&app, profile).await? {
+                    Some(vnc_store::StoredCredentials::default())
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
         let credentials = state.credentials.clone();
         let store = state.store.clone();
         let lookup = pid.clone();
         // The host's own entry, with the saved credential it names (if any)
         // written over it, so a change to a shared password reaches every
         // host that uses it (issue #98).
-        match super::blocking(move || {
+        let loaded = super::blocking(move || {
             vnc_store::resolve_host_credentials(&store, &credentials, &lookup)
         })
-        .await
-        {
+        .await;
+        let loaded = match (loaded, linked) {
+            (Ok(stored), Some(linked)) => {
+                // Only what the vault item has no slot for is kept; see
+                // `without_sign_in`.
+                let base = stored.map(|saved| super::providers::without_sign_in(saved, kind));
+                Ok(Some(vnc_store::overlay_credentials(base, &linked)))
+            }
+            (Err(e), Some(linked)) => {
+                tracing::warn!("could not load stored credentials beside the linked item: {e}");
+                Ok(Some(linked))
+            }
+            (loaded, None) => loaded,
+        };
+        match loaded {
             Ok(Some(stored)) => {
                 // The profile's configured domain wins over the stored one:
                 // the blob is where a domain typed at a prompt lands, the
@@ -1520,13 +1659,7 @@ pub async fn connect_session(
     // a failed SSH auth is reported to the caller instead of burning a
     // session on it. The connector then serves every attempt the reconnect
     // supervisor makes.
-    if let Some(settings) = ssh_tunnel_raw
-        .as_deref()
-        .map(crate::tunnel::SshTunnelSettings::parse)
-        .transpose()?
-        .flatten()
-        .filter(|s| s.enabled)
-    {
+    if let Some(settings) = tunnel {
         use crate::tunnel::TunnelOutcome;
         match crate::tunnel::establish(
             &app,
@@ -3316,12 +3449,51 @@ mod credential_keeping_tests {
     /// next connect would send the saved one again (issue #98).
     #[test]
     fn a_typed_save_unlinks_a_host_from_its_saved_credential() {
+        let deskvnc_cred = vnc_store::CredentialProfile {
+            id: "cred-1".into(),
+            name: "Office admin".into(),
+            ..Default::default()
+        };
         let mut host = vnc_store::HostProfile::default();
-        assert!(!unlink_after_typed_save(&host));
+        assert!(!unlink_after_typed_save(&host, None));
         host.credential_id = Some(String::new());
-        assert!(!unlink_after_typed_save(&host));
+        assert!(!unlink_after_typed_save(&host, None));
         host.credential_id = Some("cred-1".into());
-        assert!(unlink_after_typed_save(&host));
+        assert!(unlink_after_typed_save(&host, Some(&deskvnc_cred)));
+        assert!(unlink_after_typed_save(&host, None));
+    }
+
+    /// A credential id that names nothing is unlinked too: the typed login
+    /// is the only thing this host has to sign in with.
+    #[test]
+    fn a_typed_save_unlinks_a_dangling_credential_id() {
+        let host = vnc_store::HostProfile {
+            credential_id: Some("no-such-credential".into()),
+            ..Default::default()
+        };
+        assert!(unlink_after_typed_save(&host, None));
+    }
+
+    /// A typed save keeps a host on a credential kept in a password manager:
+    /// the typed login is saved as the host's own, and the vault item signs
+    /// in next time.
+    #[test]
+    fn a_typed_save_keeps_a_password_manager_credential() {
+        let in_vault = vnc_store::CredentialProfile {
+            id: "cred-1".into(),
+            name: "Front desk".into(),
+            vault: Some(vnc_store::VaultRef {
+                provider: "bitwarden".into(),
+                item_id: "0e9a1c2e-1111-4222-8333-444455556666".into(),
+                item_name: None,
+            }),
+            ..Default::default()
+        };
+        let host = vnc_store::HostProfile {
+            credential_id: Some("cred-1".into()),
+            ..Default::default()
+        };
+        assert!(!unlink_after_typed_save(&host, Some(&in_vault)));
     }
 
     fn stored() -> vnc_store::StoredCredentials {
@@ -3614,5 +3786,68 @@ mod pin_store_tests {
         ] {
             assert!(!keeps_pin_of_dialled_address(true, scheme), "{scheme}");
         }
+    }
+}
+
+/// Which gateway a password manager login is checked against (the review's
+/// first two findings).
+#[cfg(test)]
+mod vault_via_tests {
+    use super::*;
+
+    fn tunnel(json: &str) -> crate::tunnel::SshTunnelSettings {
+        crate::tunnel::SshTunnelSettings::parse(json)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_direct_connect_has_no_gateway() {
+        let options = ConnectOptions::rdp("srv.example", 3389);
+        assert_eq!(vault_via(&options, None).unwrap(), None);
+    }
+
+    #[test]
+    fn an_ssh_tunnel_names_its_gateway_or_the_host_itself() {
+        let options = ConnectOptions::vnc("srv.example", 5900);
+        let named = tunnel(r#"{"enabled":true,"host":" gw.example ","port":2222}"#);
+        assert_eq!(
+            vault_via(&options, Some(&named)).unwrap(),
+            Some(vnc_store::Via::new("gw.example", 2222))
+        );
+        // An empty gateway host is the VNC host, over SSH: still a gateway.
+        let same = tunnel(r#"{"enabled":true}"#);
+        assert_eq!(
+            vault_via(&options, Some(&same)).unwrap(),
+            Some(vnc_store::Via::new("srv.example", 22))
+        );
+    }
+
+    #[test]
+    fn every_rd_gateway_is_a_gateway_for_the_vault_login() {
+        // Whatever account the gateway signs in with, it picks where the inner
+        // session lands, so each kind needs an approval that names it.
+        let via = Some(vnc_store::Via::new("rdg.example", 443));
+        let mut options = ConnectOptions::rdp("srv.example", 3389);
+        options.rdp_mut().gateway = Some(remote_core::GatewayOptions::new("rdg.example"));
+        assert_eq!(vault_via(&options, None).unwrap(), via);
+        let gateway = options.rdp_mut().gateway.as_mut().unwrap();
+        gateway.separate_credentials = true;
+        assert_eq!(vault_via(&options, None).unwrap(), via);
+        let gateway = options.rdp_mut().gateway.as_mut().unwrap();
+        gateway.separate_credentials = false;
+        gateway.access_token = Some("cookie".into());
+        assert_eq!(vault_via(&options, None).unwrap(), via);
+        // A gateway with no host is no gateway.
+        options.rdp_mut().gateway = Some(remote_core::GatewayOptions::new("  "));
+        assert_eq!(vault_via(&options, None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_tunnel_and_an_rd_gateway_together_are_refused() {
+        let mut options = ConnectOptions::rdp("srv.example", 3389);
+        options.rdp_mut().gateway = Some(remote_core::GatewayOptions::new("rdg.example"));
+        let err = vault_via(&options, Some(&tunnel(r#"{"enabled":true}"#))).unwrap_err();
+        assert!(err.starts_with("password-manager-link: "), "{err}");
     }
 }

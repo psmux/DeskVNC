@@ -33,6 +33,7 @@
     "allow-touch-connected",
     "allow-save-password",
     "allow-has-password",
+    "allow-request-secret-provider-unlock",
 
     "allow-connect-session",
     "allow-disconnect-session",

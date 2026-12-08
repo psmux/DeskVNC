@@ -87,6 +87,24 @@ them.
   bound as additional authenticated data so they cannot be downgraded.
 - Secrets never touch the profile database. A test asserts that saving a host
   writes nothing sensitive into the SQLite file or its write-ahead log.
+- **Password managers**, as an alternative to the keychain for a saved
+  credential. A credential can name an item in Bitwarden instead of holding a
+  secret (`credentials.vault_provider`, `vault_item_id` and `vault_item_name`:
+  a provider id, an item id and the item's name as it was when picked, no
+  secret). Such a credential is always a password one; an SSH key credential
+  is kept in DeskVNC only. Hosts pick it with the same Credential picker as
+  any saved credential. `vnc_store::linked_vault_item` is the one place that
+  decides whether a host's sign in comes from a vault. When it does, the shell
+  fetches the login at connect (`linked_credentials`) and lays it over the
+  host's resolved entry with its sign in fields cleared; what an item has no
+  slot for, an RD Gateway password or an SSH key's passphrase, is kept.
+  Bitwarden is driven through its `bw` command line client; the master
+  password and the session key travel in the child's environment, never on a
+  command line. Providers implement one trait, `vnc_store::SecretProvider`,
+  and are listed in `ProviderRegistry`. As with the keychain, no password
+  from a provider ever leaves Rust. Item names, user names and the machines
+  an item's links name may reach the webview, so the editor can list and
+  label items.
 
 ### Discovery
 

@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { blankHostProfile, type HostProfile } from "./types";
 import {
   credentialFits,
+  credentialLabel,
   credentialsFor,
   deleteSummary,
+  describeCredential,
   hostHasSavedSecret,
   hostsUsing,
   linkedCredential,
@@ -12,6 +14,15 @@ import {
 
 function cred(id: string, kind: string, name = id, hasSecret = true): SavedCredential {
   return { id, name, kind, username: "u", domain: null, keyPath: null, hasSecret, createdAt: 1, updatedAt: 1 };
+}
+
+/** A credential kept in Bitwarden: no user name, no secret in DeskVNC. */
+function inBitwarden(id: string, name = id, itemName: string | null = "Front desk"): SavedCredential {
+  return {
+    ...cred(id, "password", name, false),
+    username: null,
+    vault: { provider: "bitwarden", itemId: `item-${id}`, itemName },
+  };
 }
 
 function host(name: string, protocol: string, credentialId: string | null, hasPassword = false): HostProfile {
@@ -56,5 +67,50 @@ describe("saved credentials", () => {
     expect(deleteSummary(c, [])).toContain("No host uses Office");
     const many = Array.from({ length: 7 }, (_, i) => host(`h${i}`, "rdp", "p"));
     expect(deleteSummary(c, many)).toContain("and 2 more");
+  });
+
+  it("light the key icon for a host on a Bitwarden credential", () => {
+    const all = [inBitwarden("bw"), cred("empty", "password", "e", false)];
+    expect(hostHasSavedSecret(host("a", "rdp", "bw"), all)).toBe(true);
+    expect(hostHasSavedSecret(host("b", "ssh", "bw"), all)).toBe(true);
+    // Never for a protocol it does not fit.
+    expect(hostHasSavedSecret(host("c", "boundary", "bw"), all)).toBe(false);
+    expect(hostHasSavedSecret(host("d", "rdp", "empty"), all)).toBe(false);
+  });
+
+  it("describe a credential kept in Bitwarden", () => {
+    expect(describeCredential(inBitwarden("bw"))).toBe("Signs in with the Bitwarden item Front desk.");
+    expect(describeCredential(inBitwarden("bw", "bw", null))).toBe("Signs in with a Bitwarden item.");
+  });
+
+  it("say so when the credential's password manager was removed", () => {
+    expect(describeCredential(inBitwarden("bw"), [])).toBe(
+      "Signed in with the Bitwarden item Front desk, but Bitwarden was removed from DeskVNC. Edit it to choose again, or keep the login in DeskVNC.",
+    );
+    expect(describeCredential(inBitwarden("bw", "bw", null), [])).toBe(
+      "Signed in with a Bitwarden item, but Bitwarden was removed from DeskVNC. Edit it to choose again, or keep the login in DeskVNC.",
+    );
+    // Still added, or not known yet: what it signs in with.
+    expect(describeCredential(inBitwarden("bw"), ["bitwarden"])).toBe("Signs in with the Bitwarden item Front desk.");
+    expect(describeCredential(inBitwarden("bw"), null)).toBe("Signs in with the Bitwarden item Front desk.");
+    // Only a credential kept in a password manager reads the list.
+    expect(describeCredential(cred("p", "password"), [])).toBe("Signs in as u with its saved password.");
+  });
+
+  it("label a picker option with its password manager", () => {
+    expect(credentialLabel(inBitwarden("bw", "Front desk"))).toBe("Front desk (Bitwarden)");
+    expect(credentialLabel(cred("p", "password", "Office admin"))).toBe("Office admin");
+    expect(credentialLabel({ ...cred("p", "password", "Office admin"), vault: null })).toBe("Office admin");
+  });
+
+  it("say a delete leaves the vault item alone", () => {
+    const c = inBitwarden("bw", "Front desk");
+    const using = [host("Reception", "rdp", "bw")];
+    const text = deleteSummary(c, using);
+    expect(text).toContain("1 host uses it: Reception.");
+    expect(text).toContain("Nothing is removed from Bitwarden.");
+    // It is never copied onto its hosts, and has no password in DeskVNC.
+    expect(text).not.toContain("Keep a copy");
+    expect(deleteSummary(c, [])).toBe("No host uses Front desk. Nothing is removed from Bitwarden.");
   });
 });

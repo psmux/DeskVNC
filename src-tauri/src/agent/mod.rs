@@ -1867,6 +1867,7 @@ mod tests {
             plane: plane.clone(),
             emit: Arc::new(|_| {}),
             files: no_sidecar(),
+            vault_ready: Arc::new(|_| false),
         });
         start(&plane, ctx, dir.path().join("agent.sock")).expect("the plane starts");
 
@@ -2084,6 +2085,7 @@ mod tests {
             plane: plane.clone(),
             emit: Arc::new(|_| {}),
             files: no_sidecar(),
+            vault_ready: Arc::new(|_| false),
         });
 
         // Off. Nothing exists, and that is the default every install gets.
@@ -2215,6 +2217,7 @@ mod tests {
             plane: plane.clone(),
             emit: Arc::new(|_| {}),
             files: no_sidecar(),
+            vault_ready: Arc::new(|_| false),
         });
         let path = socket_path();
         start(&plane, ctx, path.clone()).expect("the plane starts at its published path");
