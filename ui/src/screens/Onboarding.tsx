@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { useSettings, type ThemeChoice } from "../state/SettingsContext";
 import { useDiscovery } from "../state/DiscoveryContext";
 import { classNames } from "../lib/util";
+import { useKeptInFile } from "../lib/credentialStore";
 import { IconMonitor, IconZap, IconLock } from "../components/icons";
 
 export function Onboarding({
@@ -13,6 +14,7 @@ export function Onboarding({
   onAddDiscovered: (id: string) => void;
 }): ReactNode {
   const [step, setStep] = useState(0);
+  const inFile = useKeptInFile();
   const { settings, update } = useSettings();
   const { discovered, scan, startScan } = useDiscovery();
   const [ranDiscovery, setRanDiscovery] = useState(false);
@@ -129,8 +131,9 @@ export function Onboarding({
             </div>
             <h1 className="text-center text-xl font-semibold text-primary">Save your first computer</h1>
             <p className="text-center text-sm text-secondary">
-              Give it a friendly name and, if you save a password, it's stored in your system
-              keychain, never in a file.
+              {inFile
+                ? "Give it a friendly name and, if you save a password, it's stored in DeskVNC's encrypted file, protected by your master password."
+                : "Give it a friendly name and, if you save a password, it's stored in your system keychain, never in a file."}
             </p>
             {discovered.length > 0 ? (
               <ul className="space-y-1.5">

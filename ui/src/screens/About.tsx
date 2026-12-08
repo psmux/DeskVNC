@@ -261,7 +261,7 @@ export function About({ onClose }: { onClose: () => void }): ReactNode {
             <h3 className="mb-1.5 text-sm font-semibold text-primary">Getting started</h3>
             <ol className="list-inside list-decimal space-y-1 text-sm text-secondary">
               <li>Use <strong className="text-primary">Scan network</strong> to find computers nearby, or <strong className="text-primary">New Host</strong> to add one by address.</li>
-              <li>Double-click a tile to connect. Passwords are saved to the OS keychain on first use.</li>
+              <li>Double-click a tile to connect. Passwords are saved on first use, to the OS keychain, or to DeskVNC's encrypted file when the computer has no usable keychain.</li>
               <li>Group and tag hosts from the sidebar to keep a large library navigable.</li>
             </ol>
           </section>

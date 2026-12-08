@@ -61,6 +61,7 @@ import { macSessionOptions, parseMacSessionPref, type MacSessionPref } from "../
 import { IconChevronDown, IconChevronRight } from "./icons";
 import { classNames } from "../lib/util";
 import { t, useT } from "../i18n";
+import { useKeptInFile } from "../lib/credentialStore";
 
 export interface HostDraft {
   id?: string;
@@ -284,11 +285,16 @@ function sshAuthLabel(kind: SshAuthKind): string {
   }
 }
 
-/** The hint under the SSH auth choice, in the language in use. */
-function sshAuthHint(kind: SshAuthKind): string {
+/**
+ * The hint under the SSH auth choice, in the language in use. `inFile`
+ * says the password goes to DeskVNC's encrypted file, not the keychain.
+ */
+function sshAuthHint(kind: SshAuthKind, inFile: boolean): string {
   switch (kind) {
     case "password":
-      return t("The password for your account on that computer, kept in your system keychain.");
+      return inFile
+        ? t("The password for your account on that computer, kept in DeskVNC's encrypted file, protected by your master password.")
+        : t("The password for your account on that computer, kept in your system keychain.");
     case "key-file":
       return t("A private key on this computer. It is read when you connect and never leaves this machine.");
     case "agent":
@@ -310,6 +316,7 @@ export function HostDialog({
   onClose: () => void;
 }): ReactNode {
   const t = useT();
+  const inFile = useKeptInFile();
   const [d, setD] = useState<HostDraft>(initial);
   // Open Advanced when the dialog arrives with a MAC the user never typed, // discovery filled it in, and a value silently folded away is one the user
   // can neither check nor correct. An enabled SSH tunnel opens it too: it
@@ -741,7 +748,7 @@ export function HostDialog({
           main form now, directly above the secret it decides the meaning of.
         */}
         {isSsh ? (
-          <Field label={t("Sign in with")} hint={sshAuthHint(ssh.auth)}>
+          <Field label={t("Sign in with")} hint={sshAuthHint(ssh.auth, inFile)}>
             <div
               className="flex gap-1 rounded-md border border-subtle p-0.5"
               role="radiogroup"
@@ -792,10 +799,16 @@ export function HostDialog({
             }
             hint={
               d.hasPassword && !d.password
-                ? t("A secret is saved in your system keychain. Leave blank to keep it.")
+                ? inFile
+                  ? t("A secret is saved in DeskVNC's encrypted file. Leave blank to keep it.")
+                  : t("A secret is saved in your system keychain. Leave blank to keep it.")
                 : isSsh && ssh.auth === "key-file"
-                  ? t("Only needed if the key itself is protected. Stored in your system keychain, never in a file.")
-                  : t("Stored in your system keychain, never in a file")
+                  ? inFile
+                    ? t("Only needed if the key itself is protected. Stored in DeskVNC's encrypted file, protected by your master password.")
+                    : t("Only needed if the key itself is protected. Stored in your system keychain, never in a file.")
+                  : inFile
+                    ? t("Stored in DeskVNC's encrypted file, protected by your master password")
+                    : t("Stored in your system keychain, never in a file")
             }
           >
             <input
@@ -1553,6 +1566,7 @@ function GatewaySection({
   onPassword: (password: string) => void;
 }): ReactNode {
   const t = useT();
+  const inFile = useKeptInFile();
   const gw = rdp.gateway;
   const patch = (p: Partial<RdpGateway>) => {
     if (gw) onChange({ gateway: { ...gw, ...p } });
@@ -1627,7 +1641,11 @@ function GatewaySection({
                   </Field>
                   <Field
                     label={t("Gateway password")}
-                    hint={t("Saved in your keychain. Leave blank to keep the saved one.")}
+                    hint={
+                      inFile
+                        ? t("Saved in DeskVNC's encrypted file. Leave blank to keep the saved one.")
+                        : t("Saved in your keychain. Leave blank to keep the saved one.")
+                    }
                   >
                     <input
                       className="field"
@@ -1748,6 +1766,7 @@ function KeyFileField({
   onChange: (path: string | null) => void;
 }): ReactNode {
   const t = useT();
+  const inFile = useKeptInFile();
   const [found, setFound] = useState<LocalKeys>({ dir: "", keys: [] });
   // Sticky once the user has gone off-list: cancelling the file dialog, or
   // typing a path by hand, must not bounce the field back to the list and
@@ -1787,7 +1806,9 @@ function KeyFileField({
       label={t("Private key")}
       hint={
         chosen?.encrypted
-          ? t("This key is protected by a passphrase. Put the passphrase in the box below and it is kept in your system keychain.")
+          ? inFile
+            ? t("This key is protected by a passphrase. Put the passphrase in the box below and it is kept in DeskVNC's encrypted file, protected by your master password.")
+            : t("This key is protected by a passphrase. Put the passphrase in the box below and it is kept in your system keychain.")
           : found.keys.length === 0
             ? t("An OpenSSH or PuTTY (.ppk) private key on this computer.")
             : t("Keys found in your .ssh folder, or browse for one somewhere else.")
@@ -1905,6 +1926,7 @@ function SshTunnelSection({
   onPassphrase: (passphrase: string) => void;
 }): ReactNode {
   const t = useT();
+  const inFile = useKeptInFile();
   const tun = tunnel ?? blankSshTunnel();
   const patch = (p: Partial<SshTunnelSettings>): void => onChange({ ...tun, ...p });
 
@@ -1960,7 +1982,14 @@ function SshTunnelSection({
                 onChange={(e) => patch({ user: e.target.value })}
               />
             </Field>
-            <Field label={t("Authentication")} hint={t("Secrets stay in your keychain / agent")}>
+            <Field
+              label={t("Authentication")}
+              hint={
+                inFile
+                  ? t("Secrets stay in DeskVNC's encrypted file or your agent")
+                  : t("Secrets stay in your keychain / agent")
+              }
+            >
               <Select
                 value={tun.auth}
                 onChange={(e) =>
@@ -1979,7 +2008,11 @@ function SshTunnelSection({
           {tun.auth !== "agent" ? (
             <Field
               label={tun.auth === "key-file" ? t("Key passphrase") : t("SSH password")}
-              hint={t("Stored in your system keychain, shared with the Files panel. Leave blank to keep what is already saved.")}
+              hint={
+                inFile
+                  ? t("Stored in DeskVNC's encrypted file, shared with the Files panel. Leave blank to keep what is already saved.")
+                  : t("Stored in your system keychain, shared with the Files panel. Leave blank to keep what is already saved.")
+              }
             >
               <input
                 className="field"
@@ -2144,6 +2177,7 @@ export function SavedCredentialDialog({
   // The name last filled in from a picked item, so picking another replaces
   // it, and a name the user typed is never replaced.
   const [autoName, setAutoName] = useState<string | null>(null);
+  const inFile = useKeptInFile();
   const editing = initial.createdAt > 0;
   const isKey = c.kind === "ssh-key";
   const inVault = store !== "";
@@ -2348,10 +2382,16 @@ export function SavedCredentialDialog({
           label={isKey ? t("Key passphrase") : t("Password")}
           hint={
             c.hasSecret && !secret
-              ? t("A secret is saved in your system keychain. Leave blank to keep it.")
+              ? inFile
+                ? t("A secret is saved in DeskVNC's encrypted file. Leave blank to keep it.")
+                : t("A secret is saved in your system keychain. Leave blank to keep it.")
               : isKey
-                ? t("Only needed if the key itself is protected. Stored in your system keychain.")
-                : t("Stored in your system keychain, never in a file")
+                ? inFile
+                  ? t("Only needed if the key itself is protected. Stored in DeskVNC's encrypted file, protected by your master password.")
+                  : t("Only needed if the key itself is protected. Stored in your system keychain.")
+                : inFile
+                  ? t("Stored in DeskVNC's encrypted file, protected by your master password")
+                  : t("Stored in your system keychain, never in a file")
           }
         >
           <input

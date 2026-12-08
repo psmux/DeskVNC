@@ -27,6 +27,7 @@ import { IconAlert, IconLock } from "./icons";
 import type { CredentialRequest, ProtocolKind } from "../lib/types";
 import { promptNeedsDomain } from "../lib/types";
 import { promptStart, splitDomainUser, type PromptAnswer } from "../lib/credentials";
+import { useKeptInFile } from "../lib/credentialStore";
 import { useT } from "../i18n";
 
 /** DES truncation point for VncAuth / TLSVnc / X509Vnc. */
@@ -58,6 +59,7 @@ export function CredentialPrompt({
   onCancel: () => void;
 }): ReactNode {
   const t = useT();
+  const inFile = useKeptInFile();
   const needsDomain = promptNeedsDomain(protocol);
   // An RDP logon is always user-first, whatever kind the request names.
   const needsUsername = needsDomain || request.kind === "username-and-password";
@@ -245,7 +247,9 @@ export function CredentialPrompt({
           <span>
             {t("Remember for this computer")}
             <span className="block text-xs text-tertiary">
-              {t("Stored in your system keychain, never in a file. Saved only if this password works.")}
+              {inFile
+                ? t("Stored in DeskVNC's encrypted file, protected by your master password. Saved only if this password works.")
+                : t("Stored in your system keychain, never in a file. Saved only if this password works.")}
             </span>
           </span>
         </label>

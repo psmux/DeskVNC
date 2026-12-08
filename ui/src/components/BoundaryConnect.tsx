@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { BoundaryProviderSetup } from "./BoundaryProviderSetup";
 import { mustInvoke, openSessionWindow, readClipboard } from "../lib/tauri";
 import { useHosts } from "../state/HostsContext";
+import { useKeptInFile } from "../lib/credentialStore";
 
 const NAME_KEY = "deskvnc.boundary.helperName";
 
@@ -40,6 +41,7 @@ export function BoundaryConnect() {
   const dialog = useRef<HTMLDialogElement>(null);
   const { saveHost, savePassword } = useHosts();
   const [open, setOpen] = useState(false);
+  const inFile = useKeptInFile();
   const [mode, setMode] = useState<"invite" | "machine">("invite");
   const [invitation, setInvitation] = useState("");
   const [codeService, setCodeService] = useState("");
@@ -156,7 +158,7 @@ export function BoundaryConnect() {
           {pasted && <p className="-mt-2 text-xs text-secondary">Pasted from your clipboard.</p>}
           {machineId.trim() !== "" && !looksLikeMachineId(machineId) && <p className="-mt-2 text-xs text-red-500">That is not a computer ID. Use Copy ID on that computer.</p>}
           <label className="text-sm">Name in your Library<input maxLength={80} value={machineName} onChange={(event) => setMachineName(event.target.value)} placeholder="Mum's laptop" className="mt-1 w-full rounded border border-subtle bg-inset p-2" /></label>
-          <label className="text-sm">Unattended password, if nobody is there to approve you<input type="password" autoComplete="off" value={password} onChange={(event) => setPassword(event.target.value)} className="mt-1 w-full rounded border border-subtle bg-inset p-2" /><span className="mt-1 block text-xs text-secondary">Kept in your system keychain, never in the Library file.</span></label>
+          <label className="text-sm">Unattended password, if nobody is there to approve you<input type="password" autoComplete="off" value={password} onChange={(event) => setPassword(event.target.value)} className="mt-1 w-full rounded border border-subtle bg-inset p-2" /><span className="mt-1 block text-xs text-secondary">{inFile ? "Kept in DeskVNC's encrypted file, protected by your master password, never in the Library file." : "Kept in your system keychain, never in the Library file."}</span></label>
         </>}
         {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
         <div className="flex justify-end gap-2"><button type="button" disabled={busy} onClick={close} className="rounded border border-subtle px-4 py-2">Cancel</button><button disabled={busy || !ready} type="submit" className="rounded bg-accent px-4 py-2 text-accent-fg disabled:opacity-50">{busy ? "Opening…" : mode === "invite" ? "Connect" : "Save and connect"}</button></div>
