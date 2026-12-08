@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.36.15] (2026-12-08)
+
 ### Added
 
 * Password managers, Bitwarden first. Nothing changes unless you add one:
