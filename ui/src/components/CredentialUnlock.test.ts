@@ -84,6 +84,17 @@ describe("describeCredentialStore", () => {
     expect(line).toMatch(/no usable keychain/i);
     expect(line).toMatch(/master password/i);
   });
+
+  it("claims no keychain before the shell has said where passwords are kept", () => {
+    const line = describeCredentialStore(null);
+    expect(line).not.toMatch(/keychain/i);
+    expect(line).toMatch(/checking/i);
+  });
+
+  it("names the keychain only when the shell says it is in use", () => {
+    const line = describeCredentialStore({ backend: "OsKeychain", vaultExists: false, parkedSaves: 0 });
+    expect(line).toMatch(/operating system keychain/);
+  });
 });
 
 describe("CredentialUnlockHost", () => {

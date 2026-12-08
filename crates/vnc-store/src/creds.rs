@@ -474,13 +474,8 @@ impl CredentialStore {
             // below only reads, and on a desktop with no default keyring a
             // read succeeds while every write fails, so trusting it here
             // would hide the file and every password in it after a restart.
-            inner.backend = if self.data_dir.join(CRED_FILE).exists() {
-                Backend::File
-            } else if keychain_available() {
-                Backend::Keychain
-            } else {
-                Backend::File
-            };
+            inner.backend =
+                choose_backend(self.data_dir.join(CRED_FILE).exists(), keychain_available);
             if inner.backend == Backend::File {
                 tracing::info!("no usable OS keychain; using encrypted-file credential fallback");
             }
@@ -818,16 +813,62 @@ fn is_unavailable(err: &keyring::Error) -> bool {
     )
 }
 
+/// The backend for a store that has not picked one yet. An existing file
+/// wins without asking the keychain anything; otherwise `keychain` decides.
+fn choose_backend(file_exists: bool, keychain: impl FnOnce() -> bool) -> Backend {
+    if file_exists || !keychain() {
+        Backend::File
+    } else {
+        Backend::Keychain
+    }
+}
+
 /// Cheap availability probe: reading a nonexistent entry. `NoEntry` proves
-/// the store answered; platform/access failures mean fallback.
+/// the store answered; platform/access failures mean fallback. Then, where a
+/// read can succeed while every write fails, whether a write has somewhere
+/// to go, so the first answer (the one Preferences shows) is the real one
+/// rather than whatever the first save finds out. Neither step writes, and
+/// neither shows a prompt.
 fn keychain_available() -> bool {
-    match keyring::Entry::new(KEYRING_SERVICE, PROBE_ACCOUNT) {
+    let answers = match keyring::Entry::new(KEYRING_SERVICE, PROBE_ACCOUNT) {
         Ok(entry) => match entry.get_password() {
             Ok(_) | Err(keyring::Error::NoEntry) => true,
             Err(e) => !is_unavailable(&e),
         },
         Err(_) => false,
+    };
+    answers && keychain_writable()
+}
+
+/// Linux: keyring writes a new entry into the Secret Service's default
+/// collection and never creates one, so on a desktop with no default
+/// keyring (none was ever made, or the person cancelled the "choose a
+/// password for the new keyring" prompt) a read answers while every write
+/// fails. Asking which collection the `default` alias names is a read that
+/// shows nothing; the unlock prompt of a locked default keyring still waits
+/// for the first write, as it always has.
+#[cfg(target_os = "linux")]
+fn keychain_writable() -> bool {
+    use secret_service::{blocking::SecretService, EncryptionType};
+    match SecretService::connect(EncryptionType::Plain) {
+        Ok(service) => match service.get_default_collection() {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::info!(error = %e, "the Secret Service has no default keyring");
+                false
+            }
+        },
+        Err(e) => {
+            tracing::info!(error = %e, "could not reach the Secret Service");
+            false
+        }
     }
+}
+
+/// Elsewhere a keychain that answers a read takes writes too.
+#[cfg(not(target_os = "linux"))]
+fn keychain_writable() -> bool {
+    true
 }
 
 fn keychain_set(host_id: &str, json: &str) -> std::result::Result<(), keyring::Error> {
@@ -852,6 +893,25 @@ fn keychain_delete(host_id: &str) -> std::result::Result<(), keyring::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An existing file is the store without asking the keychain; without
+    /// one the keychain's answer decides, before anything is saved.
+    #[test]
+    fn the_backend_is_known_before_the_first_save() {
+        let asked = std::cell::Cell::new(0);
+        let ask = |answer: bool| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                answer
+            }
+        };
+        assert!(choose_backend(true, ask(true)) == Backend::File);
+        assert_eq!(asked.get(), 0);
+        assert!(choose_backend(false, ask(false)) == Backend::File);
+        assert!(choose_backend(false, ask(true)) == Backend::Keychain);
+        assert_eq!(asked.get(), 2);
+    }
 
     fn file_store(dir: &std::path::Path) -> CredentialStore {
         let store = CredentialStore::new_with_file_backend(dir.to_path_buf());

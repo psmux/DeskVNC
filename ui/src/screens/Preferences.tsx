@@ -2,8 +2,9 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useSettings, type LocalCursor, type ThemeChoice } from "../state/SettingsContext";
 import { useSessions } from "../state/SessionsContext";
-import { ALLOW_MULTIPLE_SESSIONS_KEY, openExternal, safeInvoke } from "../lib/tauri";
+import { ALLOW_MULTIPLE_SESSIONS_KEY, openExternal, safeInvoke, safeListen } from "../lib/tauri";
 import {
+  CREDENTIAL_STORE_LOCKED,
   credentialStatus,
   describeCredentialStore,
   type CredentialStatus,
@@ -283,7 +284,13 @@ export function Preferences({
     const read = (): void => void credentialStatus().then(setCredStatus);
     read();
     window.addEventListener(CREDENTIALS_UNLOCKED, read);
-    return () => window.removeEventListener(CREDENTIALS_UNLOCKED, read);
+    // A save that found the keychain refusing writes moves the store to the
+    // encrypted file, so what this tab says is read again.
+    const unlisten = safeListen(CREDENTIAL_STORE_LOCKED, read);
+    return () => {
+      window.removeEventListener(CREDENTIALS_UNLOCKED, read);
+      void unlisten.then((stop) => stop());
+    };
   }, []);
 
   // Somebody reading this tab while the plane is switched off from elsewhere
