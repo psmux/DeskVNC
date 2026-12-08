@@ -461,6 +461,7 @@ export function SshSession({
             isChange: session.certPrompt.isChange,
             hostName: params.name,
             scheme: session.certPrompt.scheme,
+            previous: session.certPrompt.previous,
           }}
           onTrust={() => session.trustCertificate(true)}
           onConnectOnce={() => session.trustCertificate(false)}

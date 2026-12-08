@@ -134,6 +134,10 @@ pub enum SessionEvent {
         /// came in an X.509 certificate (TLS, RDP, RD Gateway). Display only:
         /// `fingerprint` is still what is pinned. `None` for a bare key (RA2).
         certificate: Option<vnc_transport::CertificateDigests>,
+        /// For a changed key (`is_change`), the fingerprint that was trusted
+        /// before, in the same colon form as `fingerprint`, so the dialog can
+        /// show the old and the new key side by side. `None` on first use.
+        previous: Option<String>,
     },
     /// The handshake needs credentials from the user. The session is PAUSED
     /// mid-authentication until `ProvideCredentials` or `CancelCredentials`

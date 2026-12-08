@@ -104,6 +104,7 @@ fn event_json(session_id: &str, event: &SessionEvent) -> Option<serde_json::Valu
             is_change,
             scheme,
             certificate,
+            previous,
         } => json!({
             "type": "certificate-prompt",
             "fingerprint": fingerprint,
@@ -116,6 +117,9 @@ fn event_json(session_id: &str, event: &SessionEvent) -> Option<serde_json::Valu
             // Plumbing, not copy: the UI never shows this, it just hands it
             // back to `trust_certificate` so the pin lands under the right key.
             "scheme": scheme,
+            // For a changed key, the fingerprint trusted before, in the same
+            // colon form as `fingerprint`; null on first use (issue #111).
+            "previous": previous,
         }),
         SessionEvent::CredentialsRequired(req) => {
             json!({ "type": "credentials-required", "request": req })
@@ -1394,17 +1398,8 @@ pub async fn connect_session(
         let store = state.store.clone();
         let host = options.host.clone();
         let port = options.port;
-        if let Ok(pins) = super::blocking(move || store.list_cert_pins(&host, port)).await {
-            for pin in pins {
-                match vnc_core::PinScheme::parse(&pin.scheme) {
-                    Some(scheme) => options.cert_pins.set(scheme, Some(pin.sha256_spki)),
-                    // A row from a newer build. Ignored, never guessed at, // a pin applied to the wrong key is worse than no pin.
-                    None => tracing::warn!(
-                        scheme = %pin.scheme,
-                        "ignoring a stored pin with an unrecognised scheme"
-                    ),
-                }
-            }
+        if let Ok(rows) = super::blocking(move || store.list_cert_pins(&host, port)).await {
+            options.cert_pins = pins_from_rows(rows);
         }
     }
 
@@ -2345,22 +2340,59 @@ pub async fn trust_certificate(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            let pin = vnc_store::CertPin {
-                host,
-                port,
-                scheme: scheme.as_str().to_string(),
-                sha256_spki: fingerprint,
-                // Subject is refreshed by the transport layer on the next
-                // successful verification; the pin itself is the fingerprint.
-                subject: String::new(),
-                first_trusted_at: now,
-                last_seen_at: now,
-                security_type: None,
-            };
+            let pin = approval_pin(host, port, scheme, &fingerprint, now);
             super::blocking(move || store.save_cert_pin(&pin)).await?;
         }
     }
     Ok(())
+}
+
+/// The pins a connect dials with, from the rows stored for its endpoint.
+///
+/// The connect path and the tests share this, so what the tests store and
+/// read back is what a real connection is handed.
+fn pins_from_rows(rows: Vec<vnc_store::CertPin>) -> vnc_core::CertPins {
+    let mut pins = vnc_core::CertPins::default();
+    for pin in rows {
+        match vnc_core::PinScheme::parse(&pin.scheme) {
+            Some(scheme) => pins.set(scheme, Some(pin.sha256_spki)),
+            // A row from a newer build. Ignored, never guessed at: a pin
+            // applied to the wrong key is worse than no pin.
+            None => tracing::warn!(
+                scheme = %pin.scheme,
+                "ignoring a stored pin with an unrecognised scheme"
+            ),
+        }
+    }
+    pins
+}
+
+/// The row `trust_certificate` stores for an approved key.
+///
+/// The fingerprint is written in the one colon form people are shown
+/// (`vnc_transport::display_fingerprint`), whatever form the answer came back
+/// in. The comparison never cared about the form, but an error message or a
+/// support log that prints the stored value then reads the same as the key
+/// the server presents (issue #111).
+fn approval_pin(
+    host: String,
+    port: u16,
+    scheme: vnc_core::PinScheme,
+    fingerprint: &str,
+    now: i64,
+) -> vnc_store::CertPin {
+    vnc_store::CertPin {
+        host,
+        port,
+        scheme: scheme.as_str().to_string(),
+        sha256_spki: vnc_transport::display_fingerprint(fingerprint),
+        // Subject is refreshed by the transport layer on the next
+        // successful verification; the pin itself is the fingerprint.
+        subject: String::new(),
+        first_trusted_at: now,
+        last_seen_at: now,
+        security_type: None,
+    }
 }
 
 /// True when an approval of a `scheme` key belongs to some other machine
@@ -3804,8 +3836,91 @@ mod save_session_as_host_tests {
 
 #[cfg(test)]
 mod pin_store_tests {
-    use super::keeps_pin_of_dialled_address;
+    use super::{approval_pin, keeps_pin_of_dialled_address, pins_from_rows};
     use vnc_core::PinScheme;
+    use vnc_store::{CertPin, HostProfile, ProtocolKind, Store};
+    use vnc_transport::{check_pin, display_fingerprint, format_fingerprint, PinCheck};
+
+    /// Issue #111, the reporter's sequence, through the store and the same
+    /// comparison the TLS handshake makes (`vnc_transport::check_pin`).
+    ///
+    /// A pin from an earlier connection sits in the store in the bare hex
+    /// form older builds wrote. The server now presents another key. The
+    /// person trusts the new identity, and the next connection matches.
+    /// Then the host is deleted, and a connection to the same address is a
+    /// first use with the usual prompt, not a changed identity.
+    #[test]
+    fn a_changed_rdp_key_can_be_trusted_and_a_deleted_host_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let (address, port) = ("192.0.2.10", 3392);
+        let scheme = PinScheme::RdpTls;
+        let host = HostProfile {
+            friendly_name: "example prod".into(),
+            address: address.into(),
+            port,
+            ..HostProfile::for_protocol(ProtocolKind::Rdp)
+        };
+        store.save_host(&host).unwrap();
+
+        let old_key = "15".repeat(32);
+        store
+            .save_cert_pin(&CertPin {
+                host: address.into(),
+                port,
+                scheme: scheme.as_str().into(),
+                sha256_spki: old_key.clone(),
+                subject: String::new(),
+                first_trusted_at: 1,
+                last_seen_at: 1,
+                security_type: None,
+            })
+            .unwrap();
+        let presented = format_fingerprint(&[0x6f; 32]);
+        let dial = |store: &Store| pins_from_rows(store.list_cert_pins(address, port).unwrap());
+
+        // Connect: a real change, reported with both keys in one form.
+        let pins = dial(&store);
+        let PinCheck::Changed { expected, actual } = check_pin(pins.for_scheme(scheme), &presented)
+        else {
+            panic!("a different key is a change");
+        };
+        assert_eq!(expected, display_fingerprint(&old_key));
+        assert_eq!(actual, presented);
+        assert!(expected.contains(':') && expected.len() == actual.len());
+
+        // Trust new identity: what `trust_certificate` writes for a session
+        // that was not redirected. The answer may come back in any form.
+        assert!(!keeps_pin_of_dialled_address(false, scheme));
+        store
+            .save_cert_pin(&approval_pin(
+                address.into(),
+                port,
+                scheme,
+                &presented.replace(':', "").to_lowercase(),
+                2,
+            ))
+            .unwrap();
+        let stored = store
+            .get_cert_pin(address, port, scheme.as_str())
+            .unwrap()
+            .expect("the approval was stored");
+        assert_eq!(stored.sha256_spki, presented, "stored in the colon form");
+
+        // Reconnect: the new key is the trusted one now.
+        assert_eq!(
+            check_pin(dial(&store).for_scheme(scheme), &presented),
+            PinCheck::Matches
+        );
+
+        // Delete the host: the next connection starts from scratch.
+        store.delete_host(&host.id).unwrap();
+        assert_eq!(
+            check_pin(dial(&store).for_scheme(scheme), &presented),
+            PinCheck::NoPin
+        );
+        assert!(dial(&store).is_empty());
+    }
 
     /// Issue #111: after a redirection the RDP key belongs to the target, so
     /// "Trust this computer" holds for the session and is not written over

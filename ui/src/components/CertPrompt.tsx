@@ -1,7 +1,9 @@
 /**
- * Certificate trust-on-first-use prompt, and the red hard-stop variant for a
- * CHANGED fingerprint. Focus defaults to Cancel in both; the changed variant
- * never defaults to accept and requires typed confirmation to proceed.
+ * Certificate trust-on-first-use prompt, and the red variant for a CHANGED
+ * fingerprint. Focus defaults to Cancel in both. The changed variant shows
+ * the key trusted before beside the one presented now, never defaults to
+ * accept, and enables its accept button only once the person ticks a box
+ * saying they know why the key changed.
  */
 import { useState, type ReactNode } from "react";
 import { Dialog } from "./primitives";
@@ -37,6 +39,12 @@ export interface CertPromptData {
    * off the server; the pin stays `fingerprint`.
    */
   certificate?: CertificateDigests | null;
+  /**
+   * For a changed key, the fingerprint that was trusted before. Shown beside
+   * the new one in the same colon form so the two can be compared; absent
+   * from an older shell, and on first use.
+   */
+  previous?: string | null;
 }
 
 /**
@@ -48,8 +56,9 @@ export function isRawKey(scheme: PinScheme): boolean {
   return scheme === "ra2" || scheme === "apple-rsa";
 }
 
-/** What a person types to trust a changed identity. Compared as typed, so not translated. */
-const CONFIRM_PHRASE = "trust new identity";
+/** Labels of the two keys in the changed dialog, exported for the tests. */
+export const PREVIOUS_KEY_LABEL = "Trusted before";
+export const PRESENTED_KEY_LABEL = "Presented now";
 
 export function CertPrompt({
   data,
@@ -64,10 +73,11 @@ export function CertPrompt({
 }): ReactNode {
   const t = useT();
   const mnemonic = fingerprintMnemonic(data.fingerprint);
-  const [confirmText, setConfirmText] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
 
   if (data.isChange) {
-    const confirmed = confirmText === CONFIRM_PHRASE;
+    const previous = data.previous ? formatFingerprint(data.previous) : "";
+    const previousMnemonic = previous ? fingerprintMnemonic(previous) : "";
     return (
       <Dialog
         title={t("Server identity has CHANGED")}
@@ -102,44 +112,63 @@ export function CertPrompt({
               ) : null}
             </p>
           </div>
-          <FingerprintBlock
-            fingerprint={data.fingerprint}
-            mnemonic={mnemonic}
-            subject={data.subject}
-            certificate={data.certificate}
-          />
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-secondary">
-              {/* The phrase itself stays English: it is compared as typed. */}
-              {t("To proceed anyway, type {phrase}")
-                .split("{phrase}")
-                .map((piece, i) => (
-                  <span key={i}>
-                    {i > 0 ? <span className="mono">{CONFIRM_PHRASE}</span> : null}
-                    {piece}
-                  </span>
-                ))}
-            </span>
-            <input
-              className="field mono"
-              value={confirmText}
-              spellCheck={false}
-              autoComplete="off"
-              onChange={(e) => setConfirmText(e.target.value)}
+          {previous ? (
+            <div className="space-y-2 rounded-md bg-inset p-3.5">
+              <div className="text-xs font-medium text-secondary">{t(PREVIOUS_KEY_LABEL)}</div>
+              <div
+                className="mono break-all text-xs leading-relaxed text-secondary"
+                aria-label={t(PREVIOUS_KEY_LABEL)}
+              >
+                {previous}
+              </div>
+              {previousMnemonic ? (
+                <div className="text-sm">
+                  <span className="text-tertiary">{t("Fingerprint words:")} </span>
+                  <span className="mono text-secondary">{previousMnemonic}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-secondary">{t(PRESENTED_KEY_LABEL)}</div>
+            <FingerprintBlock
+              fingerprint={data.fingerprint}
+              mnemonic={mnemonic}
+              subject={data.subject}
+              certificate={data.certificate}
             />
+          </div>
+          <label className="flex cursor-pointer items-start gap-2.5 text-sm text-primary">
+            <input
+              type="checkbox"
+              data-confirm-change
+              className="mt-0.5"
+              checked={confirmed}
+              onChange={(e) => setConfirmed(e.target.checked)}
+            />
+            <span>{t("I know why this server's identity changed, and I want to trust the new one.")}</span>
           </label>
-          <div className="flex justify-end gap-2.5">
-            <button type="button" data-cancel className="btn-primary" onClick={onCancel}>
-              {t("Cancel (recommended)")}
-            </button>
-            <button
-              type="button"
-              className="btn-danger disabled:opacity-40"
-              disabled={!confirmed}
-              onClick={onTrust}
-            >
-              {t("Trust new identity")}
-            </button>
+          <div className="space-y-1.5">
+            <div className="flex justify-end gap-2.5">
+              <button type="button" data-cancel className="btn-primary" onClick={onCancel}>
+                {t("Cancel (recommended)")}
+              </button>
+              <button
+                type="button"
+                data-trust-change
+                className="btn-danger disabled:opacity-40"
+                disabled={!confirmed}
+                aria-describedby={confirmed ? undefined : "cert-change-hint"}
+                onClick={onTrust}
+              >
+                {t("Trust new identity")}
+              </button>
+            </div>
+            {confirmed ? null : (
+              <p id="cert-change-hint" className="text-right text-xs text-tertiary">
+                {t("Tick the box above to enable Trust new identity.")}
+              </p>
+            )}
           </div>
         </div>
       </Dialog>

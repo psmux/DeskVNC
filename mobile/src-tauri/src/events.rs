@@ -37,6 +37,7 @@ pub fn event_json(session_id: &str, event: &SessionEvent) -> Option<Value> {
             is_change,
             scheme,
             certificate,
+            previous,
         } => json!({
             "type": "certificate-prompt",
             "fingerprint": fingerprint,
@@ -44,6 +45,7 @@ pub fn event_json(session_id: &str, event: &SessionEvent) -> Option<Value> {
             "isChange": is_change,
             "certificate": certificate,
             "scheme": scheme,
+            "previous": previous,
         }),
         SessionEvent::CredentialsRequired(req) => {
             json!({ "type": "credentials-required", "request": req })

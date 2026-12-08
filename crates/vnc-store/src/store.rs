@@ -387,13 +387,43 @@ impl Store {
 
     /// Deletes the profile, its tag assignments and history rows, its
     /// thumbnail file, and (best-effort) its keychain secret.
+    /// Delete a saved host, and the server keys trusted for its address and
+    /// port when no other saved host uses that endpoint.
+    ///
+    /// Pins are keyed by endpoint rather than by host, so a quick connect can
+    /// carry one. That used to mean deleting a host left its pins behind, and
+    /// a host added again at the same address (an `.rdp` imported a second
+    /// time, say) met the old pin and reported a changed identity on its very
+    /// first connection, with nothing in the library to explain where the
+    /// old key came from (issue #111). Somebody deleting the entry expects
+    /// the next connection to start from scratch, so it does: the next
+    /// connection is a first use, with the usual prompt. Another saved host
+    /// at the same address and port still relies on the pins, so they stay.
     pub fn delete_host(&self, id: &str) -> Result<()> {
         {
             let mut conn = self.conn.lock();
             let tx = conn.transaction()?;
+            let endpoint: Option<(String, i64)> = tx
+                .query_row("SELECT address, port FROM hosts WHERE id = ?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
             tx.execute("DELETE FROM host_tags WHERE host_id = ?1", [id])?;
             tx.execute("DELETE FROM history WHERE host_id = ?1", [id])?;
             tx.execute("DELETE FROM hosts WHERE id = ?1", [id])?;
+            if let Some((address, port)) = endpoint {
+                let wanted = normalize_address(&address);
+                let shared = {
+                    let mut stmt = tx.prepare("SELECT address FROM hosts WHERE port = ?1")?;
+                    let others = stmt
+                        .query_map([port], |r| r.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    others.iter().any(|a| normalize_address(a) == wanted)
+                };
+                if !shared {
+                    delete_endpoint_pins(&tx, &address, port)?;
+                }
+            }
             tx.commit()?;
         }
         self.delete_thumbnail(id)?;
@@ -1124,12 +1154,13 @@ impl Store {
     /// This is what "stop trusting this machine" means: the user is not
     /// distinguishing a TLS certificate from an RA2 key, and leaving one
     /// behind would keep the endpoint half-trusted.
+    ///
+    /// The address is matched the way saved hosts are
+    /// ([`normalize_address`]), because the pin was stored under whatever
+    /// spelling was dialled and the library may hold another.
     pub fn delete_cert_pins(&self, host: &str, port: u16) -> Result<usize> {
         let conn = self.conn.lock();
-        Ok(conn.execute(
-            "DELETE FROM cert_pins WHERE host = ?1 AND port = ?2",
-            params![host, port],
-        )?)
+        delete_endpoint_pins(&conn, host, i64::from(port))
     }
 
     /// Flushes the WAL into the main database file (used by tests that
@@ -1140,6 +1171,27 @@ impl Store {
         conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
     }
+}
+
+/// Delete every pin stored for `host` (any spelling that normalises to the
+/// same address) and `port`. Returns how many rows went.
+fn delete_endpoint_pins(conn: &Connection, host: &str, port: i64) -> Result<usize> {
+    let wanted = normalize_address(host);
+    let spellings = {
+        let mut stmt = conn.prepare("SELECT DISTINCT host FROM cert_pins WHERE port = ?1")?;
+        let hosts = stmt
+            .query_map([port], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        hosts
+    };
+    let mut removed = 0;
+    for spelling in spellings.iter().filter(|h| normalize_address(h) == wanted) {
+        removed += conn.execute(
+            "DELETE FROM cert_pins WHERE host = ?1 AND port = ?2",
+            params![spelling, port],
+        )?;
+    }
+    Ok(removed)
 }
 
 fn host_tag_ids(conn: &Connection, host_id: &str) -> Result<Vec<String>> {
@@ -2107,6 +2159,88 @@ mod tests {
         assert_eq!(store.delete_cert_pins("pi.local", 5900).unwrap(), 2);
         assert!(store.list_cert_pins("pi.local", 5900).unwrap().is_empty());
         assert_eq!(store.list_cert_pins("pi.local", 5901).unwrap().len(), 1);
+    }
+
+    /// Issue #111: deleting a host and adding it again (an `.rdp` imported a
+    /// second time) met the old host's pin, because pins are keyed by
+    /// endpoint and deleting the host left them behind. Deleting the only
+    /// host at an endpoint now forgets its keys, in any spelling of the
+    /// address; another saved host at the same endpoint keeps them.
+    #[test]
+    fn deleting_the_last_host_at_an_endpoint_forgets_its_keys() {
+        let (_dir, store) = temp_store();
+        let host = HostProfile {
+            friendly_name: "example rdp".into(),
+            address: "Server.Example".into(),
+            port: 3392,
+            ..HostProfile::for_protocol(ProtocolKind::Rdp)
+        };
+        store.save_host(&host).unwrap();
+        // Stored under the spelling that was dialled, which need not be the
+        // library's.
+        store
+            .save_cert_pin(&sample_pin(
+                "server.example",
+                3392,
+                "rdp-tls",
+                &"aa".repeat(32),
+            ))
+            .unwrap();
+        // Another port on the same address is another endpoint.
+        store
+            .save_cert_pin(&sample_pin(
+                "server.example",
+                3391,
+                "rdp-tls",
+                &"bb".repeat(32),
+            ))
+            .unwrap();
+
+        // Two hosts share the endpoint: deleting one leaves the other trusted.
+        let twin = HostProfile {
+            id: "twin".into(),
+            address: "server.example.".into(),
+            ..host.clone()
+        };
+        store.save_host(&twin).unwrap();
+        store.delete_host(&twin.id).unwrap();
+        assert_eq!(
+            store.list_cert_pins("server.example", 3392).unwrap().len(),
+            1
+        );
+
+        store.delete_host(&host.id).unwrap();
+        assert!(store
+            .list_cert_pins("server.example", 3392)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            store.list_cert_pins("server.example", 3391).unwrap().len(),
+            1
+        );
+    }
+
+    /// "Forget saved key" in the library passes the library's spelling of
+    /// the address, which can differ from the one the pin was stored under.
+    #[test]
+    fn forgetting_an_endpoint_matches_the_address_as_saved_hosts_do() {
+        let (_dir, store) = temp_store();
+        store
+            .save_cert_pin(&sample_pin(
+                "server.example",
+                3389,
+                "rdp-tls",
+                &"aa".repeat(32),
+            ))
+            .unwrap();
+        assert_eq!(
+            store.delete_cert_pins(" Server.Example. ", 3389).unwrap(),
+            1
+        );
+        assert!(store
+            .list_cert_pins("server.example", 3389)
+            .unwrap()
+            .is_empty());
     }
 
     /// REGRESSION: a host trusted before the scheme column existed must still

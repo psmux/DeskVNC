@@ -56,7 +56,7 @@ use tokio_rustls::TlsConnector;
 use rdp_pdu::asn1::der;
 
 use crate::{
-    display_fingerprint, format_fingerprint, normalize_fingerprint, BoxedStream, Result, Stream,
+    format_fingerprint, normalize_fingerprint, BoxedStream, PinCheck, Result, Stream,
     TransportError, TrustDecision,
 };
 
@@ -124,7 +124,6 @@ pub(crate) fn decide_certificate(
     let der_bytes = leaf.as_ref();
     let spki = der::extract_spki(der_bytes).ok_or(MalformedCertificate)?;
     let fingerprint = format_fingerprint(&Sha256::digest(spki));
-    let normalized = normalize_fingerprint(&fingerprint);
 
     // 1. Real PKI validation. If this passes there is nothing to prompt about.
     if ca
@@ -134,17 +133,13 @@ pub(crate) fn decide_certificate(
         return Ok(TrustDecision::VerifiedByCa);
     }
 
-    // 2/3. Pin comparison.
-    let pin = pin.map(normalize_fingerprint).filter(|p| !p.is_empty());
-    match pin {
-        Some(expected) if expected == normalized => Ok(TrustDecision::PinnedMatch),
-        Some(expected) => Ok(TrustDecision::Changed {
-            expected: display_fingerprint(&expected),
-            actual: fingerprint,
-        }),
+    // 2/3. Pin comparison, by value whatever form the pin was stored in.
+    match crate::check_pin(pin, &fingerprint) {
+        PinCheck::Matches => Ok(TrustDecision::PinnedMatch),
+        PinCheck::Changed { expected, actual } => Ok(TrustDecision::Changed { expected, actual }),
         // 5. First contact: accept the connection but tell the caller it is
         // unverified so the UI can prompt before any traffic flows.
-        None => {
+        PinCheck::NoPin => {
             let subject = der::subject_common_name(der_bytes)
                 .unwrap_or_else(|| "(unknown subject)".to_string());
             Ok(TrustDecision::Unknown {
@@ -475,6 +470,7 @@ impl ServerCertVerifier for TofuVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display_fingerprint;
 
     #[test]
     fn provider_installs_idempotently() {

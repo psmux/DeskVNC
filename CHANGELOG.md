@@ -10,6 +10,23 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* RDP "Server identity has CHANGED" that would not go away (#111). Deleting a
+  host left the server keys trusted for its address behind, so a host added
+  again at the same address, or the same `.rdp` imported again, met the old
+  key on its first connection. Deleting the last saved host at an address and
+  port now forgets those keys too, and the next connection asks as a first
+  visit. Forget saved key also finds keys stored under another spelling of
+  the address.
+* The changed identity dialog shows the key you trusted before next to the
+  one the server presents now, both in the same colon form. Trust new
+  identity is enabled by ticking "I know why this server's identity changed",
+  with a line under the button saying so, in place of a phrase that had to be
+  typed exactly. Cancel is still the default.
+* Trusted keys are stored in the colon form shown on screen. Keys stored by
+  older builds in other forms still match as before.
+
 ## [0.36.15] (2026-12-08)
 
 ### Added

@@ -156,6 +156,39 @@ pub fn display_fingerprint(s: &str) -> String {
         .join(":")
 }
 
+/// How a presented key compares with the pin stored for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinCheck {
+    /// Nothing stored (or only an empty string): first use.
+    NoPin,
+    /// The stored pin names the presented key.
+    Matches,
+    /// The stored pin names some other key. Both values are in the colon
+    /// form of [`display_fingerprint`], so they can be shown side by side.
+    Changed { expected: String, actual: String },
+}
+
+/// Compare a stored pin with the fingerprint of the key a server presented.
+///
+/// The one comparison every TLS backend makes (`tls::decide_certificate`),
+/// public so the shell can test what it stores against what the handshake
+/// will check. Case and separators never matter: a pin written as bare
+/// upper case hex by an older build, as colon pairs, or in lower case all
+/// name the same key.
+pub fn check_pin(pin: Option<&str>, presented: &str) -> PinCheck {
+    let Some(expected) = pin.map(normalize_fingerprint).filter(|p| !p.is_empty()) else {
+        return PinCheck::NoPin;
+    };
+    if expected == normalize_fingerprint(presented) {
+        PinCheck::Matches
+    } else {
+        PinCheck::Changed {
+            expected: display_fingerprint(&expected),
+            actual: display_fingerprint(presented),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -223,6 +256,26 @@ mod tests {
         assert_eq!(display_fingerprint("abc"), "ABC");
         assert_eq!(display_fingerprint("xyz1"), "XYZ1");
         assert_eq!(display_fingerprint(""), "");
+    }
+
+    /// Issue #111: 0.36.11 printed the stored pin as bare upper case hex and
+    /// the new key as colon pairs. The comparison never cared about the
+    /// form, only the value, and a real change is still a change.
+    #[test]
+    fn a_pin_is_compared_by_value_whatever_its_form() {
+        let key = "6F:52:8D:E0";
+        for stored in ["6F528DE0", "6f528de0", "6f:52:8d:e0", " 6F:52:8D:E0 ", key] {
+            assert_eq!(check_pin(Some(stored), key), PinCheck::Matches, "{stored}");
+        }
+        assert_eq!(check_pin(None, key), PinCheck::NoPin);
+        assert_eq!(check_pin(Some(""), key), PinCheck::NoPin);
+        assert_eq!(
+            check_pin(Some("151ABDCB"), key),
+            PinCheck::Changed {
+                expected: "15:1A:BD:CB".into(),
+                actual: key.into(),
+            }
+        );
     }
 
     #[test]
