@@ -461,7 +461,10 @@ mod tests {
         assert_eq!(route.address, "192.0.2.20");
         assert_eq!(route.port, 22);
         assert_eq!(route.via.as_ref().map(|v| v.port), Some(2222));
-        assert_eq!(route.login.as_ref().map(|l| l.auth), Some(FilesAuth::Password));
+        assert_eq!(
+            route.login.as_ref().map(|l| l.auth),
+            Some(FilesAuth::Password)
+        );
 
         // Switched off, the tunnel carries nothing, and its port is the
         // gateway's, not the host's.

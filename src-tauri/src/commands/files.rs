@@ -427,7 +427,10 @@ pub async fn files_connect(
     // an SSH connection of the Files panel's own (issue #135).
     let via = match route.as_ref().and_then(|r| r.via.as_ref()) {
         Some(tunnel) => {
-            let address = saved.as_ref().map(|p| p.address.as_str()).unwrap_or(&config.host);
+            let address = saved
+                .as_ref()
+                .map(|p| p.address.as_str())
+                .unwrap_or(&config.host);
             let gateway = tunnel.gateway_host(address);
             use crate::tunnel::GatewayOutcome;
             match crate::tunnel::dial_gateway(
@@ -535,7 +538,14 @@ pub async fn files_connect(
                 can_remember: route.is_some(),
             })
         }
-        Err(e) => return Err(describe_connect_failure(&e, &config.host, config.port, gateway)),
+        Err(e) => {
+            return Err(describe_connect_failure(
+                &e,
+                &config.host,
+                config.port,
+                gateway,
+            ))
+        }
     };
 
     // A successful connect means the pin verified; refresh last-seen.
@@ -647,7 +657,10 @@ fn desktop_files_route(profile: &vnc_store::HostProfile) -> Option<FilesRoute> {
                 None
             }
         });
-    Some(crate::tunnel::files_route(&profile.address, tunnel.as_ref()))
+    Some(crate::tunnel::files_route(
+        &profile.address,
+        tunnel.as_ref(),
+    ))
 }
 
 /// Where a file transfer's login came from, which decides what a refusal
@@ -683,7 +696,9 @@ enum Planned {
     Ready(LoginPlan),
     /// The host's saved Files login wants a password and has none: ask for
     /// it without dialling anything.
-    Ask { username: String },
+    Ask {
+        username: String,
+    },
 }
 
 fn non_blank(value: Option<String>) -> Option<String> {
@@ -782,10 +797,9 @@ async fn files_login_plan(
     if let Some(credential_id) = login.credential_id.as_deref().filter(|id| !id.is_empty()) {
         let lookup = credential_id.to_string();
         let (store2, creds2) = (store.clone(), credentials.clone());
-        let found = super::blocking(move || {
-            vnc_store::credential_ssh_login(&store2, &creds2, &lookup)
-        })
-        .await?;
+        let found =
+            super::blocking(move || vnc_store::credential_ssh_login(&store2, &creds2, &lookup))
+                .await?;
         match found {
             Some(mut cred) if cred.vault.is_some() => {
                 // Kept in a password manager: the item is read now, checked
@@ -918,7 +932,11 @@ async fn remember_files_login(
     let user = non_blank(Some(user.to_string()));
     let mut password = password.to_string();
     let saved = super::blocking(move || {
-        let mut entry = credentials.load(&host_id).ok().flatten().unwrap_or_default();
+        let mut entry = credentials
+            .load(&host_id)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         entry.sftp_user = user;
         entry.sftp_password = Some(std::mem::take(&mut password));
         let written = credentials.save(&host_id, &entry);
@@ -2218,7 +2236,10 @@ mod tests {
             r#"{{ "host": "192.0.2.5", "username": "ops", "password": "{secret}", "remember": true }}"#
         );
         let request: FilesConnectRequest = serde_json::from_str(&raw).unwrap();
-        assert_eq!(request.password.as_ref().map(TypedSecret::expose), Some(secret.as_str()));
+        assert_eq!(
+            request.password.as_ref().map(TypedSecret::expose),
+            Some(secret.as_str())
+        );
         assert!(request.remember);
         let printed = format!("{request:?}");
         assert!(!printed.contains(&secret), "Debug leaked: {printed}");
@@ -2306,7 +2327,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!tunnel.enabled);
-        assert_eq!(tunnel.files_login().map(|l| (l.port, l.auth)), Some((None, FilesAuth::Password)));
+        assert_eq!(
+            tunnel.files_login().map(|l| (l.port, l.auth)),
+            Some((None, FilesAuth::Password))
+        );
         assert_eq!(remembered_tunnel_blob(Some("[1,2]")), blob);
     }
 
@@ -2318,13 +2342,25 @@ mod tests {
             reason: "Connection refused".into(),
         };
         let direct = describe_connect_failure(&refused, "192.0.2.50", 22, None);
-        assert!(direct.starts_with("Could not reach SSH on 192.0.2.50:22 for file transfer (Connection refused)."));
+        assert!(direct.starts_with(
+            "Could not reach SSH on 192.0.2.50:22 for file transfer (Connection refused)."
+        ));
         assert!(!direct.contains("agent"));
-        let via = describe_connect_failure(&FilesError::Timeout, "192.0.2.50", 22, Some("gate.example.com"));
-        assert!(via.starts_with("The SSH tunnel's server gate.example.com could not reach SSH on 192.0.2.50:22"));
+        let via = describe_connect_failure(
+            &FilesError::Timeout,
+            "192.0.2.50",
+            22,
+            Some("gate.example.com"),
+        );
+        assert!(via.starts_with(
+            "The SSH tunnel's server gate.example.com could not reach SSH on 192.0.2.50:22"
+        ));
         // Anything else is the sidecar's own sentence.
         let other = FilesError::Sftp("permission denied".into());
-        assert_eq!(describe_connect_failure(&other, "h", 22, None), other.to_string());
+        assert_eq!(
+            describe_connect_failure(&other, "h", 22, None),
+            other.to_string()
+        );
     }
 
     #[test]
