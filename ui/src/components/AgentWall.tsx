@@ -60,13 +60,7 @@ import {
   type IntentOutcome,
   type RemoteText,
 } from "../lib/agentActivity";
-import {
-  PREF_CHANGED_EVENT,
-  PREF_COMPACT_AGENT_ROW,
-  PREF_HIDE_AGENT_STATUS,
-  readBoolPref,
-  type PrefChanged,
-} from "../lib/prefs";
+import { PREF_COMPACT_AGENT_ROW, PREF_HIDE_AGENT_STATUS, useLivePref } from "../lib/prefs";
 import { useAgentActivity } from "../state/AgentActivityContext";
 import { IconMonitor, IconStop, IconTerminal } from "./icons";
 
@@ -105,28 +99,6 @@ export const AGENT_ROW_PX = {
   full: STRIP_CHROME_PX + HEADLINE_PX + 4 + CARD_ROW_PX,
   compact: STRIP_CHROME_PX + HEADLINE_PX,
 } as const;
-
-/**
- * Does this person want the counts? Or the compact strip?
- *
- * Read on mount and then followed, rather than read on use like most of
- * `lib/prefs`: this is chrome that is already on screen when the switch is
- * flipped, and Preferences shares this window with it, so it has to change
- * under the person who changed it. `PREF_CHANGED_EVENT` is that push and it is
- * window local, which is all this needs.
- */
-function useLivePref(key: string, fallback: boolean): boolean {
-  const [value, setValue] = useState(() => readBoolPref(key, fallback));
-  useEffect(() => {
-    const onChange = (e: Event): void => {
-      const detail = (e as CustomEvent<PrefChanged>).detail;
-      if (detail?.key === key) setValue(detail.value);
-    };
-    window.addEventListener(PREF_CHANGED_EVENT, onChange);
-    return () => window.removeEventListener(PREF_CHANGED_EVENT, onChange);
-  }, [key]);
-  return value;
-}
 
 /** Short and absolute, so a glance reads it: "4s", "1m 20s". */
 function age(from: number, now: number): string {

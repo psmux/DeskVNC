@@ -28,6 +28,7 @@ import { PaneHeader, PANE_HEADER_PX, paneHeaderShown } from "./PaneHeader";
 import { PanePicker } from "./PanePicker";
 import { useTabs } from "../state/TabsContext";
 import { useAgentActivity } from "../state/AgentActivityContext";
+import { useChromeHidden } from "../lib/fullscreen";
 import {
   layoutGeometry,
   panes,
@@ -156,6 +157,7 @@ export function SplitView({
     reportArea, split: splitPane, adopt, toggleZoom,
   } = useTabs();
   const { forSession, stopAgent, plane } = useAgentActivity();
+  const chromeHidden = useChromeHidden();
   const areaRef = useRef<HTMLDivElement>(null);
   const area = useArea(areaRef);
 
@@ -367,7 +369,7 @@ export function SplitView({
             so the pane does not change height under an agent. See
             `paneHeaderShown`.
           */
-          const showHeader = paneHeaderShown(split, plane.on, agent);
+          const showHeader = paneHeaderShown(split, plane.on, agent, chromeHidden);
           // Per pane rather than per tab, now that a pane can have a header its
           // neighbours do not. The toolbar's frame is measured from this, and
           // an offset that belonged to a different pane would put the toolbar

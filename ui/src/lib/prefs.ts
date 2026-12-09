@@ -12,6 +12,8 @@
  * means a toggle applies to the very next action with no plumbing at all.
  */
 
+import { useEffect, useState } from "react";
+
 const PREFIX = "deskvnc.pref.";
 
 /** Send the local clipboard to the remote automatically (master switch). */
@@ -86,6 +88,14 @@ export const PREF_HIDE_TOOLBAR = "hideToolbar";
 export const PREF_HIDE_AGENT_STATUS = "hideAgentStatus";
 
 /**
+ * Keep the tab strip and the agent activity strip while a session is in full
+ * screen (issue #104). Off by default: full screen shows the remote desktop
+ * and the floating toolbar, and the tabs come back at the top edge. See
+ * `lib/fullscreen`.
+ */
+export const PREF_FULLSCREEN_SHOW_CHROME = "fullscreenShowChrome";
+
+/**
  * Keep the agent activity strip to a single line, with a small chip per driven
  * machine in place of the cards.
  *
@@ -153,4 +163,25 @@ export function writeBoolPref(key: string, value: boolean): void {
   } catch {
     /* no DOM (a unit test); nothing is listening in that case either */
   }
+}
+
+/**
+ * A preference read on mount and then followed.
+ *
+ * Most of this file is read on use. This is for chrome that is already on
+ * screen when the switch is flipped: Preferences shares the window with it, so
+ * it has to change under the person who changed it. `PREF_CHANGED_EVENT` is
+ * that push and it is window local, which is all this needs.
+ */
+export function useLivePref(key: string, fallback: boolean): boolean {
+  const [value, setValue] = useState(() => readBoolPref(key, fallback));
+  useEffect(() => {
+    const onChange = (e: Event): void => {
+      const detail = (e as CustomEvent<PrefChanged>).detail;
+      if (detail?.key === key) setValue(detail.value);
+    };
+    window.addEventListener(PREF_CHANGED_EVENT, onChange);
+    return () => window.removeEventListener(PREF_CHANGED_EVENT, onChange);
+  }, [key]);
+  return value;
 }

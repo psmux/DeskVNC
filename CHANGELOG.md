@@ -10,6 +10,16 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Changed
+
+* Full screen on the desktop app now shows only the remote desktop (#104).
+  With a session in front, the tab strip, the agent status bar at the bottom
+  and the pane header of a lone session step aside, on macOS, Windows and
+  Linux. The floating toolbar stays, with the way back out and a new Show tabs
+  button; moving the pointer to the top edge also brings the tabs back for a
+  moment, drawn over the desktop so the remote is not resized. Preferences,
+  Session, "In full screen, show tabs and status bar" keeps the old layout.
+
 ## [0.36.16] (2026-12-09)
 
 ### Fixed

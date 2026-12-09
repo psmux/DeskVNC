@@ -26,8 +26,22 @@ import { SupportOverlay } from "./components/SupportOverlay";
 import { ToastShelf } from "./components/primitives";
 import { panes } from "./lib/layout";
 import { inTauri, openExternal, safeListen } from "./lib/tauri";
+import { classNames } from "./lib/util";
 import { syncSessionMenu } from "./lib/menuSync";
-import { PREF_HIDE_TOOLBAR, readBoolPref, writeBoolPref } from "./lib/prefs";
+import {
+  PREF_FULLSCREEN_SHOW_CHROME,
+  PREF_HIDE_TOOLBAR,
+  readBoolPref,
+  useLivePref,
+  writeBoolPref,
+} from "./lib/prefs";
+import {
+  SESSION_INSET_EVENT,
+  setChromeHidden,
+  shellChrome,
+  useTabReveal,
+  useWindowFullscreen,
+} from "./lib/fullscreen";
 import { installContextMenuSuppressor } from "./lib/contextMenu";
 import { useT } from "./i18n";
 
@@ -234,6 +248,20 @@ function MainShell(): ReactNode {
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
+  // A session in full screen shows the remote desktop and its toolbar, and
+  // nothing of the shell (issue #104). See `lib/fullscreen`.
+  const fullscreen = useWindowFullscreen();
+  const keepChrome = useLivePref(PREF_FULLSCREEN_SHOW_CHROME, false);
+  const tabReveal = useTabReveal(fullscreen && !libraryInFront && !keepChrome && tabs.length > 0);
+  const chrome = shellChrome({
+    fullscreen,
+    libraryInFront,
+    keepChrome,
+    revealed: tabReveal.revealed,
+  });
+  useEffect(() => setChromeHidden(chrome.hidden), [chrome.hidden]);
+  useEffect(() => () => setChromeHidden(false), []);
+
   // menu.rs emits `menu://action` for every custom item and expects the
   // frontend to route it. Items handled natively there (fullscreen, the Help
   // URL) never reach this listener.
@@ -429,8 +457,12 @@ function MainShell(): ReactNode {
       root.style.removeProperty("--session-inset-top");
       return;
     }
+    // Hidden in full screen, the strip measures nothing and the inset is
+    // zero. Drawn over the desktop it still counts, so a toolbar docked at
+    // the top steps down out of its way rather than sitting under the tabs.
     const apply = (): void => {
       root.style.setProperty("--session-inset-top", `${el.offsetHeight}px`);
+      window.dispatchEvent(new Event(SESSION_INSET_EVENT));
     };
     apply();
     // The strip grows a scrollbar, and wraps differently at narrow widths.
@@ -440,7 +472,7 @@ function MainShell(): ReactNode {
       ro.disconnect();
       root.style.removeProperty("--session-inset-top");
     };
-  }, [tabs.length > 0]);
+  }, [tabs.length > 0, chrome.strip]);
 
   // The window title follows whatever is in front, the way it would if that
   // session had a window of its own. In a split that is the focused pane's
@@ -465,7 +497,7 @@ function MainShell(): ReactNode {
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="relative flex h-full flex-col">
       {/*
         Get help: the approval a helper waits on, and a banner for as long as
         one is connected to this computer. Above everything, tabs included.
@@ -477,11 +509,23 @@ function MainShell(): ReactNode {
         the sessions already running in here with no way to reach them.
       */}
       {tabs.length > 0 ? (
-        <div ref={stripRef}>
+        <div
+          ref={stripRef}
+          data-strip={chrome.strip}
+          className={classNames(
+            chrome.strip === "hidden" && "hidden",
+            chrome.strip === "overlay" && "fade-in absolute inset-x-0 top-0 z-40 shadow-(--shadow-tile)",
+          )}
+          onPointerEnter={chrome.strip === "overlay" ? tabReveal.hold : undefined}
+          onPointerLeave={chrome.strip === "overlay" ? tabReveal.release : undefined}
+        >
           <TabStrip
             tabs={summaries}
             activeId={activeId}
-            onSelect={select}
+            onSelect={(id) => {
+              select(id);
+              tabReveal.hide();
+            }}
             onClose={close}
             onCloseMany={closeMany}
             onSelectRelative={selectRelative}
@@ -537,7 +581,7 @@ function MainShell(): ReactNode {
         resized when an agent starts or stops driving. See the file header of
         `AgentWall`.
       */}
-      <AgentWall onShowSession={selectSession} />
+      {chrome.wall ? <AgentWall onShowSession={selectSession} /> : null}
 
       {/*
         Agents asking for a machine the person is using: one corner panel for
