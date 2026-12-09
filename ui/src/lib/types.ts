@@ -711,6 +711,11 @@ export type SessionEvent =
       scheme: PinScheme;
       /** Null for a key that came without a certificate (RA2). */
       certificate: CertificateDigests | null;
+      /**
+       * For a changed key, the fingerprint trusted before, in the same colon
+       * form as `fingerprint`. Null on first use; absent from an older shell.
+       */
+      previous?: string | null;
     }
   | { type: "credentials-required"; request: CredentialRequest }
   /**

@@ -40,9 +40,10 @@
 //! which left somebody whose server had simply renewed its certificate with
 //! no way forward short of finding and deleting the pin. Now
 //! `crate::session::connect::establish` hands the mismatch to [`review_change`],
-//! which shows the changed identity prompt (red, typed confirmation, Cancel
-//! focused). A yes is recorded as a replacement and the next socket is
-//! pinned to the new key; anything else ends the attempt as before.
+//! which shows the changed identity prompt (red, the old and the new key,
+//! a checkbox to confirm, Cancel focused). A yes is recorded as a
+//! replacement and the next socket is pinned to the new key; anything else
+//! ends the attempt as before.
 
 use remote_core::{ClientCommand, PinScheme, SessionEvent};
 use tokio::sync::mpsc;
@@ -163,6 +164,7 @@ async fn ask(
             is_change: false,
             scheme: asked_scheme,
             certificate: certificate.cloned(),
+            previous: None,
         },
     )
     .await?;
@@ -187,11 +189,12 @@ async fn ask(
 /// the handshake), so on `Ok` the caller dials again, and
 /// [`super::Ask::pin_trusted`] puts the new key in over the old pin.
 ///
-/// Both fingerprints arrive in the colon form
-/// (`vnc_transport::display_fingerprint`), and the one shown and answered is
-/// the new key's. The old one is only logged: the dialog already says the
-/// key changed, and two long hex strings side by side is the layout that
-/// made issue #111 read like a format mismatch.
+/// Both fingerprints are put in the colon form
+/// (`vnc_transport::display_fingerprint`) whatever form the pin was stored
+/// in, and both go to the dialog: the new key as the one being answered, the
+/// old one as `previous`, so the person can see what they trusted before
+/// beside what the server presents now (issue #111). Only the new key can be
+/// approved.
 ///
 /// # Errors
 ///
@@ -221,6 +224,7 @@ pub async fn review_change(
     if !chain.may_review_change() {
         return Err(mismatch());
     }
+    let actual = vnc_transport::display_fingerprint(actual);
     tracing::warn!(
         %expected,
         %actual,
@@ -230,16 +234,17 @@ pub async fn review_change(
     remote_core::emit(
         events,
         SessionEvent::CertificatePrompt {
-            fingerprint: actual.to_owned(),
+            fingerprint: actual.clone(),
             subject: String::new(),
             is_change: true,
             scheme,
             certificate: None,
+            previous: Some(vnc_transport::display_fingerprint(expected)),
         },
     )
     .await?;
-    wait_for_answer(actual, scheme, commands, cancel).await?;
-    chain.replaced(scheme, actual.to_owned());
+    wait_for_answer(&actual, scheme, commands, cancel).await?;
+    chain.replaced(scheme, actual);
     Ok(())
 }
 
@@ -393,9 +398,15 @@ mod tests {
                     fingerprint,
                     is_change,
                     scheme,
+                    previous,
                     ..
                 } => {
                     assert_eq!(fingerprint, "C0:FF:EE");
+                    // The old pin was stored as bare hex, the way 0.36.11
+                    // printed it. The dialog gets it in the same colon form
+                    // as the new key, so the two read as the same kind of
+                    // value.
+                    assert_eq!(previous.as_deref(), Some("AA:BB:CC"));
                     assert!(is_change, "shown as a change, not as a first visit");
                     assert_eq!(scheme, PinScheme::RdpTls);
                     tx.send(ClientCommand::TrustCertificate {
@@ -412,7 +423,7 @@ mod tests {
 
         let mut chain = Ask::new();
         review_change(
-            "AA:BB:CC",
+            "aabbcc",
             "C0:FF:EE",
             PinScheme::RdpTls,
             &events,

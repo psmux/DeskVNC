@@ -88,6 +88,8 @@ export interface CertPromptState {
   scheme: PinScheme;
   /** The certificate's thumbprint and SHA-256, for display only. */
   certificate: CertificateDigests | null;
+  /** For a changed key, the fingerprint trusted before. Display only. */
+  previous: string | null;
 }
 
 export interface SessionParams {
@@ -602,6 +604,7 @@ export function useSession(
             scheme: ev.scheme,
             // An older shell sends no field at all; treat that as no digests.
             certificate: ev.certificate ?? null,
+            previous: ev.previous ?? null,
           });
           break;
         case "credentials-required":

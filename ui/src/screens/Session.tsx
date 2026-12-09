@@ -2306,6 +2306,7 @@ function SessionView({
             hostName: session.desktopName,
             scheme: session.certPrompt.scheme,
             certificate: session.certPrompt.certificate,
+            previous: session.certPrompt.previous,
           }}
           onTrust={() => session.trustCertificate(true)}
           onConnectOnce={() => session.trustCertificate(false)}

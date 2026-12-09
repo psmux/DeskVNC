@@ -6,6 +6,8 @@ import {
   CertPrompt,
   FINGERPRINT_LABEL,
   FingerprintBlock,
+  PRESENTED_KEY_LABEL,
+  PREVIOUS_KEY_LABEL,
   THUMBPRINT_LABEL,
   isRawKey,
 } from "./CertPrompt";
@@ -126,5 +128,70 @@ describe("CertPrompt for a bare RSA key", () => {
   it("still says certificate for TLS", () => {
     expect(isRawKey("tls")).toBe(false);
     expect(changed("tls")).toContain("presenting a different certificate than the one");
+  });
+});
+
+// Issue #111. The changed dialog showed only the new key, and its accept
+// button stayed disabled until an exact phrase was typed into a box under a
+// small grey label, so it looked broken. Now both keys are shown in one form
+// and a checkbox, with a hint under the button, enables it.
+describe("CertPrompt for a changed key", () => {
+  let root: Root | null = null;
+  let host: HTMLDivElement | null = null;
+  afterEach(() => {
+    act(() => root?.unmount());
+    host?.remove();
+  });
+
+  function render(previous: string | null, onTrust: () => void): void {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const data = {
+      fingerprint: "6f".repeat(32),
+      subject: "",
+      isChange: true,
+      hostName: "example prod",
+      scheme: "rdp-tls" as const,
+      previous,
+    };
+    const noop = () => {};
+    act(() => root!.render(createElement(CertPrompt, { data, onTrust, onConnectOnce: noop, onCancel: noop })));
+  }
+
+  const byLabel = (label: string): string | null | undefined =>
+    document.body.querySelector(`[aria-label="${label}"]`)?.textContent;
+
+  it("shows the key trusted before and the key presented now in the same form", () => {
+    // Stored as bare hex by an older build, shown as colon pairs like the new one.
+    render("15".repeat(32), () => {});
+    expect(byLabel(PREVIOUS_KEY_LABEL)).toBe(Array(32).fill("15").join(":"));
+    expect(byLabel(FINGERPRINT_LABEL)).toBe(Array(32).fill("6F").join(":"));
+    expect(document.body.textContent).toContain(PRESENTED_KEY_LABEL);
+  });
+
+  it("leaves out the old key when the shell did not send one", () => {
+    render(null, () => {});
+    expect(document.body.querySelector(`[aria-label="${PREVIOUS_KEY_LABEL}"]`)).toBeNull();
+    expect(byLabel(FINGERPRINT_LABEL)).toBe(Array(32).fill("6F").join(":"));
+  });
+
+  it("says how to enable the button, and enables it once the box is ticked", () => {
+    let trusted = 0;
+    render("15".repeat(32), () => {
+      trusted += 1;
+    });
+    const button = document.body.querySelector<HTMLButtonElement>("[data-trust-change]")!;
+    const box = document.body.querySelector<HTMLInputElement>("[data-confirm-change]")!;
+    expect(button.disabled).toBe(true);
+    expect(document.body.textContent).toContain("Tick the box above to enable Trust new identity.");
+
+    act(() => box.click());
+    expect(box.checked).toBe(true);
+    expect(button.disabled).toBe(false);
+    expect(document.body.textContent).not.toContain("Tick the box above");
+    act(() => button.click());
+    expect(trusted).toBe(1);
   });
 });

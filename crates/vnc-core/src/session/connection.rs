@@ -378,6 +378,7 @@ async fn establish_once(
                     is_change: false,
                     scheme,
                     certificate,
+                    previous: None,
                 },
             )
             .await?;
@@ -791,6 +792,7 @@ async fn serve_trust_ask(
             is_change: false,
             scheme,
             certificate,
+            previous: None,
         },
     )
     .await?;
