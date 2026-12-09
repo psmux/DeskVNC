@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.36.16] (2026-12-09)
+
 ### Fixed
 
 * RDP "Server identity has CHANGED" that would not go away (#111). Deleting a
