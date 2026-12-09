@@ -59,14 +59,18 @@ async function click(selector: string): Promise<void> {
   });
 }
 
-/** Start a scan without waiting for it, as a button press does. */
-async function press(): Promise<Promise<void>> {
-  let pending!: Promise<void>;
+/**
+ * Start a scan without waiting for it, as a button press does. The scan's
+ * promise comes back in a box: an async function returning a bare promise
+ * would wait for it, and it waits on the notice.
+ */
+async function press(): Promise<{ done: Promise<void> }> {
+  let done!: Promise<void>;
   await act(async () => {
-    pending = startScan();
+    done = startScan();
     await Promise.resolve();
   });
-  return pending;
+  return { done };
 }
 
 beforeEach(() => {
@@ -85,7 +89,7 @@ afterEach(() => {
 describe("the scan notice", () => {
   it("is shown before the first scan, and nothing is sent until Scan", async () => {
     mount();
-    const done = await press();
+    const { done } = await press();
     expect(notice()).not.toBeNull();
     expect(notice()!.textContent).toContain("port scan");
     expect(scans()).toBe(0);
@@ -98,7 +102,7 @@ describe("the scan notice", () => {
 
   it("is not shown again once Scan is chosen with Don't ask again ticked, the default", async () => {
     mount();
-    const first = await press();
+    const { done: first } = await press();
     expect(document.querySelector<HTMLInputElement>("[data-dont-ask]")!.checked).toBe(true);
     await click("[data-scan-notice] [data-confirm]");
     await first;
@@ -116,7 +120,7 @@ describe("the scan notice", () => {
 
   it("starts nothing and stores nothing on Cancel, and asks again next time", async () => {
     mount();
-    const done = await press();
+    const { done } = await press();
     await click("[data-scan-notice] [data-cancel]");
     await done;
     expect(notice()).toBeNull();
@@ -129,7 +133,7 @@ describe("the scan notice", () => {
 
   it("keeps asking when Don't ask again is unticked", async () => {
     mount();
-    const done = await press();
+    const { done } = await press();
     await act(async () => {
       document.querySelector<HTMLInputElement>("[data-dont-ask]")!.click();
       await Promise.resolve();
@@ -151,8 +155,10 @@ describe("the scan notice", () => {
   it("does not stack a second notice for a second press", async () => {
     mount();
     await press();
-    const second = await press();
-    await second;
+    const { done: second } = await press();
+    await act(async () => {
+      await second;
+    });
     expect(document.querySelectorAll("[data-scan-notice]").length).toBe(1);
     expect(scans()).toBe(0);
   });
