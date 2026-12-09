@@ -41,6 +41,7 @@ export const TRANSLATED = [
   "hooks/useGroupTagEditing.tsx",
   "components/HostTile.tsx",
   "components/ScanButton.tsx",
+  "components/ScanNotice.tsx",
   "components/primitives.tsx",
   "components/CredentialPrompt.tsx",
   "components/CredentialUnlock.tsx",

@@ -104,6 +104,27 @@ export const PREF_HIDE_AGENT_STATUS = "hideAgentStatus";
 export const PREF_COMPACT_AGENT_ROW = "compactAgentRow";
 
 /**
+ * Listen for computers advertising VNC or Boundary over mDNS (Bonjour) while
+ * the library is open. On by default, read with a fallback of `true`.
+ *
+ * This one stays on because it is not a scan: it sends the same small
+ * multicast questions every Mac and printer on a network already sends, to
+ * the local multicast group only, and opens no connection to anyone. The
+ * Preferences switch existed before anything read it; the library now does.
+ */
+export const PREF_MDNS = "mdnsEnabled";
+
+/**
+ * Show what a network scan sends, and ask, before a scan starts (#134).
+ *
+ * On by default, read with a fallback of `true`. A scan touches every address
+ * on the network and network monitoring reports it as a port scan, so the
+ * person sees that once before the first one. Ticking "Don't ask again" in
+ * that dialog stores false here; Preferences turns it back on.
+ */
+export const PREF_ASK_BEFORE_SCAN = "askBeforeScan";
+
+/**
  * Fired on `window` when a boolean preference is written in THIS window.
  *
  * Preferences and the shell chrome share a window here, so a switch flipped in
