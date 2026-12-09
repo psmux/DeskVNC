@@ -734,7 +734,6 @@
   "Trust and connect": "信任并连接",
   "Trust new identity": "信任新身份",
   "Trusted before": "之前信任的",
-  "Presented now": "现在出示的",
   "I know why this server's identity changed, and I want to trust the new one.": "我知道这台服务器的身份为什么变了，并且要信任新的身份。",
   "Tick the box above to enable Trust new identity.": "勾选上方的复选框后才能点击“信任新身份”。",
   "Trust this computer": "信任这台电脑",
