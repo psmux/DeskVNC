@@ -322,6 +322,20 @@ pub struct StoredCredentials {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rdg_password: Option<String>,
 
+    /// The SSH account a VNC or RDP host's Files panel signs in with (issue
+    /// #135). Kept apart from [`StoredCredentials::ssh_user`], which is an SSH
+    /// host's own terminal login, so the two can never be mistaken for each
+    /// other. `None` means "the same user as here".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sftp_user: Option<String>,
+
+    /// That login's one secret: the account password, or the passphrase of
+    /// its key file, read by the auth kind saved in the host's file transfer
+    /// settings. Not counted as "a password is saved" for the host: the key
+    /// icon and the connect flow mean the desktop's own password by that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sftp_password: Option<String>,
+
     /// The secret of a saved credential (a [`crate::CredentialProfile`]):
     /// its password, or the passphrase of its key. Set only on the entry
     /// keyed `credential:<id>`, never on a host's own entry, so a host blob
@@ -461,6 +475,8 @@ impl zeroize::Zeroize for StoredCredentials {
             &mut self.ssh_user,
             &mut self.ssh_password,
             &mut self.rdg_password,
+            &mut self.sftp_user,
+            &mut self.sftp_password,
             &mut self.secret,
         ] {
             if let Some(value) = field.as_mut() {
@@ -495,6 +511,8 @@ impl std::fmt::Debug for StoredCredentials {
             .field("rdg_password", &redact(&self.rdg_password))
             .field("ssh_user", &redact(&self.ssh_user))
             .field("ssh_password", &redact(&self.ssh_password))
+            .field("sftp_user", &redact(&self.sftp_user))
+            .field("sftp_password", &redact(&self.sftp_password))
             .field("secret", &redact(&self.secret))
             .finish()
     }
@@ -588,6 +606,8 @@ mod tests {
             ssh_user: None,
             ssh_password: None,
             rdg_password: None,
+            sftp_user: None,
+            sftp_password: None,
             secret: None,
         };
         let rendered = format!("{creds:?}");
@@ -701,6 +721,8 @@ mod tests {
             ssh_user: None,
             ssh_password: None,
             rdg_password: None,
+            sftp_user: None,
+            sftp_password: None,
             secret: None,
         };
         creds.zeroize();
@@ -731,6 +753,8 @@ mod tests {
             ssh_user: None,
             ssh_password: None,
             rdg_password: None,
+            sftp_user: None,
+            sftp_password: None,
             secret: None,
         };
         let len = serde_json::to_string(&creds).unwrap().len();

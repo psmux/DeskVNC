@@ -30,8 +30,11 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::mpsc;
 use vnc_files::{
     Error as FilesError, FileTransferConfig, HostKeyStore, RemoteEntry, SftpSession, SshAuth,
-    SshConfig, TransferEvent, TransferQueue, MAX_CONCURRENT_TRANSFERS,
+    SshConfig, SshTunnel, TransferEvent, TransferQueue, MAX_CONCURRENT_TRANSFERS,
 };
+use zeroize::Zeroize;
+
+use crate::tunnel::{FilesAuth, FilesRoute};
 
 use crate::agent::server::{FileAnswer, FileAsk, FileRefusal};
 
@@ -52,6 +55,10 @@ pub struct FilesEntry {
     /// Window that receives this session's `files://event` traffic.
     window_label: String,
     home: String,
+    /// The SSH tunnel's gateway this sidecar's own SSH connection runs
+    /// through, for a host only the gateway can reach (issue #135). Held so
+    /// the channel under the sidecar lives as long as the sidecar does.
+    via: Option<Arc<SshTunnel>>,
 }
 
 /// File-transfer state, `app.manage`d alongside `AppState`.
@@ -204,6 +211,57 @@ pub enum ConnectOutcome {
         expected: String,
         actual: String,
     },
+    /// No SSH login is saved for this machine, or the saved one was refused
+    /// (issue #135). The panel asks for a user name and password and calls
+    /// `files_connect` again with `password` set. Only ever returned to a
+    /// person: an agent's sidecar is refused instead, and never prompts.
+    #[serde(rename_all = "camelCase")]
+    LoginNeeded {
+        host: String,
+        port: u16,
+        /// The user name to offer; empty means "the same user as here".
+        username: String,
+        reason: LoginReason,
+        /// What the server or the agent said, for the line under the form.
+        detail: String,
+        /// The connect names a saved host at its own address, so "Remember"
+        /// has somewhere to save to.
+        can_remember: bool,
+    },
+}
+
+/// Why [`ConnectOutcome::LoginNeeded`] asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoginReason {
+    /// Nothing was saved and no SSH agent could sign in.
+    NoneSaved,
+    /// A login was tried and the server said no.
+    Refused,
+}
+
+/// A password typed into the Files panel's login form. JS to Rust only: not
+/// `Serialize`, redacted in `Debug`, wiped when dropped.
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(transparent)]
+pub struct TypedSecret(String);
+
+impl TypedSecret {
+    fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for TypedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TypedSecret(***)")
+    }
+}
+
+impl Drop for TypedSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
 }
 
 /// Result of `files_status`.
@@ -254,6 +312,15 @@ pub struct FilesConnectRequest {
     pub default_remote_dir: Option<String>,
     #[serde(default)]
     pub conflict: vnc_files::ConflictPolicy,
+    /// A password the person typed into the panel's login form, after a
+    /// `login-needed` outcome. Signs in as `username` with it, whatever
+    /// `auth` says. Never sent back.
+    #[serde(default)]
+    pub password: Option<TypedSecret>,
+    /// Save that typed login for the host once it has worked. Only honoured
+    /// for a saved VNC or RDP host dialled at its own address and SSH port.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 fn default_port() -> u16 {
@@ -304,66 +371,112 @@ pub async fn files_connect(
         disconnect_entry(&state, &session_id).await;
     }
 
+    let asker = super::providers::Asker::Person {
+        window_label: window.label().to_string(),
+    };
     // The saved host is only used at its own address (see `profile_for_address`),
-    // for its vault item and for the secret DeskVNC keeps alike.
-    let profile_id = profile_for_address(&app, config.profile_id.as_deref(), &config.host).await;
-    // A saved SSH host whose saved credential is kept in a password manager
-    // signs in with that item here too, as its terminal does, by the same rule
-    // (`vnc_store::linked_vault_item`). Only for the panel's "stored" sign in:
-    // a key file or an agent the person chose is theirs.
-    let linked = if config.auth == AuthKind::Stored {
-        vault_ssh_login(
-            &app,
-            &super::providers::Asker::Person {
-                window_label: window.label().to_string(),
-            },
-            profile_id.as_deref(),
-            &config.host,
-            config.port,
-        )
-        .await?
-    } else {
-        None
-    };
-    let (auth, vault_user) = match linked {
-        Some(login) => vault_sign_in(login),
-        None => (
-            build_auth(
-                &app,
-                config.auth,
-                config.key_path.as_deref(),
-                profile_id.as_deref(),
-            )
-            .await?,
-            None,
-        ),
-    };
-    // An empty username means "same user as here", the overwhelmingly common
-    // case for a personal machine, and better than making the user retype it.
-    // A vault item's user name comes before that, as it does in the terminal.
-    let username = if config.username.trim().is_empty() {
-        match vault_user {
-            Some(user) => user,
-            None => local_username()?,
+    // for its vault item and for the secret DeskVNC keeps alike. A VNC or RDP
+    // host is also checked on the SSH port: its Files login and its tunnel are
+    // for its own SSH port, which Rust works out from the host (`files_route`)
+    // rather than taking the webview's word for it.
+    let saved = saved_host_for_address(&app, config.profile_id.as_deref(), &config.host).await;
+    let route = saved.as_ref().and_then(desktop_files_route);
+    let (saved, route) = match route {
+        Some(route) if route.port != config.port => {
+            tracing::warn!(
+                asked = config.port,
+                saved = route.port,
+                "the Files panel asked for another SSH port than the host's own; connecting without its saved login"
+            );
+            (None, None)
         }
-    } else {
-        config.username.clone()
+        route => (saved, route),
+    };
+    let profile_id = saved.as_ref().map(|p| p.id.clone());
+
+    let plan = match plan_login(&app, &asker, &config, saved.as_ref(), route.as_ref()).await? {
+        Planned::Ready(plan) => plan,
+        Planned::Ask { username } => {
+            return Ok(ConnectOutcome::LoginNeeded {
+                host: config.host.clone(),
+                port: config.port,
+                username,
+                reason: LoginReason::NoneSaved,
+                detail: String::new(),
+                can_remember: route.is_some(),
+            })
+        }
+    };
+    let username = match plan.user.clone() {
+        Some(user) => user,
+        None => local_username()?,
     };
     let cfg = FileTransferConfig {
         ssh: SshConfig {
             host: config.host.clone(),
             port: config.port,
-            username,
-            auth,
+            username: username.clone(),
+            auth: plan.auth,
             connect_timeout_ms: 15_000,
         },
         default_remote_dir: config.default_remote_dir.clone(),
         conflict: config.conflict,
     };
 
+    // A host behind its tunnel's gateway is reached through that gateway, on
+    // an SSH connection of the Files panel's own (issue #135).
+    let via = match route.as_ref().and_then(|r| r.via.as_ref()) {
+        Some(tunnel) => {
+            let address = saved.as_ref().map(|p| p.address.as_str()).unwrap_or(&config.host);
+            let gateway = tunnel.gateway_host(address);
+            use crate::tunnel::GatewayOutcome;
+            match crate::tunnel::dial_gateway(
+                &app,
+                tunnel,
+                address,
+                profile_id.as_deref(),
+                accept_host_key.as_deref(),
+            )
+            .await
+            .map_err(|e| {
+                format!("Could not sign in to the SSH tunnel's server {gateway} to reach the files: {e}")
+            })? {
+                GatewayOutcome::Ready(tunnel) => Some((tunnel, gateway)),
+                GatewayOutcome::HostKeyPrompt {
+                    host,
+                    port,
+                    key_type,
+                    fingerprint,
+                } => {
+                    return Ok(ConnectOutcome::HostKeyPrompt {
+                        host,
+                        port,
+                        key_type,
+                        fingerprint,
+                    })
+                }
+                GatewayOutcome::HostKeyChanged {
+                    host,
+                    port,
+                    expected,
+                    actual,
+                } => {
+                    return Ok(ConnectOutcome::HostKeyChanged {
+                        host,
+                        port,
+                        expected,
+                        actual,
+                    })
+                }
+            }
+        }
+        None => None,
+    };
+    let through = via.as_ref().map(|(tunnel, _)| tunnel);
+    let gateway = via.as_ref().map(|(_, name)| name.as_str());
+
     let pins = state.host_keys.clone();
-    let session = match SftpSession::connect(cfg.clone(), pins.clone()).await {
-        Ok(session) => session,
+    let attempt = match open_sftp(cfg.clone(), pins.clone(), through).await {
         Err(FilesError::HostKeyUnknown {
             host,
             port,
@@ -376,9 +489,7 @@ pub async fn files_connect(
                 pins.lock()
                     .trust(&host, port, &key_type, &fingerprint, now_secs());
                 state.persist_pins();
-                SftpSession::connect(cfg, pins.clone())
-                    .await
-                    .map_err(|e| e.to_string())?
+                open_sftp(cfg, pins.clone(), through).await
             } else {
                 return Ok(ConnectOutcome::HostKeyPrompt {
                     host,
@@ -388,6 +499,10 @@ pub async fn files_connect(
                 });
             }
         }
+        other => other,
+    };
+    let session = match attempt {
+        Ok(session) => session,
         // HARD STOP. Never promptable, never retried, a changed host key
         // blocks file transfer just as it blocks tunnels (PRD/08 §4).
         Err(FilesError::HostKeyChanged {
@@ -404,12 +519,38 @@ pub async fn files_connect(
                 actual,
             });
         }
-        Err(e) => return Err(e.to_string()),
+        // The login did not work: ask the person for one rather than leave
+        // them with "no ssh agent is available" (issue #135).
+        Err(e @ (FilesError::Auth { .. } | FilesError::Agent(_))) => {
+            return Ok(ConnectOutcome::LoginNeeded {
+                host: config.host.clone(),
+                port: config.port,
+                username: if plan.user.is_some() {
+                    username
+                } else {
+                    String::new()
+                },
+                reason: plan.source.reason(),
+                detail: e.to_string(),
+                can_remember: route.is_some(),
+            })
+        }
+        Err(e) => return Err(describe_connect_failure(&e, &config.host, config.port, gateway)),
     };
 
     // A successful connect means the pin verified; refresh last-seen.
     pins.lock().touch(&config.host, config.port, now_secs());
     state.persist_pins();
+
+    // A typed login that worked, for a host that may keep it.
+    if plan.source == LoginSource::Typed && config.remember {
+        if let (Some(profile), Some(password)) = (saved.as_ref(), config.password.as_ref()) {
+            if route.is_some() {
+                remember_files_login(&app, profile, config.username.trim(), password.expose())
+                    .await;
+            }
+        }
+    }
 
     let home = session.home_dir().await.unwrap_or_else(|_| ".".to_string());
     let entry = Arc::new(FilesEntry {
@@ -417,19 +558,407 @@ pub async fn files_connect(
         queue: Arc::new(TransferQueue::new(MAX_CONCURRENT_TRANSFERS)),
         window_label: window.label().to_string(),
         home: home.clone(),
+        via: via.map(|(tunnel, _)| tunnel),
     });
     state
         .sessions
         .lock()
         .insert(session_id.clone(), entry.clone());
 
-    tracing::info!(session = %session_id, endpoint = %format!("{}:{}", config.host, config.port), "sftp sidecar ready");
+    tracing::info!(session = %session_id, endpoint = %format!("{}:{}", config.host, config.port), through = gateway.unwrap_or("direct"), "sftp sidecar ready");
     Ok(ConnectOutcome::Connected {
         host: entry.sftp.host().to_string(),
         port: entry.sftp.port(),
         username: entry.sftp.username().to_string(),
         home,
     })
+}
+
+/// Open the SFTP sidecar: directly, or over a channel `through` opens to the
+/// same address and port from the tunnel gateway's side.
+async fn open_sftp(
+    cfg: FileTransferConfig,
+    pins: Arc<Mutex<HostKeyStore>>,
+    through: Option<&Arc<SshTunnel>>,
+) -> Result<SftpSession, FilesError> {
+    match through {
+        None => SftpSession::connect(cfg, pins).await,
+        Some(tunnel) => {
+            let stream = tunnel
+                .open_stream(&cfg.ssh.host, cfg.ssh.port)
+                .await
+                .map_err(|e| FilesError::Connect {
+                    host: cfg.ssh.host.clone(),
+                    port: cfg.ssh.port,
+                    reason: match e {
+                        ssh_transport::Error::Connect { reason, .. } => reason
+                            .trim_start_matches("the ssh server could not reach the VNC endpoint: ")
+                            .to_string(),
+                        other => other.to_string(),
+                    },
+                })?;
+            SftpSession::connect_over(cfg, pins, Box::new(stream)).await
+        }
+    }
+}
+
+/// The sentence for a file transfer that could not reach SSH at all, in place
+/// of a bare socket error. Anything else is the sidecar's own sentence.
+fn describe_connect_failure(
+    error: &FilesError,
+    host: &str,
+    port: u16,
+    gateway: Option<&str>,
+) -> String {
+    let endpoint = vnc_files::host_port(host, port);
+    let reason = match error {
+        FilesError::Connect { reason, .. } => reason.clone(),
+        FilesError::Timeout => "no answer".to_string(),
+        FilesError::Io(e) => e.to_string(),
+        other => return other.to_string(),
+    };
+    match gateway {
+        Some(gateway) => format!(
+            "The SSH tunnel's server {gateway} could not reach SSH on {endpoint} for file transfer ({reason}). The Files panel needs an SSH server on that computer, on the port set in the host's file transfer settings, and {gateway} has to allow forwarding to it."
+        ),
+        None => format!(
+            "Could not reach SSH on {endpoint} for file transfer ({reason}). The Files panel needs an SSH server on that computer. Check the SSH port in the host's file transfer settings, or turn on the host's SSH tunnel if it can only be reached through another machine."
+        ),
+    }
+}
+
+/// The Files route of a saved VNC or RDP host, or `None` for any other kind
+/// (an SSH host's terminal profile already says how to sign in to it, and
+/// Boundary has no SSH side channel). A tunnel blob that does not parse reads
+/// as no tunnel, which is what the webview makes of it too.
+fn desktop_files_route(profile: &vnc_store::HostProfile) -> Option<FilesRoute> {
+    match profile.protocol_kind() {
+        Some(vnc_store::ProtocolKind::Vnc | vnc_store::ProtocolKind::Rdp) => {}
+        _ => return None,
+    }
+    let tunnel = profile
+        .ssh_tunnel
+        .as_deref()
+        .map(crate::tunnel::SshTunnelSettings::parse)
+        .and_then(|parsed| match parsed {
+            Ok(settings) => settings,
+            Err(e) => {
+                tracing::warn!(host = %profile.id, "{e}; the Files panel dials the host directly");
+                None
+            }
+        });
+    Some(crate::tunnel::files_route(&profile.address, tunnel.as_ref()))
+}
+
+/// Where a file transfer's login came from, which decides what a refusal
+/// means to the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginSource {
+    /// Typed into the panel's login form just now.
+    Typed,
+    /// Saved: the host's own Files login, a saved credential, a password
+    /// manager item, or a key or agent somebody chose.
+    Saved,
+    /// Nothing saved, so the SSH agent was tried, as it always has been.
+    Fallback,
+}
+
+impl LoginSource {
+    fn reason(self) -> LoginReason {
+        match self {
+            LoginSource::Fallback => LoginReason::NoneSaved,
+            LoginSource::Typed | LoginSource::Saved => LoginReason::Refused,
+        }
+    }
+}
+
+struct LoginPlan {
+    auth: SshAuth,
+    /// `None` means "the same user as here".
+    user: Option<String>,
+    source: LoginSource,
+}
+
+enum Planned {
+    Ready(LoginPlan),
+    /// The host's saved Files login wants a password and has none: ask for
+    /// it without dialling anything.
+    Ask { username: String },
+}
+
+fn non_blank(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// How a person's Files panel signs in.
+///
+/// In order: a password typed into the panel; a saved SSH host's password
+/// manager item; a VNC or RDP host's saved Files login (issue #135), from a
+/// saved credential or from its own entry; and otherwise what the webview
+/// chose, with the stored SSH secret and then the agent, as before.
+async fn plan_login(
+    app: &AppHandle,
+    asker: &super::providers::Asker,
+    config: &FilesConnectRequest,
+    saved: Option<&vnc_store::HostProfile>,
+    route: Option<&FilesRoute>,
+) -> Result<Planned, String> {
+    let typed_user = non_blank(Some(config.username.clone()));
+    if let Some(password) = &config.password {
+        return Ok(Planned::Ready(LoginPlan {
+            auth: SshAuth::Password(password.expose().to_string()),
+            user: typed_user,
+            source: LoginSource::Typed,
+        }));
+    }
+    let profile_id = saved.map(|p| p.id.as_str());
+
+    // A saved SSH host whose saved credential is kept in a password manager
+    // signs in with that item here too, as its terminal does, by the same rule
+    // (`vnc_store::linked_vault_item`). Only for the panel's "stored" sign in:
+    // a key file or an agent the person chose is theirs.
+    if config.auth == AuthKind::Stored && route.is_none() {
+        if let Some(login) =
+            vault_ssh_login(app, asker, profile_id, &config.host, config.port).await?
+        {
+            let (auth, user) = vault_sign_in(login);
+            return Ok(Planned::Ready(LoginPlan {
+                auth,
+                // A user name the panel was given still comes first, as it
+                // always has; the item's is next, then the same user as here.
+                user: typed_user.or(user),
+                source: LoginSource::Saved,
+            }));
+        }
+    }
+
+    if let (Some(profile), Some(route)) = (saved, route) {
+        if let Some(login) = &route.login {
+            return files_login_plan(app, asker, profile, route, login).await;
+        }
+    }
+
+    // As before #135: what the webview chose, with the stored secret.
+    let plan = match config.auth {
+        AuthKind::Stored => match stored_ssh_secret(app, profile_id).await {
+            Some(secret) => LoginPlan {
+                auth: SshAuth::Password(secret),
+                user: typed_user,
+                source: LoginSource::Saved,
+            },
+            // Nothing saved: try the agent, which is the common case on a
+            // developer machine, and ask if it cannot sign in.
+            None => LoginPlan {
+                auth: SshAuth::Agent,
+                user: typed_user,
+                source: LoginSource::Fallback,
+            },
+        },
+        kind => LoginPlan {
+            auth: build_auth(app, kind, config.key_path.as_deref(), profile_id).await?,
+            user: typed_user,
+            source: LoginSource::Saved,
+        },
+    };
+    Ok(Planned::Ready(plan))
+}
+
+/// The plan for a VNC or RDP host with a saved Files login.
+async fn files_login_plan(
+    app: &AppHandle,
+    asker: &super::providers::Asker,
+    profile: &vnc_store::HostProfile,
+    route: &FilesRoute,
+    login: &crate::tunnel::FilesLogin,
+) -> Result<Planned, String> {
+    let state = app
+        .try_state::<crate::state::AppState>()
+        .ok_or("the credential store is not available")?;
+    let store = state.store.clone();
+    let credentials = state.credentials.clone();
+
+    if let Some(credential_id) = login.credential_id.as_deref().filter(|id| !id.is_empty()) {
+        let lookup = credential_id.to_string();
+        let (store2, creds2) = (store.clone(), credentials.clone());
+        let found = super::blocking(move || {
+            vnc_store::credential_ssh_login(&store2, &creds2, &lookup)
+        })
+        .await?;
+        match found {
+            Some(mut cred) if cred.vault.is_some() => {
+                // Kept in a password manager: the item is read now, checked
+                // against the machine this transfer dials and the gateway it
+                // goes through, by the same rule as every other connect.
+                let as_ssh = vnc_store::HostProfile {
+                    protocol: vnc_store::ProtocolKind::Ssh.as_str().to_string(),
+                    credential_id: Some(credential_id.to_string()),
+                    ..profile.clone()
+                };
+                let via = route
+                    .via
+                    .as_ref()
+                    .map(|t| vnc_store::Via::new(t.gateway_host(&route.address), t.port));
+                let linked = super::providers::linked_credentials(
+                    app,
+                    asker,
+                    &as_ssh,
+                    vnc_store::ProtocolKind::Ssh,
+                    &route.address,
+                    route.port,
+                    Ok(via),
+                )
+                .await?;
+                return Ok(match linked {
+                    Some((stored, _gate)) => {
+                        let (auth, user) = vault_sign_in(stored);
+                        Planned::Ready(LoginPlan {
+                            auth,
+                            user,
+                            source: LoginSource::Saved,
+                        })
+                    }
+                    None => Planned::Ask {
+                        username: cred.user.take().unwrap_or_default(),
+                    },
+                });
+            }
+            Some(mut cred) => {
+                let user = cred.user.take();
+                let secret = cred.secret.take();
+                return Ok(match (cred.key_path.take(), secret) {
+                    (Some(path), passphrase) => Planned::Ready(LoginPlan {
+                        auth: SshAuth::KeyFile {
+                            path: PathBuf::from(path),
+                            passphrase,
+                        },
+                        user,
+                        source: LoginSource::Saved,
+                    }),
+                    (None, Some(password)) => Planned::Ready(LoginPlan {
+                        auth: SshAuth::Password(password),
+                        user,
+                        source: LoginSource::Saved,
+                    }),
+                    (None, None) => Planned::Ask {
+                        username: user.unwrap_or_default(),
+                    },
+                });
+            }
+            None => {
+                tracing::warn!(host = %profile.id, "the saved credential for this host's file transfer is gone; using its own login");
+            }
+        }
+    }
+
+    // The host's own Files login: the user name and secret saved under its id.
+    let lookup = profile.id.clone();
+    let own = super::blocking(move || credentials.load(&lookup))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("could not load the saved file transfer login: {e}");
+            None
+        });
+    let (user, secret) = match own {
+        Some(mut own) => {
+            let pair = (non_blank(own.sftp_user.take()), own.sftp_password.take());
+            own.zeroize();
+            pair
+        }
+        None => (None, None),
+    };
+    Ok(match login.auth {
+        FilesAuth::Password => match secret {
+            Some(password) => Planned::Ready(LoginPlan {
+                auth: SshAuth::Password(password),
+                user,
+                source: LoginSource::Saved,
+            }),
+            None => Planned::Ask {
+                username: user.unwrap_or_default(),
+            },
+        },
+        FilesAuth::KeyFile => {
+            let path = non_blank(login.key_path.clone())
+                .ok_or("this host's file transfer signs in with a key file, but no key file is chosen. Pick one in the host's file transfer settings")?;
+            Planned::Ready(LoginPlan {
+                auth: SshAuth::KeyFile {
+                    path: PathBuf::from(path),
+                    passphrase: secret,
+                },
+                user,
+                source: LoginSource::Saved,
+            })
+        }
+        FilesAuth::Agent => Planned::Ready(LoginPlan {
+            auth: SshAuth::Agent,
+            user,
+            source: LoginSource::Saved,
+        }),
+    })
+}
+
+/// Save a Files login the person typed and ticked "Remember" for: the user
+/// name and password under the host's own id, and the host's file transfer
+/// settings switched to that password. A failure is logged and not returned:
+/// the transfer is already open, and the panel asks again next time.
+async fn remember_files_login(
+    app: &AppHandle,
+    profile: &vnc_store::HostProfile,
+    user: &str,
+    password: &str,
+) {
+    let Some(state) = app.try_state::<crate::state::AppState>() else {
+        return;
+    };
+    let store = state.store.clone();
+    let credentials = state.credentials.clone();
+    let host_id = profile.id.clone();
+    let user = non_blank(Some(user.to_string()));
+    let mut password = password.to_string();
+    let saved = super::blocking(move || {
+        let mut entry = credentials.load(&host_id).ok().flatten().unwrap_or_default();
+        entry.sftp_user = user;
+        entry.sftp_password = Some(std::mem::take(&mut password));
+        let written = credentials.save(&host_id, &entry);
+        entry.zeroize();
+        written?;
+        // Re-read, so a change saved in the editor meanwhile is kept.
+        if let Some(mut host) = store.get_host(&host_id)? {
+            host.ssh_tunnel = Some(remembered_tunnel_blob(host.ssh_tunnel.as_deref()));
+            store.save_host(&host)?;
+        }
+        Ok::<(), vnc_store::Error>(())
+    })
+    .await;
+    match saved {
+        Ok(()) => tracing::info!(host = %profile.id, "saved the file transfer login"),
+        Err(e) => tracing::warn!(host = %profile.id, "could not save the file transfer login: {e}"),
+    }
+}
+
+/// The tunnel blob with its Files login set to "the saved password": the
+/// rest of the blob, and the login's port, as they were. A blob that is not
+/// a JSON object is replaced by one holding only the login, which is what a
+/// host with no tunnel settings at all gets.
+fn remembered_tunnel_blob(raw: Option<&str>) -> String {
+    let mut blob = raw
+        .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    let port = blob
+        .get("files")
+        .and_then(|f| f.get("port"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    blob["files"] = json!({
+        "port": port,
+        "auth": "password",
+        "keyPath": null,
+        "credentialId": null,
+    });
+    blob.to_string()
 }
 
 /// Close the sidecar and cancel anything still in flight.
@@ -1119,6 +1648,7 @@ async fn agent_sidecar(app: &AppHandle, session_id: &str) -> Result<Arc<FilesEnt
         // progress where a person watching that machine would look for it.
         window_label,
         home,
+        via: None,
     });
 
     // Two file verbs arriving at once on a session with no sidecar both get
@@ -1255,6 +1785,17 @@ pub(crate) async fn profile_for_address(
     profile_id: Option<&str>,
     host: &str,
 ) -> Option<String> {
+    saved_host_for_address(app, profile_id, host)
+        .await
+        .map(|saved| saved.id)
+}
+
+/// [`profile_for_address`], with the whole saved host.
+async fn saved_host_for_address(
+    app: &AppHandle,
+    profile_id: Option<&str>,
+    host: &str,
+) -> Option<vnc_store::HostProfile> {
     let profile_id = profile_id?;
     let state = app.try_state::<crate::state::AppState>()?;
     let store = state.store.clone();
@@ -1263,7 +1804,7 @@ pub(crate) async fn profile_for_address(
         .await
         .ok()??;
     if profile_matches_address(&saved, host) {
-        Some(saved.id)
+        Some(saved)
     } else {
         tracing::warn!(
             profile = %profile_id,
@@ -1380,6 +1921,11 @@ async fn disconnect_entry(state: &FilesState, session_id: &str) {
     if let Some(session) = Arc::into_inner(entry) {
         if let Some(sftp) = Arc::into_inner(session.sftp) {
             let _ = sftp.close().await;
+        }
+        // The gateway connection this sidecar went through is its own, never
+        // the desktop session's, so closing it disturbs nothing else.
+        if let Some(via) = session.via {
+            via.close().await;
         }
     }
 }
@@ -1659,6 +2205,126 @@ mod tests {
         assert_eq!(request.auth, AuthKind::KeyFile);
         assert_eq!(request.key_path.as_deref(), Some("/k"));
         assert_eq!(request.profile_id.as_deref(), Some("p1"));
+        assert!(request.password.is_none());
+        assert!(!request.remember);
+    }
+
+    /// Issue #135: the login form's password arrives with the request and
+    /// never shows up in a log line made from it.
+    #[test]
+    fn a_typed_password_is_accepted_and_never_printed() {
+        let secret = uuid::Uuid::new_v4().to_string();
+        let raw = format!(
+            r#"{{ "host": "192.0.2.5", "username": "ops", "password": "{secret}", "remember": true }}"#
+        );
+        let request: FilesConnectRequest = serde_json::from_str(&raw).unwrap();
+        assert_eq!(request.password.as_ref().map(TypedSecret::expose), Some(secret.as_str()));
+        assert!(request.remember);
+        let printed = format!("{request:?}");
+        assert!(!printed.contains(&secret), "Debug leaked: {printed}");
+    }
+
+    #[test]
+    fn login_needed_uses_the_ipc_casing() {
+        let value = serde_json::to_value(ConnectOutcome::LoginNeeded {
+            host: "192.0.2.5".into(),
+            port: 22,
+            username: String::new(),
+            reason: LoginReason::NoneSaved,
+            detail: "no ssh agent is available: the ssh agent holds no identities".into(),
+            can_remember: true,
+        })
+        .unwrap();
+        assert_eq!(value["status"], "login-needed");
+        assert_eq!(value["reason"], "none-saved");
+        assert_eq!(value["canRemember"], true);
+        assert_eq!(
+            serde_json::to_value(LoginReason::Refused).unwrap(),
+            "refused"
+        );
+    }
+
+    /// Nothing saved means the agent is tried, and its failure asks for a
+    /// login rather than reporting the agent; a saved login that is refused
+    /// asks too, saying so.
+    #[test]
+    fn a_refusal_asks_for_a_login_by_where_it_came_from() {
+        assert_eq!(LoginSource::Fallback.reason(), LoginReason::NoneSaved);
+        assert_eq!(LoginSource::Saved.reason(), LoginReason::Refused);
+        assert_eq!(LoginSource::Typed.reason(), LoginReason::Refused);
+    }
+
+    /// Only a saved VNC or RDP host has a Files route of its own; an SSH
+    /// host's terminal profile already says how to sign in.
+    #[test]
+    fn only_a_desktop_host_has_a_files_route() {
+        let mut vnc = host("vnc", None);
+        vnc.address = "192.0.2.40".into();
+        vnc.ssh_tunnel = Some(
+            r#"{ "enabled": true, "host": "gate.example.com", "files": { "auth": "agent" } }"#
+                .into(),
+        );
+        let route = desktop_files_route(&vnc).unwrap();
+        assert_eq!(route.address, "192.0.2.40");
+        assert_eq!(route.port, 22);
+        assert!(route.via.is_some());
+
+        let mut rdp = host("rdp", None);
+        rdp.ssh_tunnel = Some("{not json".into());
+        let route = desktop_files_route(&rdp).unwrap();
+        assert!(route.via.is_none() && route.login.is_none());
+
+        assert!(desktop_files_route(&host("ssh", None)).is_none());
+    }
+
+    #[test]
+    fn remembering_a_login_keeps_the_tunnel_and_the_port() {
+        let blob = remembered_tunnel_blob(Some(
+            r#"{"enabled":true,"host":"gate.example.com","port":2222,"user":"jump","auth":"agent",
+                "files":{"port":2022,"auth":"agent","credentialId":"c1"}}"#,
+        ));
+        let tunnel = crate::tunnel::SshTunnelSettings::parse(&blob)
+            .unwrap()
+            .unwrap();
+        assert!(tunnel.enabled);
+        assert_eq!(tunnel.host, "gate.example.com");
+        assert_eq!(tunnel.port, 2222);
+        assert_eq!(tunnel.auth, AuthKind::Agent);
+        assert_eq!(
+            tunnel.files_login(),
+            Some(crate::tunnel::FilesLogin {
+                port: Some(2022),
+                auth: FilesAuth::Password,
+                key_path: None,
+                credential_id: None,
+            })
+        );
+
+        // A host with no tunnel settings gets a login and no tunnel.
+        let blob = remembered_tunnel_blob(None);
+        let tunnel = crate::tunnel::SshTunnelSettings::parse(&blob)
+            .unwrap()
+            .unwrap();
+        assert!(!tunnel.enabled);
+        assert_eq!(tunnel.files_login().map(|l| (l.port, l.auth)), Some((None, FilesAuth::Password)));
+        assert_eq!(remembered_tunnel_blob(Some("[1,2]")), blob);
+    }
+
+    #[test]
+    fn an_unreachable_sftp_server_is_said_plainly() {
+        let refused = FilesError::Connect {
+            host: "192.0.2.50".into(),
+            port: 22,
+            reason: "Connection refused".into(),
+        };
+        let direct = describe_connect_failure(&refused, "192.0.2.50", 22, None);
+        assert!(direct.starts_with("Could not reach SSH on 192.0.2.50:22 for file transfer (Connection refused)."));
+        assert!(!direct.contains("agent"));
+        let via = describe_connect_failure(&FilesError::Timeout, "192.0.2.50", 22, Some("gate.example.com"));
+        assert!(via.starts_with("The SSH tunnel's server gate.example.com could not reach SSH on 192.0.2.50:22"));
+        // Anything else is the sidecar's own sentence.
+        let other = FilesError::Sftp("permission denied".into());
+        assert_eq!(describe_connect_failure(&other, "h", 22, None), other.to_string());
     }
 
     #[test]

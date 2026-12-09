@@ -17,7 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use russh_sftp::client::SftpSession as RawSftp;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
-use ssh_transport::connect::{connect_and_authenticate, ClientHandler};
+use ssh_transport::connect::{
+    connect_and_authenticate, connect_and_authenticate_over, CarrierStream, ClientHandler,
+};
 use ssh_transport::hostkey::HostKeyVerifier;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -117,15 +119,37 @@ impl SftpSession {
         // Boxed on purpose, see `open_sftp_subsystem` for why the handshake
         // future has to have a concrete region rather than an opaque one.
         let future: BoxFuture<'static, Result<Self>> =
-            Box::pin(Self::connect_inner(cfg, Arc::new(host_key_check)));
+            Box::pin(Self::connect_inner(cfg, Arc::new(host_key_check), None));
+        future.await
+    }
+
+    /// As [`SftpSession::connect`], with the SSH connection to `cfg.ssh.host`
+    /// running over `stream` instead of a socket of its own: a `direct-tcpip`
+    /// channel an SSH tunnel's gateway opened to that machine, for one only
+    /// the gateway can reach. The host key is still the far machine's, pinned
+    /// under its own address and port.
+    pub async fn connect_over(
+        cfg: FileTransferConfig,
+        host_key_check: impl HostKeyVerifier,
+        stream: CarrierStream,
+    ) -> Result<Self> {
+        let future: BoxFuture<'static, Result<Self>> = Box::pin(Self::connect_inner(
+            cfg,
+            Arc::new(host_key_check),
+            Some(stream),
+        ));
         future.await
     }
 
     async fn connect_inner(
         cfg: FileTransferConfig,
         verifier: Arc<dyn HostKeyVerifier + Send + Sync + 'static>,
+        over: Option<CarrierStream>,
     ) -> Result<Self> {
-        let mut ssh = connect_and_authenticate(&cfg.ssh, verifier).await?;
+        let mut ssh = match over {
+            Some(stream) => connect_and_authenticate_over(&cfg.ssh, verifier, stream).await?,
+            None => connect_and_authenticate(&cfg.ssh, verifier).await?,
+        };
 
         let sftp = open_sftp_subsystem(&mut ssh).await?;
 

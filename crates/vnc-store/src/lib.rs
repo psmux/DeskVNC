@@ -42,8 +42,9 @@ mod store;
 mod thumbs;
 
 pub use credprofile::{
-    delete_credential_profile, effective_ssh_settings, linked_credential, resolve_host_credentials,
-    save_credential_profile, CredentialKind, CredentialProfile, CREDENTIAL_ACCOUNT_PREFIX,
+    credential_ssh_login, delete_credential_profile, effective_ssh_settings, linked_credential,
+    resolve_host_credentials, save_credential_profile, CredentialKind, CredentialProfile,
+    CredentialSshLogin, CREDENTIAL_ACCOUNT_PREFIX,
 };
 pub use creds::{
     overlay as overlay_credentials, CredentialBackend, CredentialStore, LockedSaveListener,
