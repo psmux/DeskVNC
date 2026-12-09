@@ -8,11 +8,13 @@ import type {
   ProtocolKind,
   QualityPreset,
   ScalingMode,
+  FilesLoginSettings,
   SshTunnelSettings,
 } from "../lib/types";
 import {
   DEFAULT_PORT,
   HOST_PROTOCOLS,
+  blankFilesLogin,
   blankSshTunnel,
   hostProtocol,
   parseSshTunnel,
@@ -89,6 +91,14 @@ export interface HostDraft {
    * is ever read back into the dialog.
    */
   sshPassphrase: string;
+  /**
+   * The Files panel's SSH user on a VNC or RDP host (issue #135), written on
+   * save as `StoredCredentials.sftpUser`. Seeded blank and filled from the
+   * keychain like the other user names; blank keeps what is stored.
+   */
+  sftpUser: string;
+  /** That login's password or key passphrase. Write-only, blank keeps it. */
+  sftpPassword: string;
   wolMac: string | null;
   /**
    * UI-only: this MAC came from discovery, not from the stored profile. Drives
@@ -193,6 +203,8 @@ export function draftFromHost(h: HostProfile | null, prefill?: Partial<HostDraft
     passthrough: h?.passthrough ?? false,
     sshTunnel: parseSshTunnel(h?.sshTunnel),
     sshPassphrase: "",
+    sftpUser: "",
+    sftpPassword: "",
     // Falls through to the prefill so a MAC learned by discovery survives into
     // the draft, both for a brand-new host and for a saved one that has none.
     wolMac: h?.wolMac ?? prefill?.wolMac ?? null,
@@ -341,6 +353,8 @@ export function HostDialog({
       // An import with notes: the settings the notes talk about are in here.
       Boolean(initial.importNotes?.length) ||
       Boolean(initial.sshTunnel?.enabled) ||
+      // A saved Files login is shown, never folded away out of sight.
+      Boolean(initial.sshTunnel?.files) ||
       // A Mac session default other than asking changes what a connection
       // does to the person at that Mac.
       (initial.protocol === "vnc" && initial.macSession !== "ask") ||
@@ -393,6 +407,7 @@ export function HostDialog({
         rdpUser: prev.rdpUser || names.rdpUser || "",
         rdpDomain: prev.rdpDomain || names.rdpDomain || "",
         sshUser: prev.sshUser || names.sshUser || "",
+        sftpUser: prev.sftpUser || names.sftpUser || "",
         rdpBlankSaved: Boolean(names.rdpBlankPassword),
         // A box the person already changed is theirs; otherwise it shows
         // what is saved.
@@ -452,6 +467,9 @@ export function HostDialog({
       // Prefilled, not forced: xrdp on Linux exists, and so does a Mac with
       // an RDP server on it.
       osHint: to === "rdp" && d.osHint === "unknown" ? "windows" : d.osHint,
+      // An SSH login typed before switching to a desktop protocol becomes
+      // that host's Files login rather than vanishing (issue #135).
+      ...carrySshLoginToFiles(d, to, saved),
     });
   };
 
@@ -1132,6 +1150,17 @@ export function HostDialog({
                   passphrase={d.sshPassphrase}
                   onChange={(sshTunnel) => set({ sshTunnel })}
                   onPassphrase={(sshPassphrase) => set({ sshPassphrase })}
+                />
+              ) : null}
+              {d.protocol === "vnc" || isRdp ? (
+                <FilesLoginSection
+                  tunnel={d.sshTunnel}
+                  user={d.sftpUser}
+                  password={d.sftpPassword}
+                  credentials={saved}
+                  onChange={(sshTunnel) => set({ sshTunnel })}
+                  onUser={(sftpUser) => set({ sftpUser })}
+                  onPassword={(sftpPassword) => set({ sftpPassword })}
                 />
               ) : null}
             </div>
@@ -1967,6 +1996,219 @@ function Check({
  * host (the same one the Files panel uses), `agent` asks the running
  * ssh-agent, and `key-file` names a key on disk.
  */
+/**
+ * What switching a draft from SSH to VNC or RDP keeps of its SSH login, as
+ * the new host's Files login (issue #135). Before this the login simply
+ * disappeared with the SSH fields, and a VNC host had nowhere to say how its
+ * file transfer signs in. Only a login somebody actually entered is carried,
+ * and never over a Files login the draft already has. Exported for tests.
+ */
+export function carrySshLoginToFiles(
+  d: HostDraft,
+  to: ProtocolKind,
+  saved: SavedCredential[],
+): Partial<HostDraft> {
+  if (d.protocol !== "ssh" || (to !== "vnc" && to !== "rdp")) return {};
+  if (d.sshTunnel?.files) return {};
+  const ssh = d.ssh ?? blankSshSettings();
+  const linked = d.credentialId ? saved.find((c) => c.id === d.credentialId) : undefined;
+  const keyFile = ssh.auth === "key-file" && Boolean(ssh.keyPath);
+  if (!d.sshUser.trim() && !d.password && !keyFile && !linked) return {};
+  const files: FilesLoginSettings = {
+    port: d.port !== 22 ? d.port : null,
+    auth: ssh.auth,
+    keyPath: ssh.auth === "key-file" ? ssh.keyPath : null,
+    credentialId: linked ? linked.id : null,
+  };
+  const patch: Partial<HostDraft> = {
+    sshTunnel: { ...(d.sshTunnel ?? blankSshTunnel()), files },
+    sftpUser: d.sshUser,
+    sftpPassword: d.password,
+    // The password box now means the desktop's own password.
+    password: "",
+  };
+  // A key credential cannot sign in to a desktop; it stays as the Files
+  // login's instead of turning into a stale link.
+  if (linked && !credentialFits(linked, to)) patch.credentialId = null;
+  return patch;
+}
+
+/** The sign in choices for a Files login, with a saved credential last. */
+type FilesSignIn = FilesLoginSettings["auth"] | "credential";
+
+/**
+ * How the Files panel signs in to a VNC or RDP host over SSH (issue #135).
+ * Inside Advanced, beside the tunnel; when the tunnel goes through another
+ * machine, file transfer goes through it too.
+ */
+function FilesLoginSection({
+  tunnel,
+  user,
+  password,
+  credentials,
+  onChange,
+  onUser,
+  onPassword,
+}: {
+  tunnel: SshTunnelSettings | null;
+  user: string;
+  password: string;
+  credentials: SavedCredential[];
+  onChange: (tunnel: SshTunnelSettings) => void;
+  onUser: (user: string) => void;
+  onPassword: (password: string) => void;
+}): ReactNode {
+  const t = useT();
+  const inFile = useKeptInFile();
+  const tun = tunnel ?? blankSshTunnel();
+  const files = tun.files;
+  const patch = (p: Partial<FilesLoginSettings>): void =>
+    onChange({ ...tun, files: { ...(files ?? blankFilesLogin()), ...p } });
+  const offered = credentialsFor(credentials, "ssh");
+  const choice: FilesSignIn = files?.credentialId ? "credential" : (files?.auth ?? "password");
+  const choices: ReadonlyArray<[FilesSignIn, string]> = [
+    ["password", t("Password")],
+    ["key-file", t("Key file")],
+    ["agent", t("SSH agent")],
+    ["credential", t("Saved credential")],
+  ];
+  const viaGateway = tun.enabled && tun.host.trim() !== "";
+
+  return (
+    <div className="space-y-4 rounded-md border border-subtle p-3">
+      <label className="flex items-start gap-2.5 text-sm text-primary">
+        <input
+          type="checkbox"
+          className="mt-0.5 accent-(--accent)"
+          checked={Boolean(files)}
+          onChange={(e) =>
+            onChange({ ...tun, files: e.target.checked ? blankFilesLogin() : null })
+          }
+        />
+        <span>
+          {t("SSH login for file transfer")}
+          <span className="block text-xs text-tertiary">
+            {t(
+              "How the Files panel signs in to this computer over SSH. Without one it asks when you open it.",
+            )}
+            {viaGateway
+              ? ` ${t("File transfer goes through the SSH tunnel's server, like the connection itself.")}`
+              : null}
+          </span>
+        </span>
+      </label>
+      {files ? (
+        <>
+          <Field label={t("Sign in with")}>
+            <div
+              className="flex gap-1 rounded-md border border-subtle p-0.5"
+              role="radiogroup"
+              aria-label={t("File transfer sign in")}
+            >
+              {choices.map(([kind, label]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  role="radio"
+                  aria-checked={choice === kind}
+                  className={classNames(
+                    "flex-1 rounded-sm px-2 py-1.5 text-sm",
+                    choice === kind
+                      ? "bg-accent/12 font-medium text-accent"
+                      : "text-secondary hover:text-primary",
+                  )}
+                  onClick={() =>
+                    kind === "credential"
+                      ? patch({ credentialId: files.credentialId ?? offered[0]?.id ?? null })
+                      : patch({ auth: kind, credentialId: null })
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </Field>
+          {choice === "credential" ? (
+            <Field
+              label={t("Credential")}
+              hint={
+                offered.length === 0
+                  ? t("No saved credential yet. Add one from the Credential picker above, or pick another way to sign in.")
+                  : undefined
+              }
+            >
+              <Select
+                aria-label={t("File transfer credential")}
+                value={files.credentialId ?? ""}
+                onChange={(e) => patch({ credentialId: e.target.value || null })}
+              >
+                <option value="">{t("None")}</option>
+                {offered.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {credentialLabel(c)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          ) : (
+            <div className="grid grid-cols-[1fr_120px] gap-3">
+              <Field label={t("User")} hint={t("Leave blank to use your local username")}>
+                <input
+                  className="field mono"
+                  aria-label={t("File transfer user")}
+                  value={user}
+                  placeholder={t("Same as this computer")}
+                  spellCheck={false}
+                  autoComplete="off"
+                  onChange={(e) => onUser(e.target.value)}
+                />
+              </Field>
+              <Field label={t("SSH port")}>
+                <input
+                  className="field mono"
+                  type="number"
+                  aria-label={t("File transfer SSH port")}
+                  min={1}
+                  max={65535}
+                  value={files.port ?? ""}
+                  placeholder="22"
+                  onChange={(e) => {
+                    const port = parseInt(e.target.value, 10);
+                    patch({ port: port >= 1 && port <= 65535 ? port : null });
+                  }}
+                />
+              </Field>
+            </div>
+          )}
+          {choice === "key-file" ? (
+            <KeyFileField value={files.keyPath} onChange={(keyPath) => patch({ keyPath })} />
+          ) : null}
+          {choice === "password" || choice === "key-file" ? (
+            <Field
+              label={choice === "key-file" ? t("Key passphrase") : t("SSH password")}
+              hint={
+                inFile
+                  ? t("Stored in DeskVNC's encrypted file. Leave blank to keep what is already saved.")
+                  : t("Stored in your system keychain. Leave blank to keep what is already saved.")
+              }
+            >
+              <input
+                className="field"
+                type="password"
+                aria-label={t("File transfer password")}
+                value={password}
+                placeholder={t("Optional")}
+                autoComplete="off"
+                onChange={(e) => onPassword(e.target.value)}
+              />
+            </Field>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function SshTunnelSection({
   tunnel,
   passphrase,

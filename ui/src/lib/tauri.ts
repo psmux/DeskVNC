@@ -412,7 +412,21 @@ export interface LocalEntry {
 export type FilesConnectOutcome =
   | { status: "connected"; host: string; port: number; username: string; home: string }
   | { status: "host-key-prompt"; host: string; port: number; keyType: string; fingerprint: string }
-  | { status: "host-key-changed"; host: string; port: number; expected: string; actual: string };
+  | { status: "host-key-changed"; host: string; port: number; expected: string; actual: string }
+  /**
+   * Issue #135: nothing is saved that signs in (or the saved login was
+   * refused). Ask for a user name and password, then call `filesConnect`
+   * again with `password` set and, if ticked, `remember`.
+   */
+  | {
+      status: "login-needed";
+      host: string;
+      port: number;
+      username: string;
+      reason: "none-saved" | "refused";
+      detail: string;
+      canRemember: boolean;
+    };
 
 export interface FilesStatus {
   connected: boolean;
@@ -437,6 +451,10 @@ export interface FilesConnectConfig {
   profileId?: string | null;
   defaultRemoteDir?: string | null;
   conflict?: "resume" | "skip" | "overwrite" | "rename";
+  /** Typed into the panel's login form after `login-needed`. JS to Rust only. */
+  password?: string;
+  /** Save that typed login for the host once it works. */
+  remember?: boolean;
 }
 
 /**
@@ -784,6 +802,9 @@ export interface SavedUserNames {
   rdpUser: string | null;
   rdpDomain: string | null;
   sshUser: string | null;
+  /** The Files panel's SSH user on a VNC or RDP host (issue #135). Absent
+   *  from an older shell. */
+  sftpUser?: string | null;
   /** The saved RDP password is the explicit blank of issue #124. Absent from
    *  a shell older than that, which reads as false. */
   rdpBlankPassword?: boolean;
