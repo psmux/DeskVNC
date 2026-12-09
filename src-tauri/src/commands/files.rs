@@ -476,7 +476,7 @@ pub async fn files_connect(
         None => None,
     };
     let through = via.as_ref().map(|(tunnel, _)| tunnel);
-    let gateway = via.as_ref().map(|(_, name)| name.as_str());
+    let gateway: Option<String> = via.as_ref().map(|(_, name)| name.clone());
 
     let pins = state.host_keys.clone();
     let attempt = match open_sftp(cfg.clone(), pins.clone(), through).await {
@@ -543,7 +543,7 @@ pub async fn files_connect(
                 &e,
                 &config.host,
                 config.port,
-                gateway,
+                gateway.as_deref(),
             ))
         }
     };
@@ -575,7 +575,7 @@ pub async fn files_connect(
         .lock()
         .insert(session_id.clone(), entry.clone());
 
-    tracing::info!(session = %session_id, endpoint = %format!("{}:{}", config.host, config.port), through = gateway.unwrap_or("direct"), "sftp sidecar ready");
+    tracing::info!(session = %session_id, endpoint = %format!("{}:{}", config.host, config.port), through = gateway.as_deref().unwrap_or("direct"), "sftp sidecar ready");
     Ok(ConnectOutcome::Connected {
         host: entry.sftp.host().to_string(),
         port: entry.sftp.port(),
