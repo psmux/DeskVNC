@@ -3490,7 +3490,9 @@ mod answer_tests {
         assert!(answer(&mut rx, Some(since)).await.unwrap());
         assert_eq!(*rx.borrow_and_update(), 5);
         let from = tokio::time::Instant::now();
-        let error = answer(&mut rx, Some(tokio::time::Instant::now().into_std())).await.unwrap_err();
+        let error = answer(&mut rx, Some(tokio::time::Instant::now().into_std()))
+            .await
+            .unwrap_err();
         assert!(format!("{error:#}").contains("stopped saying"), "{error:#}");
         let waited = from.elapsed();
         assert!(
@@ -3518,7 +3520,11 @@ mod answer_tests {
     async fn a_closed_channel_is_the_session_ending() {
         let (tx, mut rx) = watch::channel(0u64);
         drop(tx);
-        assert!(!answer(&mut rx, Some(tokio::time::Instant::now().into_std())).await.unwrap());
+        assert!(
+            !answer(&mut rx, Some(tokio::time::Instant::now().into_std()))
+                .await
+                .unwrap()
+        );
     }
 }
 
