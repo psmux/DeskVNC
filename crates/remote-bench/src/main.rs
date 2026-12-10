@@ -13,6 +13,8 @@
 //! remote-bench run --proto vnc --target 10.0.0.9:5900 [--password p]
 //! remote-bench run --proto rdp --target 10.0.0.9:3389 --user u --password p
 //! remote-bench run --proto boundary --target <invitation>|@host-output.log
+//! # --listen 127.0.0.1 for a stage on this machine, which no firewall
+//! # asks about; the stage then dials 127.0.0.1:47800.
 //!
 //! # Someone else's client, full screen on DISPLAY, read off that display.
 //! DISPLAY=:20 remote-bench run --proto local --as rdp --client "FreeRDP 3.15"
@@ -159,7 +161,8 @@ async fn main() -> Result<()> {
                 .unwrap_or(47800);
             // Listen before connecting: over RDP to xrdp, the stage only
             // starts once the login the bench makes creates the desktop.
-            let listener = stage::Link::listen(port).await?;
+            let bind = arg(&args, "--listen").unwrap_or_else(|| "0.0.0.0".into());
+            let listener = stage::Link::listen(&bind, port).await?;
             let link = async move {
                 Ok(stage::Stage::Linked(
                     stage::Link::accept(listener, Duration::from_secs(120)).await?,
