@@ -979,6 +979,44 @@ async fn within<T>(limit: Duration, future: impl Future<Output = T>, why: &str) 
         .await
         .map_err(|_| anyhow!("{why}"))
 }
+/// How long a helper may say nothing before the host takes it as gone. It
+/// pings every second.
+const HELPER_SILENCE: Duration = Duration::from_secs(5);
+/// How often [`awake_within`] looks at the clock.
+const AWAKE_TICK: Duration = Duration::from_millis(250);
+/// [`within`], counting only the time this side was running to see an
+/// answer. A machine short of processor time can leave a whole process
+/// unscheduled for seconds: on a busy four core laptop the host's own
+/// encodes of a few typed keys took 1 to 2.5 s and its input waited 3 s.
+/// The helper's pings arrived meanwhile and sat unread. When the host ran
+/// again, the five second timer had run out and was seen before the network
+/// task had read them, and a session over a healthy link ended with "Helper
+/// stopped responding". Here each look at the clock counts at most two
+/// ticks, however long this side was away, so the pings that came while it
+/// was are read before silence is called.
+async fn awake_within<T>(
+    limit: Duration,
+    future: impl Future<Output = T>,
+    why: &str,
+) -> Result<T> {
+    tokio::pin!(future);
+    let mut silent = Duration::ZERO;
+    let mut last = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            biased;
+            value = &mut future => return Ok(value),
+            _ = tokio::time::sleep(AWAKE_TICK) => {
+                let now = tokio::time::Instant::now();
+                silent += (now - last).min(AWAKE_TICK * 2);
+                last = now;
+                if silent >= limit {
+                    bail!("{why}");
+                }
+            }
+        }
+    }
+}
 /// How long the person has to answer a helper before it is told nobody did.
 const APPROVAL_WAIT: Duration = Duration::from_secs(60);
 /// How long a new connection has to say hello before it is dropped.
@@ -1270,8 +1308,8 @@ where
     let control_tx = worker.control_tx.clone();
     let read_input = async {
         loop {
-            let length = within(
-                Duration::from_secs(5),
+            let length = awake_within(
+                HELPER_SILENCE,
                 wire::read_length(&mut recv),
                 "Helper stopped responding",
             )
@@ -3358,6 +3396,74 @@ mod relay_tests {
         assert_eq!(computer_label("\u{1b}[2J".into()), Some("[2J".into()));
         assert_eq!(computer_label(" \t ".into()), None);
         assert_eq!(computer_label("x".repeat(200)).unwrap().len(), 80);
+    }
+
+    /// A host whose whole process stalls longer than the limit, while the
+    /// helper's answer arrives and waits for the task that reads the network
+    /// to hand it on. Returns whether the wait got the answer.
+    fn stalled_host(awake: bool) -> bool {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (arrived, network) = tokio::sync::oneshot::channel::<()>();
+            let (handed, answer) = tokio::sync::oneshot::channel::<()>();
+            // The network task: the answer is read and handed on a few
+            // turns after it arrives, as a QUIC stream's is.
+            tokio::spawn(async move {
+                let _ = network.await;
+                for _ in 0..3 {
+                    tokio::task::yield_now().await;
+                }
+                let _ = handed.send(());
+            });
+            let limit = Duration::from_secs(1);
+            let why = "Helper stopped responding";
+            let waiting = tokio::spawn(async move {
+                if awake {
+                    awake_within(limit, answer, why).await.is_ok()
+                } else {
+                    within(limit, answer, why).await.is_ok()
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            // The answer arrives while the only thread is held for 1.5 s,
+            // longer than the whole limit.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let _ = arrived.send(());
+            });
+            std::thread::sleep(Duration::from_millis(1500));
+            waiting.await.unwrap()
+        })
+    }
+
+    /// The intermittent "Helper stopped responding" on a busy laptop: a
+    /// stall of the host itself counted as the helper's silence.
+    #[test]
+    fn a_stall_of_the_host_is_not_the_helpers_silence() {
+        assert!(!stalled_host(false), "the plain timeout should show the fault");
+        assert!(stalled_host(true), "the stall counted as silence");
+    }
+
+    /// With nothing coming, silence is still called on time.
+    #[tokio::test]
+    async fn silence_is_still_called_on_time() {
+        let started = std::time::Instant::now();
+        let late = awake_within(
+            Duration::from_secs(1),
+            std::future::pending::<()>(),
+            "Helper stopped responding",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(format!("{late:#}"), "Helper stopped responding");
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_millis(1600),
+            "{took:?}"
+        );
     }
 
     #[tokio::test]
