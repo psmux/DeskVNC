@@ -1142,10 +1142,11 @@ impl NativeDesktop {
             return;
         };
         let away = shared.away.load(std::sync::atomic::Ordering::Acquire);
-        if self.screen.away && !away {
-            if let Some(link) = self.screen.link.as_mut() {
-                link.leave();
-            }
+        if self.screen.away
+            && !away
+            && let Some(link) = self.screen.link.as_mut()
+        {
+            link.leave();
         }
         self.screen.away = away;
     }
