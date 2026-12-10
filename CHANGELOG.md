@@ -38,8 +38,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   copy shows the secure desktop to a helper who is allowed to see it and
   types there for them, the helper is told when the secure desktop has the
   input, and the last picture stays up while the new desktop is drawn,
-  rather than a black one. A helper who is not allowed keeps the last picture of the person's
-  desktop and is told why their input goes nowhere.
+  rather than a black one. A helper who is not allowed keeps the last
+  picture of the person's desktop and is told why their input goes nowhere.
 * DeskVNC Support: one screen for unattended access that lists everything a
   helper may do, each with a checkbox, a plain description and Select all:
   control, the lock screen, sign in screen and UAC prompts, windows that run
