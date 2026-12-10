@@ -38,6 +38,7 @@ export const TRANSLATED = [
   "components/TabStrip.tsx",
   "components/Sidebar.tsx",
   "components/GroupTagDialogs.tsx",
+  "components/ForgetPassword.tsx",
   "hooks/useGroupTagEditing.tsx",
   "components/HostTile.tsx",
   "components/ScanButton.tsx",

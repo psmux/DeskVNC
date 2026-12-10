@@ -62,6 +62,7 @@ import { IconChevronDown, IconChevronRight } from "./icons";
 import { classNames } from "../lib/util";
 import { t, useT } from "../i18n";
 import { useKeptInFile } from "../lib/credentialStore";
+import { ForgetPasswordInline } from "./ForgetPassword";
 
 export interface HostDraft {
   id?: string;
@@ -321,12 +322,19 @@ export function HostDialog({
   tags,
   onSave,
   onClose,
+  onForgetPassword,
 }: {
   draft: HostDraft;
   groups: HostGroup[];
   tags: HostTag[];
   onSave: (draft: HostDraft) => void;
   onClose: () => void;
+  /**
+   * Drop what the saved host keeps for itself (`delete_password`), at once
+   * rather than on Save, after the person confirms it in place. Throws when
+   * the store could not. Absent, the editor offers no such control.
+   */
+  onForgetPassword?: (hostId: string) => Promise<void>;
 }): ReactNode {
   const t = useT();
   const inFile = useKeptInFile();
@@ -352,6 +360,9 @@ export function HostDialog({
   // remember it exists.
   const [security, setSecurity] = useState(() => securityIsOn(initial));
   const [touched, setTouched] = useState(false);
+  // Set once the host's own saved secrets were forgotten from here, so the
+  // editor can say so where the button was.
+  const [forgotten, setForgotten] = useState(false);
 
   const set = (patch: Partial<HostDraft>): void => setD((prev) => ({ ...prev, ...patch }));
 
@@ -435,6 +446,29 @@ export function HostDialog({
   // Asked only for a credential kept in a password manager, to say when
   // that password manager was removed.
   const addedProviders = useAddedProviderIds(Boolean(linked?.vault));
+  const hostId = d.id;
+  const forget =
+    hostId && onForgetPassword
+      ? async (): Promise<void> => {
+          await onForgetPassword(hostId);
+          // The names in the boxes came from the entry just removed; left
+          // there, Save would write them straight back.
+          setD((prev) => ({
+            ...prev,
+            hasPassword: false,
+            password: "",
+            vncUser: "",
+            rdpUser: "",
+            rdpDomain: "",
+            sshUser: "",
+            rdgPassword: "",
+            sshPassphrase: "",
+            rdpNoPassword: false,
+            rdpBlankSaved: false,
+          }));
+          setForgotten(true);
+        }
+      : null;
 
   /**
    * Switching protocol reorganises the form, so it also has to move the port,
@@ -650,6 +684,25 @@ export function HostDialog({
               ))}
               <option value={NEW_CREDENTIAL}>{t("New saved credential…")}</option>
             </Select>
+            {/*
+              Forgetting a password here could only mean this host's own,
+              which a linked host is not using. What such a host can give up
+              is the link, and the credential stays for the others.
+            */}
+            {linked ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-secondary">
+                <button
+                  type="button"
+                  className="btn-secondary !py-1 text-xs"
+                  onClick={() => set({ credentialId: null })}
+                >
+                  {t("Stop using the saved credential")}
+                </button>
+                <span>
+                  {t("{name} stays saved for other hosts. This host then signs in with what it keeps itself.", { name: linked.name })}
+                </span>
+              </div>
+            ) : null}
           </Field>
         ) : null}
 
@@ -873,6 +926,13 @@ export function HostDialog({
               </span>
             </span>
           </label>
+        ) : null}
+        {forget && d.hasPassword ? (
+          <ForgetPasswordInline inFile={inFile} onForget={forget} />
+        ) : forgotten ? (
+          <p role="status" className="text-xs text-secondary">
+            {t("Saved password forgotten. You will be asked for it when you next connect.")}
+          </p>
         ) : null}
           </>
         )}

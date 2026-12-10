@@ -562,7 +562,10 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
 
   const deletePassword = useCallback(
     async (hostId: string): Promise<void> => {
-      await safeInvoke("delete_password", { hostId }, null);
+      // mustInvoke, not safeInvoke: the person asked for the password to go,
+      // and a store that could not drop it (locked, say) must say so rather
+      // than let the key icon go out while the secret stays.
+      if (inTauri()) await mustInvoke("delete_password", { hostId });
       setHosts((prev) => prev.map((h) => (h.id === hostId ? { ...h, hasPassword: false } : h)));
     },
     [],
