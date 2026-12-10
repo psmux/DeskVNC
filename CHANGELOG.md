@@ -90,8 +90,9 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   and the library's right click menu has the same item. Before, the only way
   to remove a saved password was to delete the host. Both ask first and say
   what goes: the host's own passwords (VNC, Remote Desktop and its gateway,
-  SSH, Boundary unattended) and any key passphrase. The user names and the
-  domain stay saved, so the next connection asks for the password only. The
+  SSH, file transfer, Boundary unattended) and any key passphrase. The user
+  names and the domain stay saved, so the next connection asks for the
+  password only. The
   key icon goes out at once. If the store cannot do it (a locked encrypted
   file, say) the editor and the library say so instead of pretending it
   worked.
