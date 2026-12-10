@@ -17,11 +17,6 @@ use boundary_session::{
 };
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
-use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Variant::VARIANT;
@@ -54,8 +49,6 @@ pub struct MediaFoundation {
     name: String,
     started: Instant,
     nv12: Vec<u8>,
-    /// Where pictures go to an encoder that takes them only on the GPU.
-    gpu: Option<Gpu>,
 }
 // SAFETY: the encoder lives in the multithreaded apartment, where its
 // interfaces may be called from any thread; `&mut self` keeps it to one at
@@ -191,20 +184,23 @@ impl MediaFoundation {
             input.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
             input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
             input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            let mut gpu = None;
-            if let Err(plain) = set_input(&transform, &input, size, rate) {
-                // NVIDIA's encoder takes pictures only on the GPU: it refused
-                // every NV12 type until it was given a D3D11 device.
-                let made = Gpu::new(&transform, w, h).with_context(|| {
-                    format!("{name}: the NV12 input type: {plain:#}; a D3D11 device for it")
-                })?;
-                transform.SetOutputType(0, &out, 0).with_context(|| {
-                    format!("{name}: the H.264 output type with a D3D11 device")
-                })?;
-                set_input(&transform, &input, size, rate).with_context(|| {
-                    format!("{name}: the NV12 input type: {plain:#}; with a D3D11 device")
-                })?;
-                gpu = Some(made);
+            if let Err(error) = transform.SetInputType(0, &input, 0) {
+                // Some encoders take only an input type they offered
+                // themselves: take their NV12 one and give it the size.
+                let offered = (0..64)
+                    .map_while(|i| transform.GetInputAvailableType(0, i).ok())
+                    .find(|t| {
+                        t.GetGUID(&MF_MT_SUBTYPE)
+                            .is_ok_and(|g| g == MFVideoFormat_NV12)
+                    })
+                    .with_context(|| format!("{name}: the NV12 input type: {error}"))?;
+                offered.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
+                offered.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
+                offered.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
+                offered.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                transform
+                    .SetInputType(0, &offered, 0)
+                    .with_context(|| format!("{name}: the NV12 input type it offered"))?;
             }
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
@@ -223,7 +219,6 @@ impl MediaFoundation {
                 name: format!("Media Foundation ({name})"),
                 started: Instant::now(),
                 nv12: Vec::new(),
-                gpu,
             })
         }
     }
@@ -360,20 +355,14 @@ impl VideoEncoder for MediaFoundation {
         // SAFETY: Media Foundation calls as documented; the buffer is locked
         // while it is written and holds `nv12.len()` bytes.
         unsafe {
-            let sample = match self.gpu.as_mut() {
-                Some(gpu) => gpu.sample(&self.nv12, w, h)?,
-                None => {
-                    let buffer = MFCreateMemoryBuffer(self.nv12.len() as u32)?;
-                    let mut data = std::ptr::null_mut();
-                    buffer.Lock(&mut data, None, None)?;
-                    std::ptr::copy_nonoverlapping(self.nv12.as_ptr(), data, self.nv12.len());
-                    buffer.Unlock()?;
-                    buffer.SetCurrentLength(self.nv12.len() as u32)?;
-                    let sample = MFCreateSample()?;
-                    sample.AddBuffer(&buffer)?;
-                    sample
-                }
-            };
+            let buffer = MFCreateMemoryBuffer(self.nv12.len() as u32)?;
+            let mut data = std::ptr::null_mut();
+            buffer.Lock(&mut data, None, None)?;
+            std::ptr::copy_nonoverlapping(self.nv12.as_ptr(), data, self.nv12.len());
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(self.nv12.len() as u32)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
             // Media Foundation counts time in hundreds of nanoseconds.
             sample.SetSampleTime((self.started.elapsed().as_nanos() / 100) as i64)?;
             sample.SetSampleDuration(333_333)?;
@@ -419,158 +408,6 @@ impl VideoEncoder for MediaFoundation {
                     }
                 }
             }
-        }
-    }
-}
-
-/// Set `input`, or failing that the encoder's own NV12 type with the size
-/// and rate of `input`: some encoders take only a type they offered.
-unsafe fn set_input(
-    transform: &IMFTransform,
-    input: &IMFMediaType,
-    size: u64,
-    rate: u64,
-) -> Result<()> {
-    // SAFETY: Media Foundation calls on live interfaces.
-    unsafe {
-        let Err(error) = transform.SetInputType(0, input, 0) else {
-            return Ok(());
-        };
-        let offered = (0..64)
-            .map_while(|i| transform.GetInputAvailableType(0, i).ok())
-            .find(|t| {
-                t.GetGUID(&MF_MT_SUBTYPE)
-                    .is_ok_and(|g| g == MFVideoFormat_NV12)
-            })
-            .with_context(|| format!("it offers no NV12 type and refused ours: {error}"))?;
-        offered.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
-        offered.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
-        offered.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
-        offered.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-        transform
-            .SetInputType(0, &offered, 0)
-            .with_context(|| format!("it refused ours ({error}) and its own"))?;
-        Ok(())
-    }
-}
-
-/// How many pictures may be with a GPU encoder at once, each in a texture
-/// of its own so a picture is never written while it is read.
-const GPU_PICTURES: usize = 4;
-
-/// A D3D11 device shared with an encoder through a DXGI device manager,
-/// and NV12 textures to hand it pictures in, used in turn.
-struct Gpu {
-    _manager: IMFDXGIDeviceManager,
-    context: ID3D11DeviceContext,
-    staging: ID3D11Texture2D,
-    textures: Vec<ID3D11Texture2D>,
-    next: usize,
-}
-
-impl Gpu {
-    unsafe fn new(transform: &IMFTransform, w: u32, h: u32) -> Result<Self> {
-        // SAFETY: D3D11 and Media Foundation calls as documented; every
-        // interface returned is reference counted by the bindings.
-        unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-            let adapter = factory.EnumAdapters1(0)?;
-            let (mut device, mut context) = (None, None);
-            D3D11CreateDevice(
-                &adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
-            let device: ID3D11Device = device.context("No D3D11 device")?;
-            let context: ID3D11DeviceContext = context.context("No D3D11 context")?;
-            // The encoder uses the device from threads of its own.
-            if let Ok(threads) = device.cast::<ID3D11Multithread>() {
-                let _ = threads.SetMultithreadProtected(true);
-            }
-            let mut token = 0u32;
-            let mut manager = None;
-            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-            let manager: IMFDXGIDeviceManager = manager.context("No DXGI device manager")?;
-            manager.ResetDevice(&device, token)?;
-            transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
-            let mut desc = D3D11_TEXTURE2D_DESC {
-                Width: w,
-                Height: h,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_NV12,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
-                MiscFlags: 0,
-            };
-            let make = |desc: &D3D11_TEXTURE2D_DESC| -> Result<ID3D11Texture2D> {
-                let mut texture = None;
-                device.CreateTexture2D(desc, None, Some(&mut texture))?;
-                texture.context("No texture")
-            };
-            let staging = make(&desc)?;
-            desc.Usage = D3D11_USAGE_DEFAULT;
-            desc.CPUAccessFlags = 0;
-            desc.BindFlags = D3D11_BIND_VIDEO_ENCODER.0 as u32;
-            let textures = match (0..GPU_PICTURES)
-                .map(|_| make(&desc))
-                .collect::<Result<Vec<_>>>()
-            {
-                Ok(textures) => textures,
-                // A driver from before textures were bound to the encoder.
-                Err(_) => {
-                    desc.BindFlags = 0;
-                    (0..GPU_PICTURES)
-                        .map(|_| make(&desc))
-                        .collect::<Result<Vec<_>>>()?
-                }
-            };
-            Ok(Self {
-                _manager: manager,
-                context,
-                staging,
-                textures,
-                next: 0,
-            })
-        }
-    }
-
-    /// A sample holding the NV12 picture `nv12`, `w` by `h`, in the next
-    /// texture.
-    unsafe fn sample(&mut self, nv12: &[u8], w: u32, h: u32) -> Result<IMFSample> {
-        let texture = &self.textures[self.next];
-        self.next = (self.next + 1) % self.textures.len();
-        let (w, h) = (w as usize, h as usize);
-        // SAFETY: the staging texture is mapped for writing and holds
-        // RowPitch bytes for each of its h rows of luma and h / 2 of chroma.
-        unsafe {
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context
-                .Map(&self.staging, 0, D3D11_MAP_WRITE, 0, Some(&mut mapped))?;
-            let pitch = mapped.RowPitch as usize;
-            let out = std::slice::from_raw_parts_mut(mapped.pData as *mut u8, pitch * (h + h / 2));
-            for (row, line) in nv12.chunks_exact(w).take(h + h / 2).enumerate() {
-                out[row * pitch..row * pitch + w].copy_from_slice(line);
-            }
-            self.context.Unmap(&self.staging, 0);
-            self.context.CopyResource(texture, &self.staging);
-            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)?;
-            let length = buffer.cast::<IMF2DBuffer>()?.GetContiguousLength()?;
-            buffer.SetCurrentLength(length)?;
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(&buffer)?;
-            Ok(sample)
         }
     }
 }
