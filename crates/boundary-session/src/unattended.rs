@@ -1576,6 +1576,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_computer_set_up_with_0_36_16_keeps_its_pairing_and_password() {
+        // The settings exactly as 0.36.16 wrote them: a password and one
+        // paired helper, with no permission lists anywhere. Its password
+        // hash is made the same way then and now.
+        let id = SecretKey::generate().public().to_string();
+        let mut hashed = Access::default();
+        hashed.set_password(Some("correct horse battery")).unwrap();
+        let hash = hashed.password.clone().unwrap();
+        let saved = format!(
+            r#"{{"enabled":true,"helpers":[{{"id":"{id}","name":"Front desk","control":true,"tools":true,"clipboard":true,"added":1765300000}}],"password":"{hash}"}}"#
+        );
+        let access: Access = serde_json::from_str(&saved).unwrap();
+        assert!(access.enabled && access.has_password());
+        // The one time notice about the password's list is due.
+        assert!(!access.password_chosen());
+        let throttle = tokio::sync::Mutex::new(Throttle::default());
+        // The paired helper comes back without the password, with what it
+        // could do before: control, tools, the clipboard, and the lock
+        // screen, elevated windows and sound it was never kept from.
+        let Decision::Grant(paired) = authorize(&access, &id, None, &throttle).await else {
+            panic!("the paired helper was not let in");
+        };
+        let p = paired.permissions;
+        assert!(!paired.by_password);
+        assert!(p.control && p.tools && p.clipboard);
+        assert!(p.secure_desktop && p.elevated && p.sound && !p.system_tools);
+        // The password still works, and gives what it gave before until the
+        // person opens the new list.
+        let stranger = SecretKey::generate().public().to_string();
+        let got = authorize(&access, &stranger, Some("correct horse battery"), &throttle).await;
+        assert_eq!(
+            got,
+            Decision::Grant(Granted {
+                permissions: Permissions::password_before(),
+                by_password: true,
+            })
+        );
+        let got = authorize(&access, &stranger, Some("wrong horse battery"), &throttle).await;
+        assert!(matches!(got, Decision::Refuse(_)));
+        // Saved again by this version, nothing is lost or newly chosen.
+        let back: Access = serde_json::from_slice(&serde_json::to_vec(&access).unwrap()).unwrap();
+        assert_eq!(back.helpers.len(), 1);
+        assert_eq!(back.helpers[0].permissions(), access.helpers[0].permissions());
+        assert!(back.has_password() && !back.password_chosen());
+    }
+
+    #[tokio::test]
     async fn a_paired_helper_gets_its_own_list() {
         let id = SecretKey::generate().public().to_string();
         let mut access = Access {
