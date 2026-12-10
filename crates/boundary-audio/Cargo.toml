@@ -1,0 +1,35 @@
+[package]
+name = "boundary-audio"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+rust-version = "1.95"
+description = "Sound for Boundary sessions: capture of what a computer plays, Opus, a jitter buffer and playback"
+
+[dependencies]
+anyhow.workspace = true
+# Opus, with libopus built from its own source by cmake, so no system
+# library is needed on Windows, macOS or Linux.
+opus = "0.4"
+
+# Speakers on Windows and macOS, and on Windows the loopback of the default
+# output device, which is what the computer plays. Not on Linux, where cpal
+# needs the ALSA headers the builds do not install yet.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal = "0.18"
+boundary-session.workspace = true
+
+# What a Mac plays, through ScreenCaptureKit (macOS 13 and later).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3.2"
+objc2-core-media = "0.3.2"
+objc2-screen-capture-kit = "0.3.2"
+dispatch2 = "0.3"
+block2 = "0.6"
+libc = "0.2"
+
+# The examples that measure sound host a real session with the real screen.
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+boundary-platform.workspace = true
+tokio.workspace = true

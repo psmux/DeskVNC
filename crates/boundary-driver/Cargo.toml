@@ -15,6 +15,10 @@ parking_lot.workspace = true
 uuid.workspace = true
 tracing.workspace = true
 
+# Sound, played where this helper runs. Not on Linux yet, nor on phones.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+boundary-audio.workspace = true
+
 [dev-dependencies]
 iroh = "1.2"
 serde_json.workspace = true

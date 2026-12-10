@@ -39,6 +39,14 @@ pub fn install(app: &AppHandle, data_dir: &std::path::Path) {
         }));
 }
 
+/// Play a support session's sound here, or mute it. Every session starts
+/// muted, and while muted the computer captures and sends no sound at all.
+/// False when there is no such Boundary session.
+#[tauri::command]
+pub fn boundary_sound(state: State<'_, AppState>, session_id: String, on: bool) -> bool {
+    state.protocols.boundary.set_sound(&session_id, on)
+}
+
 /// The app setting behind Preferences, Network, Never use relays. Off
 /// unless it was turned on.
 pub const NEVER_RELAY_KEY: &str = "boundary_never_relay";

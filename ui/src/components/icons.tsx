@@ -203,3 +203,11 @@ export const IconStop = (p: IconProps): ReactNode => (
 export const IconAgent = (p: IconProps): ReactNode => (
   <Icon {...p}><rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 4v4" /><path d="M12 3h.01" /><path d="M9 13h.01" /><path d="M15 13h.01" /><path d="M9.5 17h5" /></Icon>
 );
+/** A speaker, for a session's sound. */
+export const IconVolume = (p: IconProps): ReactNode => (
+  <Icon {...p}><path d="M11 5 6 9H3v6h3l5 4V5Z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 5.5a9 9 0 0 1 0 13" /></Icon>
+);
+/** A speaker with a cross, for a session that is muted. */
+export const IconVolumeOff = (p: IconProps): ReactNode => (
+  <Icon {...p}><path d="M11 5 6 9H3v6h3l5 4V5Z" /><path d="m22 9-6 6" /><path d="m16 9 6 6" /></Icon>
+);

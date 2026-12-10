@@ -256,6 +256,17 @@ pub enum ProtocolEvent {
     BoundaryDesktop {
         secure: bool,
     },
+    /// A support session's sound, sent when it is first known and on every
+    /// change. `available`: the computer can send sound and this helper can
+    /// play it. `allowed`: the person there lets this helper hear it. `on`:
+    /// the person here unmuted it; every session starts muted, and while
+    /// muted the computer captures and sends nothing. A computer whose
+    /// support app predates sound never says, and the window offers none.
+    BoundarySound {
+        available: bool,
+        allowed: bool,
+        on: bool,
+    },
     Rdp(RdpEvent),
     Ssh(SshEvent),
     /// A Mac with someone at its screen, before the session starts.

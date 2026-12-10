@@ -13,8 +13,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { t } from "../i18n";
 import type {
   BoundaryRoute,
+  BoundarySound,
   DisplayOption,
   ProtocolKind,
   QualityPreset,
@@ -31,6 +33,7 @@ import {
   IconActivity, IconCamera, IconChevronDown, IconClipboard, IconDisconnect, IconEye,
   IconFile, IconGripVertical, IconKeyboard, IconMaximize, IconMinimize, IconMonitor, IconPin,
   IconCursor, IconRefresh, IconSearch, IconSplitDown, IconSplitRight, IconTabs, IconTerminal,
+  IconVolume, IconVolumeOff,
 } from "./icons";
 import {
   revealTabs,
@@ -133,6 +136,9 @@ export interface SessionToolbarProps {
   stats: SessionStats | null;
   /** A Boundary session's route, shown with the status figures. */
   boundaryRoute?: BoundaryRoute | null;
+  /** A Boundary session's sound: a mute button while its computer offers any. */
+  boundarySound?: BoundarySound | null;
+  onBoundarySound?: (on: boolean) => void;
   scalingMode: ScalingMode;
   zoom: number;
   quality: QualityPreset;
@@ -667,6 +673,17 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
           ) : null}
         </ToolButton>
 
+        {props.boundarySound?.available ? (
+          <ToolButton
+            label={soundLabel(props.boundarySound)}
+            toggled={props.boundarySound.on && props.boundarySound.allowed}
+            disabled={!props.boundarySound.allowed}
+            onClick={() => props.onBoundarySound?.(!props.boundarySound?.on)}
+          >
+            {props.boundarySound.on && props.boundarySound.allowed ? <IconVolume size={15} /> : <IconVolumeOff size={15} />}
+          </ToolButton>
+        ) : null}
+
         <Divider />
 
         <ToolButton label="Scaling" active={openMenu === "scale"} onClick={() => setOpenMenu(openMenu === "scale" ? null : "scale")}>
@@ -1197,6 +1214,12 @@ function scaleLabel(m: ScalingMode): string {
     default:
       return "Zoom";
   }
+}
+
+/** What the sound button says it does, and why it cannot when it cannot. */
+export function soundLabel(sound: BoundarySound): string {
+  if (!sound.allowed) return t("The person at that computer has turned its sound off");
+  return sound.on ? t("Mute sound") : t("Unmute sound");
 }
 
 function ToolButton({

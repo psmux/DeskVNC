@@ -764,6 +764,18 @@ export interface BoundaryRoute {
 }
 
 /**
+ * A Boundary session's sound. `available`: the computer sends sound and this
+ * app can play it. `allowed`: the person there lets this helper hear it.
+ * `on`: unmuted here. Every session starts muted, and while muted the
+ * computer captures and sends nothing.
+ */
+export interface BoundarySound {
+  available: boolean;
+  allowed: boolean;
+  on: boolean;
+}
+
+/**
  * JSON payload of `session://event`. The discriminator and `sessionId` are on
  * the SAME object, the payload is flat, there is no nested `event` field.
  * Cursor SHAPES are not here: they arrive as binary msg_type 2 on the channel.
@@ -775,6 +787,7 @@ export type SessionEvent =
   /** Why the computer is not taking typing and clicks, or null once it does again. */
   | { type: "boundary-input"; trouble: string | null }
   | { type: "boundary-desktop"; secure: boolean }
+  | { type: "boundary-sound"; available: boolean; allowed: boolean; on: boolean }
   | { type: "state-changed"; state: SessionState }
   | { type: "desktop-resize"; width: number; height: number }
   | { type: "desktop-name"; name: string }

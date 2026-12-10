@@ -75,6 +75,13 @@ export const PREF_EDGE_PAN = "edgePan";
  */
 export const PREF_HIDE_TOOLBAR = "hideToolbar";
 /**
+ * Unmute a Boundary support session's sound as soon as its computer offers
+ * it. Off by default: every session starts muted, and while muted the
+ * computer captures and sends no sound at all. The toolbar mutes or unmutes
+ * one session either way, and that is not remembered for the computer.
+ */
+export const PREF_BOUNDARY_SOUND = "boundarySound";
+/**
  * Take the agent counts out of the activity strip.
  *
  * Off by default, so the counts show wherever there is a plane to count: a

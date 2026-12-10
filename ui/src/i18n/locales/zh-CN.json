@@ -924,5 +924,10 @@
   "Save as a saved credential": "另存为已保存的凭据",
   "Kept with the saved credential, not with this host.": "保存在该已保存的凭据中，而不是保存在此主机上。",
   "Could not save the saved credential: {error}": "无法保存该已保存的凭据：{error}",
-  "Sign in": "登录"
+  "Sign in": "登录",
+  "Play sound from support sessions": "播放支持会话的声音",
+  "Every support session starts muted, and while it is muted the other computer sends no sound at all. With this on, sound starts as soon as that computer offers it. Mute or unmute any session from its toolbar.": "每个支持会话开始时都是静音的，静音期间对方电脑完全不发送声音。打开此项后，对方电脑一提供声音就开始播放。可以在任一会话的工具栏中静音或取消静音。",
+  "Mute sound": "静音",
+  "Unmute sound": "取消静音",
+  "The person at that computer has turned its sound off": "对方电脑前的人已关闭声音"
 }

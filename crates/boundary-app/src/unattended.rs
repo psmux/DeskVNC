@@ -669,10 +669,12 @@ impl Unattended {
         let mut end = None;
         let mut stop_tools = None;
         let mut stop_clipboard = None;
+        let mut stop_sound = None;
         for (index, active) in self.active.iter().enumerate() {
             let name = &active.name;
             let tools = active.tools;
             let clipboard = active.clipboard;
+            let hearing = *active.session.sound_sending().borrow();
             egui::Frame::new()
                 .fill(theme::pal(ui.ctx()).danger)
                 .inner_margin(14.0)
@@ -701,6 +703,9 @@ impl Unattended {
                             if clipboard && ui.button("Stop showing what I copy").clicked() {
                                 stop_clipboard = Some(index);
                             }
+                            if hearing && ui.button(crate::STOP_SOUND).clicked() {
+                                stop_sound = Some(index);
+                            }
                         });
                     });
                     if tools {
@@ -716,6 +721,9 @@ impl Unattended {
                             egui::RichText::new("They see the text you copy on this computer.")
                                 .color(egui::Color32::WHITE),
                         );
+                    }
+                    if hearing {
+                        ui.label(egui::RichText::new(crate::HEARING).color(egui::Color32::WHITE));
                     }
                     for line in &active.activity {
                         ui.label(
@@ -741,6 +749,13 @@ impl Unattended {
             let name = active.name.clone();
             self.say(format!(
                 "{name} no longer sees what you copy in this session"
+            ));
+        }
+        if let Some(active) = stop_sound.and_then(|i| self.active.get_mut(i)) {
+            active.session.set_sound_allowed(false);
+            let name = active.name.clone();
+            self.say(format!(
+                "{name} no longer hears this computer in this session"
             ));
         }
         if let Some(index) = end.filter(|&i| i < self.active.len()) {

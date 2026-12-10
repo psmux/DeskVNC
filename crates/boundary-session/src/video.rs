@@ -81,6 +81,9 @@ pub struct VideoUnit {
     pub keyframe: bool,
     /// The first picture of a new encoder, whose decoder has to start over.
     pub fresh: bool,
+    /// When the host took the screen in it, in microseconds on the session
+    /// clock sound is stamped with (`crate::audio`), from a host that says.
+    pub captured: Option<u64>,
 }
 
 /// What the helper's window should draw next, in the order it arrived.
@@ -103,6 +106,8 @@ pub(crate) const KIND_TILES: u8 = 0;
 pub(crate) const KIND_VIDEO: u8 = 1;
 const FLAG_KEYFRAME: u8 = 1;
 const FLAG_FRESH: u8 = 2;
+/// The picture carries the time its screen was taken ([`stamp_unit`]).
+const FLAG_STAMPED: u8 = 4;
 
 /// A picture of video as it goes on the wire, after its kind:
 ///
@@ -135,7 +140,15 @@ pub(crate) fn decode_unit(bytes: &[u8]) -> Result<(u64, VideoUnit)> {
     let height = u16::from_be_bytes(bytes[10..12].try_into()?) as u32;
     crate::dimensions(width, height)?;
     let flags = bytes[12];
-    let data = bytes[13..].to_vec();
+    let (captured, data) = if flags & FLAG_STAMPED != 0 {
+        ensure!(bytes.len() > 21, "Video update is cut short");
+        (
+            Some(u64::from_be_bytes(bytes[13..21].try_into()?)),
+            bytes[21..].to_vec(),
+        )
+    } else {
+        (None, bytes[13..].to_vec())
+    };
     ensure!(
         data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1]),
         "Video update is not Annex B"
@@ -148,8 +161,31 @@ pub(crate) fn decode_unit(bytes: &[u8]) -> Result<(u64, VideoUnit)> {
             data,
             keyframe: flags & FLAG_KEYFRAME != 0,
             fresh: flags & FLAG_FRESH != 0,
+            captured,
         },
     ))
+}
+
+/// Put the time its screen was taken into a message of [`KIND_VIDEO`] made
+/// by [`encode_unit`], after the flags:
+///
+/// ```text
+/// ... flags u8 (| 4 stamped) | captured u64 | Annex B
+/// ```
+///
+/// Only for a helper that said it listens for sound, which is the only kind
+/// that reads it: an older one would take the stamp for the picture. Any
+/// other message is left as it is.
+pub(crate) fn stamp_unit(update: Vec<u8>, captured: u64) -> Vec<u8> {
+    if update.len() < 14 || update[0] != KIND_VIDEO || update[13] & FLAG_STAMPED != 0 {
+        return update;
+    }
+    let mut out = Vec::with_capacity(update.len() + 8);
+    out.extend_from_slice(&update[..14]);
+    out[13] |= FLAG_STAMPED;
+    out.extend_from_slice(&captured.to_be_bytes());
+    out.extend_from_slice(&update[14..]);
+    out
 }
 
 /// Above this share of the screen changing from one capture to the next,
@@ -553,6 +589,28 @@ mod tests {
         let mut junk = bytes;
         junk[14] = 9;
         assert!(decode_unit(&junk[1..]).is_err());
+    }
+
+    #[test]
+    fn a_stamped_unit_carries_its_capture_time_and_others_are_untouched() {
+        let unit = Encoded {
+            data: vec![0, 0, 0, 1, 0x67, 1, 2, 3],
+            keyframe: false,
+        };
+        let plain = encode_unit(9, 640, 480, &unit, false);
+        assert_eq!(decode_unit(&plain[1..]).unwrap().1.captured, None);
+        let stamped = stamp_unit(plain.clone(), 1_234_567);
+        assert_eq!(stamped.len(), plain.len() + 8);
+        let (seq, back) = decode_unit(&stamped[1..]).unwrap();
+        assert_eq!((seq, back.captured), (9, Some(1_234_567)));
+        assert_eq!(back.data, unit.data);
+        assert!(!back.keyframe && !back.fresh);
+        // Stamping twice, or stamping tiles, changes nothing.
+        assert_eq!(stamp_unit(stamped.clone(), 5), stamped);
+        let tiles = vec![KIND_TILES, 1, 2, 3];
+        assert_eq!(stamp_unit(tiles.clone(), 5), tiles);
+        // A stamp with no picture after it is refused.
+        assert!(decode_unit(&stamped[1..22]).is_err());
     }
 
     /// An encoder like VideoToolbox on the Intel i5 with a scroll of text:

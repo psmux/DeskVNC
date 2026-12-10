@@ -1,7 +1,7 @@
 use crate::pace::Pace;
 use crate::{
     ClipboardRights, Desktop, DesktopKind, Frame, HostNotice, Input, InputTrouble,
-    InputUnavailable, Invitation,
+    InputUnavailable, Invitation, audio,
     screen::{self, Rect},
     tools,
     video::{self, Update, VideoEncoder, VideoEncoders, VideoUnit},
@@ -153,6 +153,8 @@ pub struct Session {
     /// Why the session ended, once it has with an error.
     ended: Ended,
     cancel: CancellationToken,
+    /// Sound, on either side (`crate::audio`).
+    audio: Arc<audio::Link>,
 }
 /// Why a session ended, kept where [`Session::input`] can say it.
 type Ended = Arc<Mutex<Option<String>>>;
@@ -365,6 +367,45 @@ impl Session {
             .try_send((machine, name))
             .map_err(|_| anyhow!("The session has ended"))
     }
+    /// On the host's side: let the helper hear this computer, or stop it.
+    /// On unless the person turns it off; sound goes only while the helper
+    /// also listens, which it starts muted.
+    pub fn set_sound_allowed(&self, allowed: bool) {
+        self.audio.allowed.send_replace(allowed);
+    }
+    /// On the host's side, whether the person lets the helper hear sound.
+    pub fn sound_allowed(&self) -> bool {
+        *self.audio.allowed.borrow()
+    }
+    /// On the host's side, whether sound is going to the helper right now,
+    /// for the person to see.
+    pub fn sound_sending(&self) -> watch::Receiver<bool> {
+        self.audio.sending.subscribe()
+    }
+    /// On the helper's side: listen to the computer's sound, or stop. While
+    /// not listening the computer sends none and captures none. Packets go
+    /// to the sink set with [`Session::set_audio_sink`], which should be set
+    /// first.
+    pub fn set_listening(&self, listen: bool) {
+        self.audio.listen.send_replace(listen);
+    }
+    /// On the helper's side, what the computer said about sound: `None` for
+    /// a computer that sends none, else whether the person there allows it.
+    pub fn sound_offered(&self) -> watch::Receiver<Option<bool>> {
+        self.audio.offered.subscribe()
+    }
+    /// On the helper's side: what plays the sound that arrives, or `None`.
+    pub fn set_audio_sink(&self, sink: Option<Arc<dyn audio::AudioSink>>) {
+        *self.audio.sink.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+    }
+    /// Sound packets and bytes sent (host) or received (helper) so far.
+    pub fn sound_counts(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (
+            self.audio.packets.load(Relaxed),
+            self.audio.bytes.load(Relaxed),
+        )
+    }
     pub fn stop(&self) {
         self.set_control(false);
         self.cancel.cancel();
@@ -429,6 +470,7 @@ pub(crate) struct Worker {
     clipboard_out: mpsc::Receiver<String>,
     ended: Ended,
     cancel: CancellationToken,
+    audio: Arc<audio::Link>,
 }
 pub(crate) fn channels() -> (Session, Worker) {
     let (connectivity_tx, connectivity) = watch::channel(Connectivity::default());
@@ -454,6 +496,7 @@ pub(crate) fn channels() -> (Session, Worker) {
     let damage = Arc::new(Mutex::new(Damage::default()));
     let received = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let ended = Ended::default();
+    let audio = audio::Link::new();
     (
         Session {
             connectivity,
@@ -473,6 +516,7 @@ pub(crate) fn channels() -> (Session, Worker) {
             clipboard_out,
             ended: ended.clone(),
             cancel: cancel.clone(),
+            audio: audio.clone(),
         },
         Worker {
             connectivity: connectivity_tx,
@@ -493,6 +537,7 @@ pub(crate) fn channels() -> (Session, Worker) {
             clipboard_out: clipboard_out_rx,
             ended,
             cancel,
+            audio,
         },
     )
 }
@@ -663,6 +708,9 @@ fn transport_config() -> Result<iroh::endpoint::QuicTransportConfig> {
                 .map_err(|e| anyhow!("Invalid idle timeout: {e}"))?,
         ))
         .congestion_controller_factory(Arc::new(congestion))
+        // Sound that waits more than a couple of tenths of a second is worth
+        // less than the sound after it: past this the oldest is dropped.
+        .datagram_send_buffer_size(crate::audio::SEND_BUFFER)
         .build())
 }
 
@@ -830,6 +878,13 @@ impl Drop for ForgetRights<'_> {
     }
 }
 /// Takes the tools client away when a helper's session ends, however it ends.
+/// The host's word on sound lasts as long as its session.
+struct ForgetSound<'a>(&'a audio::Link);
+impl Drop for ForgetSound<'_> {
+    fn drop(&mut self) {
+        self.0.offered.send_replace(None);
+    }
+}
 struct ForgetClient<'a>(&'a watch::Sender<Option<tools::Client>>);
 impl Drop for ForgetClient<'_> {
     fn drop(&mut self) {
@@ -1176,6 +1231,12 @@ where
     // first from a desktop just switched to.
     let (kind_tx, mut kind_rx) = watch::channel(DesktopKind::Normal);
     let switched = Arc::new(AtomicBool::new(false));
+    // Sound, if this app can capture it, and the clock it and video are
+    // stamped with.
+    let sound = audio::captures().is_some();
+    let av = audio::VideoSide::new(audio::Clock::new());
+    let audio_link = worker.audio.clone();
+    let mut sound_rx = audio_link.allowed.subscribe();
     let cancel = worker.cancel.clone();
     let clipboard_link = clipboard.then(|| ClipboardLink {
         read: worker.clipboard_read.subscribe(),
@@ -1216,6 +1277,7 @@ where
             }),
             // The name it shows in Nearby, unless it found none to show.
             computer: Some(crate::nearby::computer_name()).filter(|n| n != "This computer"),
+            audio: sound.then(|| *sound_rx.borrow_and_update()),
         },
     )
     .await?;
@@ -1321,6 +1383,11 @@ where
             .await??;
             match message {
                 Message::Ping => {}
+                // Only a helper that reads stamped video says this.
+                Message::Listen(on) if sound => {
+                    av.stamp.store(true, std::sync::atomic::Ordering::Relaxed);
+                    audio_link.listen.send_replace(on);
+                }
                 Message::Refresh if screens == Screens::Video => {
                     refresh_tx.send_modify(|n| *n += 1);
                 }
@@ -1483,6 +1550,15 @@ where
                     let now = *tools_rx.borrow_and_update();
                     wire::write(&mut send, &Message::Tools(now)).await?;
                 }
+                // Only a helper that has said anything about sound is told:
+                // an older one ends the session on a message it does not know.
+                changed = sound_rx.changed(), if sound => {
+                    changed?;
+                    let now = *sound_rx.borrow_and_update();
+                    if av.stamp.load(std::sync::atomic::Ordering::Relaxed) {
+                        wire::write(&mut send, &Message::Sound(now)).await?;
+                    }
+                }
             }
         }
         #[allow(unreachable_code)]
@@ -1509,10 +1585,12 @@ where
         result = read_input => result.map_err(link_lost),
         result = write_control => result.map_err(link_lost),
         result = serve_tools => result,
+        result = audio::host(connection, audio_link.clone(), av.clone()), if sound => result,
         result = async {
             match screens {
                 Screens::Tiles => {
-                    send_updates(connection, screen_rx, shown_rx, &changes, &switched, None).await
+                    send_updates(connection, screen_rx, shown_rx, &changes, &switched, None, &av)
+                        .await
                 }
                 Screens::Video => {
                     send_updates(
@@ -1522,6 +1600,7 @@ where
                         &changes,
                         &switched,
                         Some((encoders_rx, refresh_rx)),
+                        &av,
                     )
                     .await
                 }
@@ -2568,7 +2647,7 @@ struct Unit {
 /// The bit rate and screens a second video should aim at on this link now:
 /// what the congestion window allows, lowered by the pacer while the link
 /// queues.
-fn link_rate(connection: &Connection, pace: &mut Pace) -> (u32, u32) {
+fn link_rate(connection: &Connection, pace: &mut Pace, av: &audio::VideoSide) -> (u32, u32) {
     let (cwnd, rtt) = connection
         .paths()
         .iter()
@@ -2577,6 +2656,8 @@ fn link_rate(connection: &Connection, pace: &mut Pace) -> (u32, u32) {
             (path.stats().cwnd, path.rtt())
         });
     let bits = pace.bitrate(video::bitrate(cwnd.max(MIN_BYTES_IN_FLIGHT), rtt));
+    // Room for sound while it plays.
+    let bits = crate::pace::less_audio(bits, av.bitrate.load(std::sync::atomic::Ordering::Relaxed));
     (bits, video::frame_rate(bits))
 }
 
@@ -2611,6 +2692,7 @@ async fn send_updates(
     changes: &Mutex<Option<Vec<Rect>>>,
     switched: &AtomicBool,
     video: Option<VideoSetup>,
+    av: &audio::VideoSide,
 ) -> Result<()> {
     let framed = video.is_some();
     let (mut encoders, mut refresh) = match video {
@@ -2629,6 +2711,9 @@ async fn send_updates(
     let mut seq = 0u64;
     let mut pace = Pace::new(Instant::now());
     let mut next_video = tokio::time::Instant::now();
+    // When the screen being sent was taken, as near as this loop knows:
+    // when it took it from the capture.
+    let mut captured = Instant::now();
     loop {
         loop {
             let (acked, at) = *shown.borrow_and_update();
@@ -2702,6 +2787,7 @@ async fn send_updates(
                     tokio::time::sleep_until(next_video).await;
                 }
                 let frame = screens.borrow_and_update().clone().context("Missing screen")?;
+                captured = Instant::now();
                 crate::stats::taken();
                 let damage = changes
                     .lock()
@@ -2726,7 +2812,7 @@ async fn send_updates(
                 }
             }
         };
-        let rate = link_rate(connection, &mut pace);
+        let rate = link_rate(connection, &mut pace, av);
         let mut working = coder.take().context("Screen encoder lost")?;
         working.fast = link_fast(connection);
         let next = seq + 1;
@@ -2768,6 +2854,13 @@ async fn send_updates(
         }
         coder = Some(working);
         for update in update? {
+            // Video carries when its screen was taken, for a helper that
+            // lines it up with sound.
+            let update = if av.stamp.load(std::sync::atomic::Ordering::Relaxed) {
+                video::stamp_unit(update, av.clock.micros(captured))
+            } else {
+                update
+            };
             seq += 1;
             let writing = Instant::now();
             tokio::time::timeout(SCREEN_DEADLINE, async {
@@ -3014,13 +3107,20 @@ async fn watch(
         "Approval timed out",
     )
     .await??;
-    let (control, tools, clipboard, computer) = match grant {
+    let (control, tools, clipboard, computer, sound) = match grant {
         Message::Granted {
             control,
             tools,
             clipboard,
             computer,
-        } => (control, tools, clipboard, computer.and_then(computer_label)),
+            audio,
+        } => (
+            control,
+            tools,
+            clipboard,
+            computer.and_then(computer_label),
+            audio,
+        ),
         Message::Refused(reason) => return Err(Refusal(reason).into()),
         _ => return Err(Refusal("The person declined this connection".into()).into()),
     };
@@ -3052,6 +3152,17 @@ async fn watch(
     let clipboard_rights = worker.clipboard_rights.clone();
     let events = worker.events.clone();
     let tools_tx = worker.tools_tx.clone();
+    // Only a host that said it sends sound is ever asked for it. Whatever
+    // this side wants now is said first, which also tells the host this
+    // helper reads stamped video.
+    let audio_link = worker.audio.clone();
+    audio_link.offered.send_replace(sound);
+    let _forget_sound = ForgetSound(&audio_link);
+    let mut listen_rx = audio_link.listen.subscribe();
+    if sound.is_some() {
+        let now = *listen_rx.borrow_and_update();
+        wire::write(&mut send, &Message::Listen(now)).await?;
+    }
     let (shown_tx, mut shown_rx) = watch::channel(0u64);
     // Whether the host's updates said it sends video, the only kind of host
     // that is asked for the screen again.
@@ -3090,6 +3201,9 @@ async fn watch(
                 Message::Notice(notice) if notices => {
                     events.send(Event::Notice(notice)).await?;
                 }
+                Message::Sound(allowed) if sound.is_some() => {
+                    audio_link.offered.send_replace(Some(allowed));
+                }
                 _ => bail!("Unexpected host message"),
             }
         }
@@ -3121,6 +3235,9 @@ async fn watch(
                 // never hold input up, and a stream of input never holds
                 // them up either.
                 Ok(()) = shown_rx.changed() => Message::Shown(*shown_rx.borrow_and_update()),
+                Ok(()) = listen_rx.changed(), if sound.is_some() => {
+                    Message::Listen(*listen_rx.borrow_and_update())
+                }
                 Ok(()) = refresh.changed() => {
                     refresh.borrow_and_update();
                     if !*video_rx.borrow() {
@@ -3187,6 +3304,16 @@ async fn watch(
         result = read_control => result,
         result = write_input => result,
         result = read_frames => result,
+        // A link that cannot carry sound still carries the screen.
+        _ = async {
+            if sound.is_none() {
+                return std::future::pending().await;
+            }
+            if let Err(error) = audio::receive(connection, &audio_link).await {
+                eprintln!("Sound stopped: {error:#}");
+            }
+            std::future::pending::<()>().await
+        } => Ok(()),
         _ = connection.closed() => Ok(()),
     }
 }

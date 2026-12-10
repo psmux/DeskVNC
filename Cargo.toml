@@ -7,6 +7,8 @@ members = [
     "crates/boundary-platform",
     "crates/boundary-provision",
     "crates/boundary-app",
+    # Sound: capture, Opus, jitter buffer and playback behind traits.
+    "crates/boundary-audio",
     # Protocol-neutral layers. Every protocol crate depends on these; these
     # depend on no protocol crate (PRDRDP/01 §2.2, PRDRDP/02 §3).
     "crates/remote-core",
@@ -165,6 +167,7 @@ if-addrs = "0.15"
 open = "5"
 
 boundary-session = { path = "crates/boundary-session" }
+boundary-audio = { path = "crates/boundary-audio" }
 boundary-codes = { path = "crates/boundary-codes" }
 boundary-platform = { path = "crates/boundary-platform" }
 boundary-provision = { path = "crates/boundary-provision" }

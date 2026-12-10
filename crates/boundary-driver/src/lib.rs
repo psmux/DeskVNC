@@ -21,6 +21,8 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+mod sound;
+
 /// What this helper says it can do: send commands and files for the agent
 /// plane, draw H.264, which the window decodes with WebCodecs, and carry
 /// clipboard text both ways, which the window and the agent plane use as
@@ -57,6 +59,7 @@ pub struct BoundaryDriver {
     tools: Registry,
     never_relay: std::sync::Arc<std::sync::atomic::AtomicBool>,
     book: Book,
+    sound: sound::Registry,
 }
 /// Where each computer last answered directly, shared by the sessions.
 type Book = std::sync::Arc<Mutex<Option<direct::Book>>>;
@@ -127,6 +130,19 @@ impl BoundaryDriver {
     pub fn forget(&self, id: &str) {
         self.pending.lock().remove(id);
     }
+    /// Play the sound of the computer behind `session_id`, or mute it.
+    /// Every session starts muted, and while muted the computer captures
+    /// and sends no sound at all. Kept across reconnects. False when there
+    /// is no such session.
+    pub fn set_sound(&self, session_id: &str, on: bool) -> bool {
+        match self.sound.lock().get(session_id) {
+            Some(wanted) => {
+                wanted.send_replace(on);
+                true
+            }
+            None => false,
+        }
+    }
 }
 impl ProtocolDriver for BoundaryDriver {
     fn kind(&self) -> ProtocolKind {
@@ -159,6 +175,10 @@ impl ProtocolDriver for BoundaryDriver {
         let network = network_options(self.never_relay());
         let book = self.book.clone();
         let session_id = id.clone();
+        // Muted until the person says otherwise.
+        let (wanted, _) = tokio::sync::watch::channel(false);
+        self.sound.lock().insert(id.clone(), wanted.clone());
+        let sounds = self.sound.clone();
         let (commands, mut receiver) = mpsc::channel(128);
         let cancel = CancellationToken::new();
         let token = cancel.clone();
@@ -224,6 +244,7 @@ impl ProtocolDriver for BoundaryDriver {
                         &mut receiver,
                         &events,
                         options.view_only,
+                        wanted.subscribe(),
                         paired.clone(),
                         Tools {
                             registry: registry.clone(),
@@ -278,6 +299,7 @@ impl ProtocolDriver for BoundaryDriver {
                     Wait::Stop => break Ok(()),
                 }
             };
+            sounds.lock().remove(&session_id);
             let reason = match result {
                 Ok(()) => "Support session ended".into(),
                 Err(error) => {
@@ -537,11 +559,13 @@ fn helper_name() -> String {
         .filter(|n| !n.trim().is_empty() && n.len() <= 80)
         .unwrap_or_else(|| "DeskVNC helper".into())
 }
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     session: &mut Session,
     commands: &mut mpsc::Receiver<ClientCommand>,
     events: &mpsc::Sender<SessionEvent>,
     mut view_only: bool,
+    wanted_sound: tokio::sync::watch::Receiver<bool>,
     paired: Option<OnPaired>,
     published: Tools,
     connected_at: &mut Option<Instant>,
@@ -562,9 +586,11 @@ async fn drive(
     // Off until the computer says otherwise. One older than clipboard over
     // Boundary never does, and nothing is ever sent to it.
     let mut clipboard = ClipboardRights::default();
+    let mut sound = sound::Sound::new(session, wanted_sound);
     emit(events, SessionEvent::StateChanged(SessionState::Connecting)).await?;
     loop {
         tokio::select! {
+            () = sound.changed() => sound.apply(session, events).await?,
             event = session.events.recv() => match event {
                 Some(Event::Status(status)) => emit(events, SessionEvent::StateChanged(SessionState::Authenticating { method: status })).await?,
                 Some(Event::Connected { control, computer, .. }) => {
@@ -687,6 +713,7 @@ async fn drive(
                             emit(events, SessionEvent::FramebufferUpdate { rects, damage }).await?;
                         }
                         Update::Video(unit) => {
+                            sound.video(unit.captured);
                             let unit_size = (unit.width as u16, unit.height as u16);
                             let resized = size != unit_size;
                             if resized {

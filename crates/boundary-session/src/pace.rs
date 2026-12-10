@@ -283,6 +283,17 @@ fn push_best<T: Copy>(
     }
 }
 
+/// What video may use of `bits` a second while sound takes `audio` of them
+/// (`crate::audio`). Sound is small, 100 to 150 kbit/s with its packets'
+/// overhead, and goes first: a picture late by a frame is not heard, a gap
+/// in sound is. Never below the least video goes at.
+pub(crate) fn less_audio(bits: u32, audio: u32) -> u32 {
+    if audio == 0 {
+        return bits;
+    }
+    bits.saturating_sub(audio).max(MIN_BITRATE as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,5 +461,13 @@ mod tests {
         let mut pace = Pace::new(Instant::now());
         assert_eq!(pace.limit(500_000, 128 * 1024), 500_000);
         assert_eq!(pace.bitrate(2_000_000), 2_000_000);
+    }
+
+    #[test]
+    fn sound_takes_its_share_before_video() {
+        assert_eq!(less_audio(2_000_000, 0), 2_000_000);
+        assert_eq!(less_audio(2_000_000, 120_000), 1_880_000);
+        // Never below the least video goes at.
+        assert_eq!(less_audio(350_000, 120_000), MIN_BITRATE as u32);
     }
 }
