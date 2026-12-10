@@ -582,6 +582,7 @@ pub(crate) fn changed_tiles(old: &Frame, new: &Frame) -> (f32, Option<screen::Re
 }
 
 /// The share of 64 pixel tiles that differ between two screens of one size.
+#[cfg(test)]
 pub(crate) fn changed_share(old: &Frame, new: &Frame) -> f32 {
     changed_tiles(old, new).0
 }
