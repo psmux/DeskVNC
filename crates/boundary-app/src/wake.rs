@@ -106,13 +106,38 @@ pub fn relay<T: Send + 'static>(
     rx
 }
 
-/// Wake the window whenever `value` changes, until its sender goes away.
-pub fn on_change<T: Send + Sync + 'static>(mut value: watch::Receiver<T>, ctx: egui::Context) {
+/// What the window shows of `value`, as `shown` makes it from each new value
+/// and what was shown before, passed on and waking the window only when it
+/// differs. A value that is sent again unchanged, or that changes in a way
+/// the window does not show, draws nothing.
+pub fn shown<T, K>(
+    mut value: watch::Receiver<T>,
+    ctx: egui::Context,
+    mut shown: impl FnMut(&T, &K) -> K + Send + 'static,
+) -> watch::Receiver<K>
+where
+    T: Send + Sync + 'static,
+    K: PartialEq + Default + Send + Sync + 'static,
+{
+    let (tx, rx) = watch::channel(K::default());
     tokio::spawn(async move {
-        while value.changed().await.is_ok() {
-            ctx.request_repaint();
+        loop {
+            let next = shown(&value.borrow_and_update(), &tx.borrow());
+            if tx.send_if_modified(|old| {
+                let changed = *old != next;
+                if changed {
+                    *old = next;
+                }
+                changed
+            }) {
+                ctx.request_repaint();
+            }
+            if value.changed().await.is_err() || tx.is_closed() {
+                break;
+            }
         }
     });
+    rx
 }
 
 #[cfg(test)]
@@ -237,19 +262,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_change_wakes_the_window_and_silence_does_not() {
+    async fn only_a_change_the_window_shows_wakes_it() {
         let (ctx, wakes) = counted();
         let (tx, rx) = watch::channel(0u32);
-        on_change(rx, ctx);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The window shows tens: 1 to 9 look the same as 0.
+        let mut out = shown(rx, ctx, |v: &u32, _: &u32| v / 10);
+        let settle = || tokio::time::sleep(Duration::from_millis(100));
+        settle().await;
+        // Sent again unchanged, as the link's state is every second, and
+        // changed in a way not shown: no frame.
+        tx.send(0).unwrap();
+        settle().await;
+        tx.send(7).unwrap();
+        settle().await;
         assert_eq!(wakes.load(Ordering::Relaxed), 0);
-        tx.send(1).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while wakes.load(Ordering::Relaxed) == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        tx.send(12).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), out.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*out.borrow(), 1);
+        assert!(wakes.load(Ordering::Relaxed) >= 1);
     }
 }
