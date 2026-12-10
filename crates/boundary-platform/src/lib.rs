@@ -563,6 +563,21 @@ impl Capturer {
     }
 }
 
+/// A capturer on a thread of its own, which follows the input desktop as
+/// the desktop's own capture does.
+#[cfg(windows)]
+struct Threaded(Capturer);
+#[cfg(windows)]
+impl boundary_session::Capture for Threaded {
+    fn capture_changed(&mut self) -> Result<Option<Frame>> {
+        on_input_desktop();
+        self.0.capture_changed()
+    }
+    fn capture_damage(&self) -> Option<Vec<Rect>> {
+        self.0.capture_damage()
+    }
+}
+
 struct NativeDesktop {
     screen: Capturer,
     /// Made when the first event needs it, and tried again now and then
@@ -771,6 +786,16 @@ impl Desktop for NativeDesktop {
     }
     fn capture_damage(&self) -> Option<Vec<Rect>> {
         self.screen.capture_damage()
+    }
+    /// On Windows, a capturer of the same display made on the capture
+    /// thread, where its Desktop Duplication starts and stays. This one is
+    /// kept for where the display is, which pointer moves need.
+    #[cfg(windows)]
+    fn capture_thread(&mut self) -> Option<boundary_session::CaptureMaker> {
+        let id = self.screen.monitor.id().ok()?;
+        Some(Box::new(move || {
+            Ok(Box::new(Threaded(Capturer::new(id)?)) as Box<dyn boundary_session::Capture>)
+        }))
     }
     fn input(&mut self, input: Input) -> Result<()> {
         input.validate()?;

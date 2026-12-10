@@ -48,6 +48,21 @@ impl std::fmt::Display for InputUnavailable {
 }
 impl std::error::Error for InputUnavailable {}
 
+/// A screen capture that runs on a thread of its own, made there by a
+/// [`CaptureMaker`], so input never waits behind a capture.
+pub trait Capture {
+    /// As [`Desktop::capture_changed`].
+    fn capture_changed(&mut self) -> Result<Option<Frame>>;
+    /// As [`Desktop::capture_damage`].
+    fn capture_damage(&self) -> Option<Vec<Rect>> {
+        None
+    }
+}
+/// Makes a [`Capture`] on the thread that will use it, which is how a
+/// capture that may not move between threads, such as Desktop Duplication,
+/// gets one of its own.
+pub type CaptureMaker = Box<dyn FnOnce() -> Result<Box<dyn Capture>> + Send>;
+
 /// Implemented by a local platform backend, created only after consent.
 pub trait Desktop {
     fn capture(&mut self) -> Result<Frame>;
@@ -80,6 +95,13 @@ pub trait Desktop {
         std::time::Duration::ZERO
     }
     fn release(&mut self);
+    /// Capture on a thread of its own from now on. A Windows capture took
+    /// 25 to 50 ms for each changed screen, and input waited behind it on
+    /// the one thread. `None`, the default, keeps capture on the desktop's
+    /// own thread through [`Desktop::capture_changed`].
+    fn capture_thread(&mut self) -> Option<CaptureMaker> {
+        None
+    }
     /// How to make an H.264 encoder for this desktop's screens, for a helper
     /// that decodes video. `None`, the default, sends rectangles only.
     fn video(&self) -> Option<video::VideoEncoders> {
