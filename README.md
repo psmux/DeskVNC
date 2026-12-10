@@ -58,6 +58,15 @@ private service and share the displayed four digit groups, such as
 remote computer still approves the session. A full invitation remains available
 when no code service is configured.
 
+Support sessions carry sound too. Every session starts muted, and while it is
+muted the other computer captures and sends nothing; the speaker button in the
+session toolbar unmutes it, and Preferences, Session can start sessions
+unmuted. Sound travels as Opus in 10 ms packets on QUIC datagrams, so a lost
+packet is concealed rather than waited for, and the helper keeps 20 to 80 ms of
+it, lined up with the picture. Windows computers send what they play; Macs need
+macOS 13 or later. The person at the shared computer sees while sound is going
+out and can stop it.
+
 No account is required for an attended support session. Screen Recording and
 Accessibility permissions are requested on macOS when sharing or control needs
 them. The recipient can revoke control or end the session at any time.
@@ -247,7 +256,8 @@ where several of those releases came from.
 
 ## Building from source
 
-You need **Rust 1.95 or newer**, **Node 22 or newer**, and the
+You need **Rust 1.95 or newer**, **Node 22 or newer**, **CMake** (libopus,
+for sound, is built from source), and the
 [Tauri 2 system dependencies](https://v2.tauri.app/start/prerequisites/) for
 your platform.
 

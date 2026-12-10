@@ -10,6 +10,30 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Sound in Boundary support sessions. What the shared computer plays comes
+  to the helper as Opus, 10 ms a packet, on QUIC datagrams, so a lost packet
+  is concealed and never holds up the screen. Every session starts muted,
+  and while muted the shared computer captures and sends nothing. The
+  session toolbar has a speaker button to unmute and mute, and Preferences,
+  Session has "Play sound from support sessions" to start unmuted, off by
+  default. Windows computers send what they play through WASAPI loopback of
+  the default output, following it when it changes; Macs on macOS 13 and
+  later send it through ScreenCaptureKit, leaving out DeskVNC Support's own
+  sounds. Sound plays on Windows and macOS helpers; Linux helpers do not
+  play it yet.
+* The person at the shared computer sees "The helper hears the sound this
+  computer plays" while sound goes out, and can untick "Let the helper hear
+  this computer's sound" in the sharing panel, or press Stop sound beside an
+  unattended helper, to stop it for the rest of the session.
+* The helper holds 20 to 80 ms of sound, more only while packets arrive
+  late, and lines it up with the video, which now carries the time each
+  screen was taken. Video leaves room for sound in its bit rate while sound
+  plays.
+* Older helpers and older support apps are unaffected: sound is offered only
+  in the grant and asked for only by a helper that reads it.
+
 ## [0.36.16] (2026-12-09)
 
 ### Fixed

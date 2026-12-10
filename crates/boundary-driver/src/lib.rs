@@ -558,6 +558,7 @@ fn helper_name() -> String {
         .filter(|n| !n.trim().is_empty() && n.len() <= 80)
         .unwrap_or_else(|| "DeskVNC helper".into())
 }
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     session: &mut Session,
     commands: &mut mpsc::Receiver<ClientCommand>,

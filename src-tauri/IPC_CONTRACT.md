@@ -621,6 +621,7 @@ Results stream as events; these commands do not return hosts.
 | `request_resize` | `invoke("request_resize", { sessionId, width, height })` | `void` |
 | `refresh_session` | `invoke("refresh_session", { sessionId })` | `void` |
 | `set_view_only` | `invoke("set_view_only", { sessionId, viewOnly })` | `void` |
+| `boundary_sound` | `invoke("boundary_sound", { sessionId, on })` | `boolean`, false when there is no such Boundary session. Unmutes or mutes its sound; see `boundary-sound` below |
 | `send_clipboard` | `invoke("send_clipboard", { sessionId, text })` | `void` |
 | `reconnect_now` | `invoke("reconnect_now", { sessionId })` | `void` |
 | `release_all_keys` | `invoke("release_all_keys", { sessionId })` | `void` |
@@ -1034,6 +1035,7 @@ discriminator, there is no nested `event` object.
 | `auto-reconnect-armed` | none, deliberately. A fast reconnect is now possible; the cookie itself is a bearer secret and never crosses IPC |
 | `license-warning` | `message`. RDP only |
 | `audio-format` | `sampleRate`, `channels`. Emitted once, and again only when the server changes format, never per packet |
+| `boundary-sound` | `available`, `allowed`, `on`. Boundary only, sent when the computer first says and on every change. `available`: the computer sends sound and this build plays it (Windows and macOS). `allowed`: the person there lets this helper hear it. `on`: unmuted here. Every session starts muted, and while muted the computer captures and sends nothing. A computer whose support app predates sound never sends it, and the toolbar shows no sound button |
 
 **Unknown `type` values must be ignored.** The webview's handler already ends
 in a `default: break`, so a shell emitting an event a given UI build predates
