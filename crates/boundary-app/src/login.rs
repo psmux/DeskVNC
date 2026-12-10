@@ -604,15 +604,20 @@ pub enum Refresh {
     /// versions up to 0.36.7 set it up on macOS.
     Move,
     /// It is another version than this app.
-    Update { running: String },
+    /// `running` is `None` when only the bytes differ and the version of
+    /// the other copy is not known.
+    Update { running: Option<String> },
 }
 
 impl Refresh {
     pub fn title(&self) -> String {
         match self {
             Refresh::Move => "The sign in screen copy should move".into(),
-            Refresh::Update { running } => {
-                format!("The sign in screen still runs version {running}")
+            Refresh::Update { running: Some(v) } => {
+                format!("The sign in screen still runs version {v}")
+            }
+            Refresh::Update { running: None } => {
+                "The sign in screen still runs an older copy".into()
             }
         }
     }
@@ -636,7 +641,8 @@ impl Refresh {
         match self {
             Refresh::Move => "the sign in screen copy runs from a place others than an administrator can change; offering to move it".into(),
             Refresh::Update { running } => format!(
-                "the sign in screen copy is version {running}, this app {}; offering to update it",
+                "the sign in screen copy is version {}, this app {}; offering to update it",
+                running.as_deref().unwrap_or("unknown"),
                 env!("CARGO_PKG_VERSION")
             ),
         }
@@ -661,9 +667,7 @@ pub fn refresh() -> Option<Refresh> {
                     && installed.exists()
                     && std::fs::read(&this).ok() != std::fs::read(&installed).ok()
             }))
-    .then(|| Refresh::Update {
-        running: "an older copy".into(),
-    });
+    .then_some(Refresh::Update { running: None });
     #[cfg(not(any(target_os = "macos", windows)))]
     return None;
 }
@@ -764,7 +768,9 @@ mod imp {
             &format!("{ROOT_APP}/Contents/Info.plist"),
             "CFBundleShortVersionString",
         )?;
-        (running != env!("CARGO_PKG_VERSION")).then_some(Refresh::Update { running })
+        (running != env!("CARGO_PKG_VERSION")).then_some(Refresh::Update {
+            running: Some(running),
+        })
     }
 
     /// Run `script` as root, after macOS asks for an administrator.
