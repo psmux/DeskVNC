@@ -26,6 +26,7 @@ mod local;
 mod measure;
 mod negotiated;
 mod stage;
+mod watch;
 
 use anyhow::{Context, Result, bail};
 use boundary_session::{Approval, Event, HostOptions};
@@ -131,6 +132,8 @@ async fn main() -> Result<()> {
             tokio::time::sleep(Duration::from_secs(secs)).await;
             Ok(())
         }
+        Some("watch") => watch::watch(&args).await,
+        Some("genvideo") => watch::genvideo(&args),
         Some("run") => {
             let proto = arg(&args, "--proto").context("--proto vnc|rdp|boundary")?;
             // A local run reads a display, so it has nothing to dial.
