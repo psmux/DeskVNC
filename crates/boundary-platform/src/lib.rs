@@ -458,7 +458,16 @@ impl Capturer {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let frame = self.grab()?;
+            // Prototype (BVB_FIX): a desktop switch is not the end of the
+            // session; keep the last picture and try again next turn.
+            let frame = match self.grab() {
+                Ok(frame) => frame,
+                Err(_) if cfg!(windows) && std::env::var_os("BVB_FIX").is_some() => {
+                    self.damage = Some(Vec::new());
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            };
             self.last = Some(frame.clone());
             Ok(Some(frame))
         }
@@ -472,7 +481,12 @@ impl Capturer {
             return None;
         }
         if self.duplication.is_none() {
-            if self.retry.is_some_and(|t| t.elapsed() < DUPLICATION_RETRY) {
+            let retry = if std::env::var_os("BVB_FIX").is_some() {
+                std::time::Duration::from_millis(30)
+            } else {
+                DUPLICATION_RETRY
+            };
+            if self.retry.is_some_and(|t| t.elapsed() < retry) {
                 return None;
             }
             self.retry = Some(std::time::Instant::now());
