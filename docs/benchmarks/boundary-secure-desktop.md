@@ -40,9 +40,32 @@ Measured on a Windows laptop with a GT 750M (i7-4980HQ, 2880x1800 sent at
 The "before" row is the measurement from the shared brief, taken the same way
 with the same watch client.
 
-The run with the SYSTEM copy serving the prompt is not in this table yet:
-the shell used for the run had lost its elevation after a restart, so the
-SYSTEM copy and the SYSTEM kill could not start (see the script's new check,
-which now stops before any prompt in that case). Its timings (prompt first
-frame, sharp, Escape round trip, back to desktop, black frames) are what the
-next run fills in.
+## With the SYSTEM copy (release candidate, 2026-12-10)
+
+Same laptop, the host bound to loopback (`--bind 127.0.0.1`), the prompt
+raised by starting an elevated `cmd /c exit`, 6 rounds, the machine
+otherwise idle. Times in ms; "consent" is when `consent.exe` started.
+
+The first run found a bug: the host runs without administrator rights, as
+the app in the tray does, and could not open the SYSTEM copy's process to
+check who served the pipe. It took the SYSTEM copy for an impostor, held
+the last picture for the whole prompt and refused Escape ("The secure
+desktop pipe is not served by DeskVNC Support's service"); a SYSTEM kill
+closed each prompt after 4 s. The check now asks the pipe itself (server
+session and owner, see `trusted_pipe` in `boundary-platform/src/secure.rs`).
+
+| | p50 | worst |
+| --- | --- | --- |
+| Helper told the secure desktop has the input, after consent | 340 | 362 |
+| Prompt visible at the helper, after consent | 380 | 399 |
+| Prompt visible, after the notice | 37 | 41 |
+| Prompt sharp, after consent | 446 | 471 |
+| Escape through Boundary to the prompt gone | 118 | 128 |
+| Escape to the helper back on the desktop (first picture) | 210 | 330 |
+| Back on the desktop, sharp after the notice | 106 | 125 |
+| Black pictures sent | 0 of 12 switches | |
+| Escape failed | 0 of 6 | |
+
+Against the prototype in the brief (prompt visible 533 / 579, sharp 590 /
+661, black first frame on 11 of 12 switches), the prompt shows about 150 ms
+sooner and no black picture is sent.
