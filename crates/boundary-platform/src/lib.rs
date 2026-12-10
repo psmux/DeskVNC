@@ -622,7 +622,7 @@ impl Capturer {
         self.retry = None;
         self.switched = Some(std::time::Instant::now());
         if let Some(link) = self.link.as_mut() {
-            link.release();
+            link.leave();
         }
     }
     /// The secure desktop's screen from the SYSTEM copy, if it changed. With
@@ -673,12 +673,26 @@ impl Capturer {
         #[cfg(not(windows))]
         false
     }
-    /// Deliver input to the secure desktop through the SYSTEM copy, while it
-    /// has the input: `None` when the person's own desktop has it.
+    /// Deliver input through the SYSTEM copy where this process's own would
+    /// be dropped: on the secure desktop, and on the person's own desktop
+    /// while an elevated window has the foreground, which blocks input from
+    /// below for every window. `None` to deliver it here.
     #[cfg(windows)]
     fn secure_input(&mut self, input: &Input) -> Option<Result<()>> {
         if !self.away {
-            return None;
+            let link = self.link.as_mut()?;
+            if !secure::input_blocked() {
+                return None;
+            }
+            return Some(link.input(input.clone()).map_err(|error| {
+                InputUnavailable {
+                    trouble: InputTrouble::Other,
+                    reason: format!(
+                        "An elevated window has the foreground, which only DeskVNC Support's service can type past: {error:#}"
+                    ),
+                }
+                .into()
+            }));
         }
         let reason = match self.link.as_mut() {
             Some(link) => match link.input(input.clone()) {
@@ -698,9 +712,7 @@ impl Capturer {
     /// Let go of whatever the helper held down on the secure desktop.
     #[cfg(windows)]
     fn secure_release(&mut self) {
-        if self.away
-            && let Some(link) = self.link.as_mut()
-        {
+        if let Some(link) = self.link.as_mut() {
             link.release();
         }
     }

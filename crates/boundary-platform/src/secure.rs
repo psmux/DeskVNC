@@ -5,7 +5,8 @@
 //! type on. The app in the tray is such a program. So the service starts a
 //! copy of the app as SYSTEM in the console session, which can, and serves
 //! the screen and input from it over a pipe while, and only while, the input
-//! desktop is not the person's own. The app in the tray keeps the session,
+//! desktop is not the person's own, and types for it while an elevated
+//! window has the foreground. The app in the tray keeps the session,
 //! its stream and its encoder: it asks the SYSTEM copy for the picture and
 //! hands it input until the person's desktop comes back, then captures
 //! itself again. The helper sees no reconnect.
@@ -15,9 +16,13 @@
 //!   (its security descriptor), and never from another computer.
 //! * The SYSTEM copy serves only a process in its own session whose program
 //!   is the very same file as its own: the app in the tray, same version.
-//! * It captures and types only while the input desktop is a secure one.
-//!   On the person's own desktop it answers [`Reply::Normal`] and does
-//!   nothing, so it cannot be used to type into elevated windows there.
+//! * It captures only while the input desktop is a secure one. On the
+//!   person's own desktop it types only while the window with the
+//!   foreground belongs to a process above the client's integrity level,
+//!   such as an elevated program: Windows then drops the client's own input
+//!   for every window on the desktop, so a helper could use nothing at all
+//!   while such a program was in front. Otherwise it answers
+//!   [`Reply::Normal`] and does nothing.
 //! * The app in the tray makes sure the other end is not a program of the
 //!   person's own account posing as the SYSTEM copy before it sends a key.
 //!
@@ -128,6 +133,96 @@ fn trusted_server(pid: u32) -> bool {
     }
     let token = Owned(token);
     is_system_token(token.0)
+}
+
+/// The integrity level of a token, as the last part of its label: 0x2000
+/// medium, 0x3000 high (elevated), 0x4000 system.
+fn token_integrity(token: HANDLE) -> Option<u32> {
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, TOKEN_MANDATORY_LABEL, TokenIntegrityLevel,
+    };
+    let mut needed = 0u32;
+    // SAFETY: asking for the size only.
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    if needed == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+    // SAFETY: the buffer holds `needed` bytes, aligned for the label.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: filled in above; the SID it points to is inside `buffer`.
+    unsafe {
+        let label = &*(buffer.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let sid = label.Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        (count > 0).then(|| *GetSidSubAuthority(sid, count as u32 - 1))
+    }
+}
+
+/// A process's integrity level, or `None` when its token is out of reach,
+/// as an elevated process's is from the person's own.
+fn process_integrity(pid: u32) -> Option<u32> {
+    let process = open_process(pid)?;
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: a valid out pointer; closed below.
+    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let token = Owned(token);
+    token_integrity(token.0)
+}
+
+/// This process's integrity level.
+fn own_integrity() -> u32 {
+    static LEVEL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| process_integrity(std::process::id()).unwrap_or(0x2000))
+}
+
+/// Whether the window with the foreground belongs to a process above
+/// `level`, such as an elevated program above the app in the tray. Windows
+/// then drops input sent from below it, for every window on the desktop, not
+/// only that one. A process whose level cannot be read counts as above.
+fn foreground_above(level: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    // SAFETY: no pointers.
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: a window handle and a valid out pointer.
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    if pid == 0 {
+        return false;
+    }
+    process_integrity(pid).is_none_or(|other| other > level)
+}
+
+/// Whether input from this process would be dropped by Windows right now,
+/// because an elevated window has the foreground.
+pub(crate) fn input_blocked() -> bool {
+    foreground_above(own_integrity())
 }
 
 /// Whether a token is LocalSystem's.
@@ -339,10 +434,14 @@ fn client(pipe: File) -> Result<()> {
         "{} is not this program, or another version of it",
         image.display()
     );
+    let level = process_integrity(pid).context("Cannot tell the client's integrity level")?;
     eprintln!("Serving the secure desktop to {}", image.display());
     let mut reader = BufReader::with_capacity(64 * 1024, pipe.try_clone()?);
     let mut writer = BufWriter::with_capacity(PIPE_BUFFER as usize, pipe);
-    let mut screen = Screen::default();
+    let mut screen = Screen {
+        level,
+        ..Screen::default()
+    };
     while let Ok(request) = Request::read(&mut reader) {
         let reply = match request {
             Request::Capture { whole } => screen.capture(whole),
@@ -366,6 +465,12 @@ struct Screen {
     desktop: Option<Box<dyn Desktop>>,
     /// The client holds the last picture handed over.
     based: bool,
+    /// Types on the person's own desktop while an elevated window has the
+    /// foreground there, which the client's own input cannot reach.
+    typist: Option<Box<dyn Desktop>>,
+    /// The client's integrity level. Input on the person's own desktop goes
+    /// through here only while the foreground window is above it.
+    level: u32,
 }
 impl Screen {
     /// Whether the input desktop is a secure one, or the reply to give
@@ -419,16 +524,33 @@ impl Screen {
         reply
     }
     fn input(&mut self, input: Input) -> Reply {
-        if let Err(reply) = self.secure() {
-            return reply;
-        }
-        match self.desktop().and_then(|d| d.input(input)) {
+        let done = match system::on_person_desktop() {
+            Some(false) => self.desktop().and_then(|d| d.input(input)),
+            // The person's own desktop, where Windows drops the client's
+            // input while an elevated window has the foreground, for every
+            // window. Typed from here only then.
+            Some(true) if foreground_above(self.level) => {
+                if self.typist.is_none() {
+                    match crate::open_primary() {
+                        Ok(typist) => self.typist = Some(typist),
+                        Err(e) => return Reply::Failed(format!("{e:#}")),
+                    }
+                }
+                self.typist.as_mut().expect("opened above").input(input)
+            }
+            Some(true) => return Reply::Normal,
+            None => return Reply::Failed("Cannot tell which desktop has the input".into()),
+        };
+        match done {
             Ok(()) => Reply::Done,
             Err(e) => Reply::Failed(format!("{e:#}")),
         }
     }
     fn release(&mut self) {
-        if let Some(desktop) = self.desktop.as_mut() {
+        for desktop in [self.desktop.as_mut(), self.typist.as_mut()]
+            .into_iter()
+            .flatten()
+        {
             desktop.release();
         }
     }
@@ -462,6 +584,8 @@ pub(crate) struct Linker {
     base: Option<Frame>,
     /// Why there is no picture from the SYSTEM copy, said once.
     pub(crate) trouble: Option<String>,
+    /// Input went through the SYSTEM copy since it was last released.
+    lent: bool,
 }
 impl Linker {
     /// Open the pipe now, if it is not open, so the first switch does not
@@ -535,18 +659,23 @@ impl Linker {
         }
     }
     pub(crate) fn input(&mut self, input: Input) -> Result<()> {
+        self.lent = true;
         match self.ask(&Request::Input(input))? {
             Reply::Done => Ok(()),
-            Reply::Normal => bail!("The person's own desktop is back"),
+            Reply::Normal => bail!("The foreground window is not elevated any more"),
             Reply::Failed(why) => bail!("{why}"),
             _ => bail!("An answer out of turn"),
         }
     }
-    /// Let go of whatever the helper held down on the secure desktop.
+    /// Let go of whatever the helper held down through the SYSTEM copy.
     pub(crate) fn release(&mut self) {
-        if self.link.is_some() {
+        if self.link.is_some() && std::mem::take(&mut self.lent) {
             let _ = self.ask(&Request::Release);
         }
+    }
+    /// The secure desktop is gone: forget its picture too.
+    pub(crate) fn leave(&mut self) {
+        self.release();
         self.base = None;
     }
 }

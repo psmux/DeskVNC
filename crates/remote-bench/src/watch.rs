@@ -99,6 +99,32 @@ pub async fn watch(args: &[String]) -> Result<()> {
                             }
                             println!("K {:.1} {name}", now_ms());
                         }
+                        // Alt and a letter together, as Alt+Y on a UAC prompt.
+                        (Some("alt"), Some(letter)) => {
+                            let Some(c) = letter.chars().next() else { continue };
+                            for (keysym, down) in [(0xffe9, true), (c as u32, true), (c as u32, false), (0xffe9, false)] {
+                                let _ = handle.send(ClientCommand::Key { keysym, keycode: None, down }).await;
+                            }
+                            println!("K {:.1} alt+{c}", now_ms());
+                        }
+                        // Characters typed one key at a time.
+                        (Some("type"), Some(text)) => {
+                            for c in text.chars() {
+                                for down in [true, false] {
+                                    let _ = handle.send(ClientCommand::Key { keysym: c as u32, keycode: None, down }).await;
+                                }
+                            }
+                            println!("K {:.1} type {text}", now_ms());
+                        }
+                        // A left click at a pixel of the picture.
+                        (Some("click"), Some(x)) => {
+                            let (Ok(x), Some(Ok(y))) = (x.parse::<u16>(), w.next().map(str::parse::<u16>)) else { continue };
+                            for button_mask in [0, 1, 0] {
+                                let _ = handle.send(ClientCommand::Pointer { x, y, button_mask }).await;
+                                tokio::time::sleep(Duration::from_millis(30)).await;
+                            }
+                            println!("K {:.1} click {x} {y}", now_ms());
+                        }
                         (Some("png"), Some(path)) => {
                             if let Some(img) = image::RgbaImage::from_raw(fb.width, fb.height, fb.rgba.clone()) {
                                 let _ = img.save(path);
