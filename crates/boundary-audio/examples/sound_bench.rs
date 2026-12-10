@@ -1,6 +1,8 @@
 //! Measuring Boundary's sound.
 //!
 //! ```text
+//! sound_bench codec
+//!     What Opus costs a core, encoding and decoding music.
 //! sound_bench capture [bursts]
 //!     Plays short quiet tone bursts on this computer and finds each in what
 //!     the capture hands the session, decoded: the host's share of the delay
@@ -100,62 +102,91 @@ mod bench {
         println!("output runs at {rate} Hz");
         let mut decoder = Decoder::new()?;
         let mut out = vec![0.0f32; FRAME * 2];
-        let mut found = Vec::new();
-        let mut last_found: Option<Instant> = None;
-        let mut packets = 0u64;
-        let mut bytes = 0u64;
+        // Each burst found: when its first sample was captured, by the
+        // packet's stamp, and when the packet holding it was ready to send.
+        let mut found: Vec<(Instant, Instant)> = Vec::new();
         let begun = Instant::now();
-        let mut encode_wait = Duration::ZERO;
         while begun.elapsed() < Duration::from_millis(bursts as u64 * 1000 + 1500) {
-            let asked = Instant::now();
             let Some(packet) = capture.next(Duration::from_millis(50))? else {
                 continue;
             };
-            encode_wait += asked.elapsed();
-            packets += 1;
-            bytes += packet.data.len() as u64;
+            let ready = Instant::now();
             decoder.decode(Source::Packet(&packet.data), &mut out);
             if let Some(i) = out.iter().position(|s| s.abs() > LEVEL / 4.0) {
                 let at =
                     packet.captured + Duration::from_secs_f64((i / 2) as f64 / SAMPLE_RATE as f64);
-                if last_found.is_none_or(|l| at > l + Duration::from_millis(500)) {
-                    found.push(at);
-                    last_found = Some(at);
+                if found
+                    .last()
+                    .is_none_or(|(l, _)| at > *l + Duration::from_millis(500))
+                {
+                    found.push((at, ready));
                 }
             }
         }
         let played = played.lock().unwrap().clone();
-        let mut delays: Vec<f64> = Vec::new();
+        let ms = |a: Instant, b: Instant| -> f64 {
+            if a >= b {
+                a.duration_since(b).as_secs_f64() * 1000.0
+            } else {
+                -(b.duration_since(a).as_secs_f64() * 1000.0)
+            }
+        };
+        let (mut stamped, mut ready) = (Vec::new(), Vec::new());
+        let mut missed = 0;
         for p in &played {
-            if let Some(f) = found.iter().find(|f| **f + Duration::from_millis(300) > *p) {
-                delays.push(if *f >= *p {
-                    f.duration_since(*p).as_secs_f64() * 1000.0
-                } else {
-                    -(p.duration_since(*f).as_secs_f64() * 1000.0)
-                });
+            match found.iter().find(|(f, _)| {
+                *f + Duration::from_millis(50) > *p && *f < *p + Duration::from_millis(300)
+            }) {
+                Some((f, r)) => {
+                    stamped.push(ms(*f, *p));
+                    ready.push(ms(*r, *p));
+                }
+                None => missed += 1,
             }
         }
-        delays.sort_by(f64::total_cmp);
-        println!(
-            "capture: {} bursts played, {} found; device to decoded capture ms: {:?}",
-            played.len(),
-            found.len(),
-            delays
-                .iter()
+        stamped.sort_by(f64::total_cmp);
+        ready.sort_by(f64::total_cmp);
+        let round = |v: &[f64]| {
+            v.iter()
                 .map(|d| (d * 10.0).round() / 10.0)
                 .collect::<Vec<_>>()
+        };
+        println!(
+            "capture: {} bursts played, {missed} not found",
+            played.len()
         );
-        if !delays.is_empty() {
+        println!(
+            "capture: onset stamp minus speaker time, ms: {:?}",
+            round(&stamped)
+        );
+        println!(
+            "capture: packet ready to send minus speaker time, ms: {:?}",
+            round(&ready)
+        );
+        if !ready.is_empty() {
             println!(
-                "capture: p50 {:.1} ms, worst {:.1} ms",
-                delays[delays.len() / 2],
-                delays[delays.len() - 1]
+                "capture: ready p50 {:.1} ms, worst {:.1} ms",
+                ready[ready.len() / 2],
+                ready[ready.len() - 1]
             );
         }
+        drop(_stream);
+        // Music: what sound costs on the wire while it plays.
+        let (_stream, _, _) = play(music, Vec::new())?;
+        std::thread::sleep(Duration::from_millis(500));
+        while capture.next(Duration::from_millis(1))?.is_some() {}
+        let (mut packets, mut bytes) = (0u64, 0u64);
+        let playing = Instant::now();
+        while playing.elapsed() < Duration::from_secs(10) {
+            if let Some(p) = capture.next(Duration::from_millis(50))? {
+                packets += 1;
+                bytes += p.data.len() as u64;
+            }
+        }
         println!(
-            "capture while playing: {packets} packets, {bytes} bytes in {:.1} s ({:.0} kbit/s of Opus)",
-            begun.elapsed().as_secs_f64(),
-            bytes as f64 * 8.0 / begun.elapsed().as_secs_f64() / 1000.0
+            "capture playing music: {packets} packets, {bytes} bytes of Opus in 10 s ({:.0} kbit/s Opus, {:.0} kbit/s with headers)",
+            bytes as f64 * 8.0 / 10.0 / 1000.0,
+            (bytes + packets * boundary_audio::codec::OVERHEAD as u64) as f64 * 8.0 / 10.0 / 1000.0
         );
         drop(_stream);
         // Nothing playing now: what goes out?
@@ -170,6 +201,46 @@ mod bench {
             }
         }
         println!("capture idle: {idle_packets} packets, {idle_bytes} bytes in 10 s");
+        Ok(())
+    }
+
+    /// What Opus costs a core: frames of the music encoded and decoded.
+    pub fn codec() -> Result<()> {
+        let mut encoder = boundary_audio::codec::Encoder::new()?;
+        let mut decoder = Decoder::new()?;
+        let frames = 3000u64;
+        let pcm: Vec<Vec<f32>> = (0..frames)
+            .map(|n| {
+                (0..FRAME as u64)
+                    .flat_map(|i| {
+                        let s = music(n * FRAME as u64 + i, SAMPLE_RATE) * 20.0;
+                        [s, s * 0.8]
+                    })
+                    .collect()
+            })
+            .collect();
+        let began = Instant::now();
+        let packets: Vec<Vec<u8>> = pcm
+            .iter()
+            .map(|f| encoder.encode(f))
+            .collect::<Result<_>>()?;
+        let encode = began.elapsed();
+        let mut out = vec![0.0f32; FRAME * 2];
+        let began = Instant::now();
+        for p in &packets {
+            decoder.decode(Source::Packet(p), &mut out);
+        }
+        let decode = began.elapsed();
+        let audio = Duration::from_millis(frames * 10);
+        println!(
+            "codec: {frames} frames ({:.0} s of sound): encode {:.1} us a frame ({:.2}% of a core), decode {:.1} us a frame ({:.2}% of a core), {:.0} kbit/s",
+            audio.as_secs_f64(),
+            encode.as_secs_f64() * 1e6 / frames as f64,
+            encode.as_secs_f64() / audio.as_secs_f64() * 100.0,
+            decode.as_secs_f64() * 1e6 / frames as f64,
+            decode.as_secs_f64() / audio.as_secs_f64() * 100.0,
+            packets.iter().map(Vec::len).sum::<usize>() as f64 * 8.0 / audio.as_secs_f64() / 1000.0
+        );
         Ok(())
     }
 
@@ -441,6 +512,7 @@ async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |n: usize| args.get(n).map(String::as_str);
     match arg(0) {
+        Some("codec") => bench::codec(),
         Some("capture") => bench::capture(arg(1).and_then(|n| n.parse().ok()).unwrap_or(10)),
         Some("host") => {
             bench::host(
@@ -460,7 +532,7 @@ async fn main() -> anyhow::Result<()> {
             .await
         }
         _ => anyhow::bail!(
-            "usage: sound_bench capture [bursts] | host <s> <file> [--music] [--motion] | listen <file> <s> [--silent]"
+            "usage: sound_bench codec | capture [bursts] | host <s> <file> [--music] [--motion] | listen <file> <s> [--silent]"
         ),
     }
 }

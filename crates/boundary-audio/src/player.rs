@@ -379,7 +379,10 @@ where
                 }
             },
             |error: cpal::Error| {
-                if error.kind() != cpal::ErrorKind::DeviceChanged {
+                if !matches!(
+                    error.kind(),
+                    cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::Xrun
+                ) {
                     eprintln!("Sound playback: {error}");
                 }
             },

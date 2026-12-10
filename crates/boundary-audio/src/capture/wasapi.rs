@@ -178,8 +178,19 @@ where
                 });
             },
             move |error: cpal::Error| {
-                // Following the default device is not a failure.
-                if error.kind() != cpal::ErrorKind::DeviceChanged {
+                // Following the default device, and a glitch, which loopback
+                // reports each time sound starts after silence, are not
+                // failures. Opening the stream again for a glitch lost the
+                // sound after it.
+                use cpal::ErrorKind::*;
+                if matches!(
+                    error.kind(),
+                    DeviceNotAvailable
+                        | StreamInvalidated
+                        | BackendError
+                        | ResourceExhausted
+                        | Other
+                ) {
                     eprintln!("Sound capture: {error}");
                     failed.store(true, Ordering::Relaxed);
                 }
