@@ -68,6 +68,10 @@ pub struct Seen {
     pub asked: bool,
     /// How long the person has been at their desktop.
     pub at_desktop_for: Duration,
+    /// A helper connected to it may use its tools, but not here, where they
+    /// would run as the system account: it is better off connecting again
+    /// to the app, which runs them as the person.
+    pub tools_waiting: bool,
 }
 
 pub fn decide(seen: Seen) -> Step {
@@ -79,8 +83,15 @@ pub fn decide(seen: Seen) -> Step {
     }
     // A helper being served keeps its connection until it leaves: moving it
     // would mean a reconnect they would see.
-    if seen.sessions > 0 {
+    // Except a helper whose tools are allowed but held back here: with the
+    // app waiting, it is let go with "connection lost", so its viewer
+    // connects again at once, to the app, and its tools work. A tick in
+    // the person's settings is not left unhonoured after a restart.
+    if seen.sessions > 0 && !(seen.asked && seen.tools_waiting) {
         return Step::Serve;
+    }
+    if seen.sessions > 0 {
+        return Step::StepAside;
     }
     if seen.asked || seen.at_desktop_for >= GIVE_UP {
         Step::StepAside
@@ -299,6 +310,26 @@ mod tests {
             decide(Seen {
                 asked: true,
                 sessions: 1,
+                ..seen()
+            }),
+            Step::Serve
+        );
+        // A helper whose tools wait for the app is handed over, so its
+        // tools work as soon as the app answers.
+        assert_eq!(
+            decide(Seen {
+                asked: true,
+                sessions: 1,
+                tools_waiting: true,
+                ..seen()
+            }),
+            Step::StepAside
+        );
+        // Not before the app is there to take it.
+        assert_eq!(
+            decide(Seen {
+                sessions: 1,
+                tools_waiting: true,
                 ..seen()
             }),
             Step::Serve

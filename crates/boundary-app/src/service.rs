@@ -131,6 +131,51 @@ pub fn passwd_entry(line: &str) -> Option<(u32, u32, String, PathBuf)> {
     ))
 }
 
+/// The commands that open (or close again) Boundary's direct port in ufw
+/// and firewalld, for the ones that are on. Linux firewalls go by port, not
+/// by program, so this opens the one port the app answers on directly,
+/// UDP and TCP; everything else reaches it through the relay anyway.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn firewall_commands(
+    ufw: bool,
+    firewalld: bool,
+    open: bool,
+) -> Vec<(&'static str, Vec<String>)> {
+    let port = boundary_session::direct::PORT;
+    let mut commands = Vec::new();
+    for protocol in ["udp", "tcp"] {
+        if ufw {
+            let mut args = Vec::new();
+            if !open {
+                args.push("delete".to_string());
+            }
+            args.extend([
+                "allow".to_string(),
+                format!("{port}/{protocol}"),
+                "comment".to_string(),
+                "DeskVNC Support".to_string(),
+            ]);
+            commands.push(("ufw", args));
+        }
+        if firewalld {
+            commands.push((
+                "firewall-cmd",
+                vec![
+                    "--permanent".to_string(),
+                    format!(
+                        "--{}-port={port}/{protocol}",
+                        if open { "add" } else { "remove" }
+                    ),
+                ],
+            ));
+        }
+    }
+    if firewalld {
+        commands.push(("firewall-cmd", vec!["--reload".to_string()]));
+    }
+    commands
+}
+
 #[cfg(target_os = "linux")]
 pub use imp::*;
 
@@ -259,6 +304,47 @@ mod imp {
             .into_owned())
     }
 
+    /// Whether ufw and firewalld are on, as root sees them.
+    fn firewalls() -> (bool, bool) {
+        let ufw = Command::new("ufw")
+            .arg("status")
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Status: active"));
+        let firewalld = Command::new("firewall-cmd")
+            .arg("--state")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        (ufw, firewalld)
+    }
+    fn firewall_open() -> Vec<(&'static str, Vec<String>)> {
+        let (ufw, firewalld) = firewalls();
+        super::firewall_commands(ufw, firewalld, true)
+    }
+    fn firewall_close() -> Vec<(&'static str, Vec<String>)> {
+        let (ufw, firewalld) = firewalls();
+        super::firewall_commands(ufw, firewalld, false)
+    }
+    /// Whether the direct port is open in the firewall that is on, or no
+    /// firewall is on, for the permissions screen. Reading ufw's rules
+    /// needs root, so a firewall this cannot read counts as not open.
+    pub fn firewall_open_now() -> bool {
+        let (ufw, firewalld) = firewalls();
+        if !ufw && !firewalld {
+            return true;
+        }
+        let port = format!("{}/udp", boundary_session::direct::PORT);
+        (!ufw
+            || Command::new("ufw")
+                .arg("status")
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&port)))
+            && (!firewalld
+                || Command::new("firewall-cmd")
+                    .args(["--query-port", &port])
+                    .output()
+                    .is_ok_and(|o| o.status.success()))
+    }
+
     /// `--install-service [uid data]` or `--uninstall-service`, as root.
     pub fn run_elevated(args: &[String]) -> Result<()> {
         match args.first().map(String::as_str) {
@@ -319,6 +405,18 @@ mod imp {
         systemctl(&["daemon-reload"])?;
         systemctl(&["enable", UNIT_NAME])?;
         systemctl(&["restart", UNIT_NAME])?;
+        // In the same administrator step: open the direct port in the
+        // firewall that is on, if one is, so helpers on this network
+        // connect directly rather than round through the relay.
+        for (program, args) in firewall_open() {
+            if Command::new(program)
+                .args(&args)
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                println!("{program} {}", args.join(" "));
+            }
+        }
         println!(
             "DeskVNC Support now runs at the sign in screen for {}'s paired helpers.",
             owner.name
@@ -337,6 +435,9 @@ mod imp {
             std::env::current_exe()?.display()
         );
         let _ = systemctl(&["disable", "--now", UNIT_NAME]);
+        for (program, args) in firewall_close() {
+            let _ = Command::new(program).args(&args).status();
+        }
         let _ = std::fs::remove_file(UNIT);
         let _ = systemctl(&["daemon-reload"]);
         let _ = std::fs::remove_file(PROGRAM);
@@ -537,6 +638,30 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_firewall_is_opened_only_where_one_is_on() {
+        assert!(firewall_commands(false, false, true).is_empty());
+        let ufw = firewall_commands(true, false, true);
+        assert_eq!(ufw.len(), 2);
+        assert!(ufw.iter().all(|(p, _)| *p == "ufw"));
+        assert_eq!(ufw[0].1[..2], ["allow".to_string(), "5940/udp".to_string()]);
+        let closed = firewall_commands(true, false, false);
+        assert_eq!(closed[0].1[0], "delete");
+        let firewalld = firewall_commands(false, true, true);
+        assert!(
+            firewalld
+                .iter()
+                .any(|(_, a)| a.contains(&"--add-port=5940/tcp".to_string()))
+        );
+        assert_eq!(firewalld.last().unwrap().1, ["--reload".to_string()]);
+        let removed = firewall_commands(false, true, false);
+        assert!(
+            removed
+                .iter()
+                .any(|(_, a)| a.contains(&"--remove-port=5940/udp".to_string()))
+        );
+    }
 
     #[test]
     fn the_unit_runs_the_root_copy_for_one_account() {

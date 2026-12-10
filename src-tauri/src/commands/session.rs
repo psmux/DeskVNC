@@ -819,6 +819,14 @@ fn forward_events(
                         let _ = app.emit(crate::agent::AGENT_EVENT, event);
                     }
                 }
+                // Why a Boundary computer's desktop is not taking this
+                // helper's input, or `None` once it is again. Kept for the
+                // agent plane, which refuses input with this reason.
+                SessionEvent::Protocol(ProtocolEvent::BoundaryInput { trouble }) => {
+                    if let Some(entry) = sessions.lock().get(&session_id) {
+                        entry.facts.lock().input_trouble = trouble.clone();
+                    }
+                }
                 // What a Boundary computer lets this helper do with its
                 // clipboard. Kept for the agent plane, which offers
                 // clipboard.read and clipboard.write on the limb only while

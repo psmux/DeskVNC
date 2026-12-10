@@ -230,11 +230,69 @@ pub fn status() -> Status {
             integrity: boundary_platform::secure::own_integrity(),
         }
     }
-    #[cfg(not(windows))]
-    Status {
+    #[cfg(target_os = "macos")]
+    return Status {
         service: crate::login::enabled(),
+        firewall: macos_firewall_allows(),
         ..Status::default()
+    };
+    #[cfg(target_os = "linux")]
+    return Status {
+        service: crate::login::enabled(),
+        firewall: crate::service::firewall_open_now(),
+        ..Status::default()
+    };
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    Status::default()
+}
+
+/// The macOS application firewall.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const SOCKETFILTERFW: &str = "/usr/libexec/ApplicationFirewall/socketfilterfw";
+
+/// Whether the macOS application firewall lets this app take connections:
+/// it is off, or it lists the app as allowed. Asking needs no administrator.
+#[cfg(target_os = "macos")]
+fn macos_firewall_allows() -> bool {
+    let run = |args: &[&str]| {
+        std::process::Command::new(SOCKETFILTERFW)
+            .args(args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
+            .unwrap_or_default()
+    };
+    if run(&["--getglobalstate"]).contains("disabled") {
+        return true;
     }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    macos_firewall_permits(&run(&["--getappblocked", &exe.to_string_lossy()]))
+}
+
+/// What `socketfilterfw --getappblocked` said, read: the app is listed and
+/// permitted.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn macos_firewall_permits(answer: &str) -> bool {
+    let answer = answer.to_lowercase();
+    answer.contains("permitted") && !answer.contains("not part of")
+}
+
+/// The shell lines that, run as root, allow `app` in the macOS application
+/// firewall, so macOS never asks whether it may accept incoming
+/// connections. Nothing happens on a Mac without the program.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn macos_firewall_script(apps: &[&str]) -> String {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    let mut script = format!("if [ -x {SOCKETFILTERFW} ]; then\n");
+    for app in apps {
+        let app = quote(app);
+        script.push_str(&format!(
+            "  {SOCKETFILTERFW} --add {app} >/dev/null 2>&1 || true\n  {SOCKETFILTERFW} --unblockapp {app} >/dev/null 2>&1 || true\n"
+        ));
+    }
+    script.push_str("fi\n");
+    script
 }
 
 #[cfg(test)]
@@ -301,6 +359,27 @@ mod tests {
             per_user_copy(r"C:\Users\someone\AppData\Local"),
             r"C:\Users\someone\AppData\Local\Programs\DeskVNC Support\DeskVNC Support.exe"
         );
+    }
+
+    #[test]
+    fn the_macos_firewall_is_told_to_allow_each_copy() {
+        let script =
+            macos_firewall_script(&["/Applications/It's DeskVNC Support.app", "/Library/x.app"]);
+        assert!(script.starts_with(&format!("if [ -x {SOCKETFILTERFW} ]; then\n")));
+        assert!(script.contains(&format!(
+            r"{SOCKETFILTERFW} --add '/Applications/It'\''s DeskVNC Support.app'"
+        )));
+        assert!(script.contains(&format!("{SOCKETFILTERFW} --unblockapp '/Library/x.app'")));
+        assert!(script.ends_with("fi\n"));
+        assert!(macos_firewall_permits(
+            "Incoming connection to the application is permitted"
+        ));
+        assert!(!macos_firewall_permits(
+            "Incoming connection to the application is blocked"
+        ));
+        assert!(!macos_firewall_permits(
+            "The application is not part of the firewall"
+        ));
     }
 
     #[test]

@@ -153,6 +153,16 @@ async fn serve() -> Result<()> {
             asked: read_note(&dir, handover::WANTED)
                 .is_some_and(|n| handover::fresh(&n, handover::now_ms(), handover::FRESH)),
             at_desktop_for: at_desktop_since.map(|s| s.elapsed()).unwrap_or_default(),
+            tools_waiting: here && {
+                let access = Access::load(&access_path).unwrap_or_default();
+                sessions.iter().any(|(peer, _, session)| {
+                    !session.tools_allowed()
+                        && access
+                            .helpers
+                            .iter()
+                            .any(|h| h.id == *peer && h.tools && access.computer.tools)
+                })
+            },
         });
         if step != handover::Step::Serve {
             event(&dir, &handover::Event::SteppedAside);
@@ -922,7 +932,11 @@ cat > "$plist.partial" <<'DESKVNC_PLIST'
 chown root:wheel "$plist.partial"
 chmod 644 "$plist.partial"
 mv -f "$plist.partial" "$plist"
-"#,
+{firewall}"#,
+            // In the same administrator step: both copies through the
+            // application firewall, so macOS never asks whether they may
+            // accept incoming connections.
+            firewall = crate::setup::macos_firewall_script(&[ROOT_APP, source]),
             dir = quote(ROOT_DIR),
             app = quote(ROOT_APP),
             plist = quote(&plist),
@@ -1434,6 +1448,12 @@ mod tests {
             "/Users/some one",
         );
         sh_syntax(&script);
+        // Both copies are let through the application firewall, after the
+        // job is in place, so macOS never asks about incoming connections.
+        let firewall = script.find("socketfilterfw --add").unwrap();
+        assert!(firewall > script.find(r#"mv -f "$plist.partial""#).unwrap());
+        assert!(script.contains(&format!("--unblockapp '{ROOT_APP}'")));
+        assert!(script.contains(r"--unblockapp '/Applications/It'\''s DeskVNC Support.app'"));
         // Copied whole, without quarantine, then given to root.
         assert!(
             script

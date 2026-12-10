@@ -336,6 +336,23 @@ impl Unattended {
             Err(error) => self.fail(format!("{error:#}")),
         }
     }
+    /// The person changed what a helper may do during a session with them.
+    /// When that helper is paired, the change is kept in their entry too,
+    /// so it holds for their next connection and after a restart. Before,
+    /// the sharing screen's checkbox changed the session alone, and a
+    /// helper whose tools were allowed after pairing found them taken back
+    /// after the next restart.
+    pub fn remember(&mut self, peer: &str, tools: Option<bool>, clipboard: Option<bool>) {
+        let Some(helper) = self.access.helpers.iter_mut().find(|h| h.id == peer) else {
+            return;
+        };
+        let mut p = helper.permissions();
+        remember_choice(&mut p, tools, clipboard);
+        if p != helper.permissions() {
+            helper.set_permissions(p);
+            self.save();
+        }
+    }
     pub fn is_paired(&self, peer: &str) -> bool {
         self.access.helpers.iter().any(|h| h.id == peer)
     }
@@ -368,7 +385,10 @@ impl Unattended {
             while let Ok(notice) = listener.notices.try_recv() {
                 match notice {
                     Notice::Ready { .. } => {
-                        log(&self.access_path, "listening");
+                        log(
+                            &self.access_path,
+                            &format!("listening, at {} ms", crate::handover::now_ms()),
+                        );
                         self.reachable = true;
                         self.message =
                             "Unattended access is on. Paired helpers can connect any time".into();
@@ -433,9 +453,10 @@ impl Unattended {
                         if let Ok(access) = Access::load(&self.access_path) {
                             self.access = access;
                         }
-                        self.say(format!(
+                        self.error = false;
+                        self.message = format!(
                             "{name} used the password and is now paired. Change or remove them under Paired helpers"
-                        ));
+                        );
                     }
                     Notice::Refused { name, reason, .. } => {
                         log(&self.access_path, &format!("turned away {name}: {reason}"));
@@ -1105,7 +1126,7 @@ impl Unattended {
         };
         let mut answer = None;
         egui::Window::new("Run commands as the system account?")
-            .id(egui::Id::new("system tools question"))
+            .id(egui::Id::unique("system tools question"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -1475,6 +1496,16 @@ impl Unattended {
     }
 }
 
+/// Apply what the person changed in a session to a paired helper's list.
+fn remember_choice(p: &mut Permissions, tools: Option<bool>, clipboard: Option<bool>) {
+    if let Some(tools) = tools {
+        p.tools = tools;
+    }
+    if let Some(clipboard) = clipboard {
+        p.clipboard = clipboard;
+    }
+}
+
 /// Whether to offer setting up the copy at the sign in screen.
 /// The person's answer to a helper who is not paired: nothing beyond
 /// viewing and control unless they ticked it, and nothing at all when they
@@ -1637,7 +1668,49 @@ pub mod autostart {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ask, after_connect, answer, label, show_login_notice};
+    use super::{Ask, after_connect, answer, label, remember_choice, show_login_notice};
+
+    /// The field report: tools allowed on the sharing screen after the
+    /// helper was paired were taken back after a restart, because the tick
+    /// changed the session alone. It is kept in the helper's entry now, and
+    /// read back from the file as a restarted app reads it.
+    #[test]
+    fn tools_allowed_during_a_session_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("tools-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("access.json");
+        let id = boundary_session::unattended::SecretKey::generate()
+            .public()
+            .to_string();
+        let mut access = Access {
+            enabled: true,
+            ..Access::default()
+        };
+        // Paired while tools were still off.
+        access.trust(&id, "Sam", true).unwrap();
+        access.save(&path).unwrap();
+        // The person ticks the helper's tools on the sharing screen.
+        let mut p = access.helpers[0].permissions();
+        remember_choice(&mut p, Some(true), None);
+        access.helpers[0].set_permissions(p);
+        access.save(&path).unwrap();
+        // A restart: everything is read from the file again.
+        let after = Access::load(&path).unwrap();
+        let helper = &after.helpers[0];
+        assert!(helper.tools, "the tick did not survive");
+        assert!(!helper.clipboard, "nothing else changed");
+        assert!(after.computer.tools);
+        // Taken away again the same way, and that holds too.
+        let mut p = helper.permissions();
+        remember_choice(&mut p, Some(false), Some(true));
+        let mut after = after.clone();
+        after.helpers[0].set_permissions(p);
+        after.save(&path).unwrap();
+        let again = Access::load(&path).unwrap();
+        assert!(!again.helpers[0].tools && again.helpers[0].clipboard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use boundary_session::{
         Approval,
         unattended::{Access, Helper},

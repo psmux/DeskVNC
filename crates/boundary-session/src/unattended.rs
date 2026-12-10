@@ -508,6 +508,7 @@ where
     Listener { notices, cancel }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_listener<F>(
     notices: &mpsc::Sender<Notice>,
     stop: &CancellationToken,

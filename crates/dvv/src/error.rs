@@ -54,6 +54,9 @@ pub mod codes {
     pub const LEASE_NOT_HELD: &str = "LEASE_NOT_HELD";
     /// The lease went away underneath a call that had it.
     pub const LEASE_REVOKED: &str = "LEASE_REVOKED";
+    /// The remote desktop is not taking input now, and the message says why,
+    /// such as a window that runs as administrator in front.
+    pub const INPUT_BLOCKED: &str = "INPUT_BLOCKED";
     /// Text was about to be typed into a screen this attachment has not read.
     ///
     /// The content fence, `limb_core::fence::ContentFence`. Minted by the shell
@@ -166,6 +169,9 @@ pub fn hint_for(code: &str) -> &'static str {
         "LEASE_REVOKED" => {
             "The person at the remote computer has taken back the helper's tools in DeskVNC Support. Nothing is sent until they allow them again: tell the user, and try again after they have."
         }
+        "INPUT_BLOCKED" => {
+            "The remote computer said its desktop is not taking your typing and clicks right now, and the message says why: most often a window that runs as administrator is in front, or a lock screen or permission prompt this helper may not use. Nothing was sent. Tell the user the reason and how the person there can allow it; read the screen again later, since it clears by itself once that window or prompt goes."
+        }
         "NOT_READY" | "NOT_CONNECTED" => {
             "The machine is not connected yet, or its picture has not filled yet. Call dvv_wait with until connected and try again; if it stays like this, call dvv_reconnect. Do not ask the user to reopen the machine."
         }
@@ -257,6 +263,7 @@ mod tests {
         for code in [
             "LEASE_NOT_HELD",
             "LEASE_REVOKED",
+            "INPUT_BLOCKED",
             "NOT_READY",
             "WRONG_PROTOCOL",
             "POLICY_DENIED",

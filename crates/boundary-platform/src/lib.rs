@@ -710,19 +710,22 @@ impl Capturer {
                 "That computer is showing its lock screen or a permission prompt, and its owner has not allowed you to work there",
             );
         }
-        if !self.away && !self.elevated_allowed {
-            if self.link.is_some() && secure::input_blocked() {
-                return refused(
-                    "A window that runs as administrator has the foreground, and that computer's owner has not allowed you to control those",
-                );
-            }
-            return None;
-        }
         if !self.away {
-            let link = self.link.as_mut()?;
+            // Windows drops input from a program for every window while one
+            // that runs above it, such as one opened with Run as
+            // administrator, has the foreground. Silently, so a helper saw
+            // nothing happen at all. The helper is told why instead, and how
+            // the person there can change it, whenever the input cannot go
+            // through the service's SYSTEM copy.
             if !secure::input_blocked() {
                 return None;
             }
+            if !self.elevated_allowed {
+                return refused(ELEVATED_NOT_ALLOWED);
+            }
+            let Some(link) = self.link.as_mut() else {
+                return refused(ELEVATED_NO_SERVICE);
+            };
             return Some(link.input(input.clone()).map_err(|error| {
                 InputUnavailable {
                     trouble: InputTrouble::Other,
@@ -1371,6 +1374,13 @@ mod permissions {
         unsafe { AXIsProcessTrusted() }
     }
 }
+/// Told to a helper whose input meets a window that runs as administrator
+/// it is not allowed to control.
+pub const ELEVATED_NOT_ALLOWED: &str = "A window that runs as administrator is in front on that computer, and its owner has not allowed you to control those. They can allow it in DeskVNC Support, Settings, Unattended access: Control windows that run as administrator";
+/// Told to a helper whose input meets a window that runs as administrator
+/// with no service to type past it.
+pub const ELEVATED_NO_SERVICE: &str = "A window that runs as administrator is in front on that computer, and Windows keeps DeskVNC Support's typing and clicks away from it. The person there can close or answer that window, or allow Control windows that run as administrator in DeskVNC Support's settings, which sets up its service once";
+
 pub fn screen_permission() -> bool {
     #[cfg(target_os = "macos")]
     {

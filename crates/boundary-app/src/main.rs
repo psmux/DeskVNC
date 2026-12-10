@@ -1231,6 +1231,10 @@ impl App {
                     && let Some(session) = &self.session
                 {
                     session.set_tools(self.tools);
+                    // Kept for a paired helper, so it holds after a restart.
+                    if let Some((_, peer)) = &self.helper {
+                        self.unattended.remember(peer, Some(self.tools), None);
+                    }
                 }
             }
             if self.clipboard_offered {
@@ -1240,6 +1244,9 @@ impl App {
                     && let Some(session) = &self.session
                 {
                     session.set_clipboard_read(self.clipboard);
+                    if let Some((_, peer)) = &self.helper {
+                        self.unattended.remember(peer, None, Some(self.clipboard));
+                    }
                 }
             }
             if let Some(note) = clipboard_note(
