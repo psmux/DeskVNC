@@ -102,6 +102,7 @@ pub fn decide(seen: Seen) -> Step {
 
 /// What the service does with the copy at the sign in screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Service {
     /// Leave things as they are.
     Keep,
@@ -119,6 +120,7 @@ pub enum Service {
 /// It starts the copy while nobody is signed in or the screen is locked,
 /// and never stops it for a sign in or an unlock: the copy steps aside on
 /// its own once the app in the tray has the ID.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn service(console: Option<(u32, bool, bool)>, running: Option<u32>) -> Service {
     let Some((session, signed_in, locked)) = console else {
         // Between sessions, for a moment: nothing to decide yet.
@@ -137,6 +139,7 @@ pub fn service(console: Option<(u32, bool, bool)>, running: Option<u32>) -> Serv
 /// the console session now: somebody is signed in there, and it has not
 /// started it for this sign in yet. `started` is the session it last
 /// started it in, cleared when nobody is signed in.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn start_tray(console: Option<(u32, bool, bool)>, started: Option<u32>) -> Option<u32> {
     let (session, signed_in, _) = console?;
     (signed_in && started != Some(session)).then_some(session)

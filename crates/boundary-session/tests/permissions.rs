@@ -145,16 +145,21 @@ async fn a_helper_with_the_password_is_paired_with_the_list_and_comes_back_witho
             helper,
             local(),
         )));
-        loop {
+        // Held until the helper has heard it is in: dropping it ends it.
+        let _held = loop {
             match listener.notices.recv().await {
-                Some(Notice::Connected { by_password, .. }) => {
+                Some(Notice::Connected {
+                    by_password,
+                    session,
+                    ..
+                }) => {
                     assert!(!by_password);
-                    break;
+                    break session;
                 }
                 Some(Notice::Ask { .. }) => panic!("a paired helper was asked"),
                 _ => {}
             }
-        }
+        };
         assert_eq!(again.await.unwrap(), Ok(true));
     })
     .await

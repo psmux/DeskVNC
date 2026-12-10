@@ -17,6 +17,7 @@ use boundary_session::permissions::SystemTools;
 use serde::{Deserialize, Serialize};
 
 /// What the elevated run does.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     /// Install or update the service that answers at the sign in screen,
@@ -32,6 +33,7 @@ pub struct Plan {
     pub admin: SystemTools,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl Plan {
     /// The plan as one command line word.
     pub fn encode(&self) -> String {
@@ -63,6 +65,7 @@ impl Plan {
 
 /// The name every firewall rule this app adds starts with, so they can all
 /// be found and taken away again.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const RULE: &str = "DeskVNC Support";
 
 /// The profiles the rules apply to.
@@ -76,10 +79,12 @@ pub const RULE: &str = "DeskVNC Support";
 /// hotel or an office guest network, and Windows would still ask about the
 /// app there. Each rule names the program, so no other program gains
 /// anything from it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const PROFILES: &str = "any";
 
 /// The `netsh` arguments that add the rules for one program: TCP and UDP
 /// in, that program only.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn firewall_add(program: &str, label: &str) -> Vec<Vec<String>> {
     ["TCP", "UDP"]
         .into_iter()
@@ -103,6 +108,7 @@ pub fn firewall_add(program: &str, label: &str) -> Vec<Vec<String>> {
 
 /// The `netsh` arguments that take every rule for one program away, so
 /// adding them again never leaves two.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn firewall_delete(program: &str) -> Vec<String> {
     vec![
         "advfirewall".into(),
@@ -116,6 +122,7 @@ pub fn firewall_delete(program: &str) -> Vec<String> {
 }
 
 /// Where a person's own copy of the app lives once installed for them.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn per_user_copy(local_app_data: &str) -> String {
     format!(r"{local_app_data}\Programs\DeskVNC Support\DeskVNC Support.exe")
 }
