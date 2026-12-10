@@ -1927,6 +1927,33 @@ const MAX_VIDEO_GAP: Duration = Duration::from_millis(250);
 /// Data allowed on its way before the link has measured itself.
 const MIN_BYTES_IN_FLIGHT: u64 = 128 * 1024;
 
+/// How long the helper may say nothing about updates on their way before
+/// the link is taken for broken. A helper whose acknowledgements stopped
+/// while its pings went on held a host at twelve updates in flight for
+/// good: nothing more was sent, and nothing ended the session. As long as
+/// one screen may take to go ([`SCREEN_DEADLINE`]), since an update not
+/// answered in that time was not going to be.
+const ACK_DEADLINE: Duration = SCREEN_DEADLINE;
+
+/// Wait for the helper to say it has shown more. `since` is when it last
+/// said anything about what is on its way ([`Pace::unanswered_since`]).
+/// False when the session is ending; an error once it has been silent for
+/// [`ACK_DEADLINE`], which ends the session as a lost link, so the helper
+/// connects again and starts from a whole screen.
+async fn answer(shown: &mut watch::Receiver<u64>, since: Option<Instant>) -> Result<bool> {
+    let deadline = since.map_or_else(
+        || tokio::time::Instant::now() + ACK_DEADLINE,
+        |since| tokio::time::Instant::from_std(since + ACK_DEADLINE),
+    );
+    match tokio::time::timeout_at(deadline, shown.changed()).await {
+        Ok(changed) => Ok(changed.is_ok()),
+        Err(_) => bail!(
+            "The helper stopped saying it was shown screens for {} s",
+            ACK_DEADLINE.as_secs()
+        ),
+    }
+}
+
 /// Bytes the link carries in one round trip, as its congestion window has
 /// measured it.
 fn window(connection: &Connection) -> u64 {
@@ -2369,7 +2396,7 @@ async fn send_updates(
             }
             pace.on_full(Instant::now());
             let waiting = Instant::now();
-            if shown.changed().await.is_err() {
+            if !answer(&mut shown, pace.unanswered_since()).await? {
                 return std::future::pending().await;
             }
             crate::stats::waited(waiting.elapsed());
@@ -3311,6 +3338,61 @@ mod relay_tests {
         })
         .await
         .context("timed out")?
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    // The clock is paused in these tests, and only tokio's moves.
+
+    /// A helper that stops acknowledging ends the wait after the deadline
+    /// rather than leaving the host waiting for good, and one that answers
+    /// in time is waited for.
+    #[tokio::test(start_paused = true)]
+    async fn a_helper_that_stops_answering_is_given_up_on() {
+        let (tx, mut rx) = watch::channel(0u64);
+        let since = tokio::time::Instant::now().into_std();
+        let answered = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            tx.send_replace(5);
+            // Kept open, so only the silence can end the next wait.
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            drop(tx);
+        });
+        assert!(answer(&mut rx, Some(since)).await.unwrap());
+        assert_eq!(*rx.borrow_and_update(), 5);
+        let from = tokio::time::Instant::now();
+        let error = answer(&mut rx, Some(tokio::time::Instant::now().into_std())).await.unwrap_err();
+        assert!(format!("{error:#}").contains("stopped saying"), "{error:#}");
+        let waited = from.elapsed();
+        assert!(
+            waited >= ACK_DEADLINE && waited < ACK_DEADLINE + Duration::from_secs(1),
+            "{waited:?}"
+        );
+        answered.abort();
+    }
+
+    /// The silence counts from when the helper last answered, not from when
+    /// the host began to wait: a host that has waited most of the deadline
+    /// already does not wait a whole one more.
+    #[tokio::test(start_paused = true)]
+    async fn the_deadline_counts_from_the_last_answer() {
+        let (_tx, mut rx) = watch::channel(0u64);
+        let since = tokio::time::Instant::now().into_std();
+        tokio::time::sleep(ACK_DEADLINE - Duration::from_secs(2)).await;
+        let from = tokio::time::Instant::now();
+        assert!(answer(&mut rx, Some(since)).await.is_err());
+        assert!(from.elapsed() <= Duration::from_secs(2));
+    }
+
+    /// A session that is ending is not an error here.
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_channel_is_the_session_ending() {
+        let (tx, mut rx) = watch::channel(0u64);
+        drop(tx);
+        assert!(!answer(&mut rx, Some(tokio::time::Instant::now().into_std())).await.unwrap());
     }
 }
 

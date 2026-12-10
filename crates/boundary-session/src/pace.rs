@@ -66,6 +66,8 @@ pub(crate) struct Pace {
     /// the link can carry; while a pointer moves, and just after, it says
     /// only how little was sent.
     full: Option<(Instant, Instant)>,
+    /// When an acknowledgement last took something off the list.
+    answered: Instant,
 }
 
 impl Pace {
@@ -82,6 +84,7 @@ impl Pace {
             moved: now,
             fallback: MAX_BITRATE,
             full: None,
+            answered: now,
         }
     }
 
@@ -99,6 +102,7 @@ impl Pace {
     pub(crate) fn on_ack(&mut self, acked: u64, now: Instant) {
         while self.sent.front().is_some_and(|s| s.seq <= acked) {
             let s = self.sent.pop_front().expect("checked above");
+            self.answered = now;
             self.delivered += s.bytes;
             self.delivered_at = now;
             let rtt = now.saturating_duration_since(s.at);
@@ -138,6 +142,14 @@ impl Pace {
             Some((since, last)) if now.saturating_duration_since(last) < FULL_FOR => (since, now),
             _ => (now, now),
         });
+    }
+
+    /// Since when the helper has said nothing about what is on its way: the
+    /// later of the oldest update still waiting going out and the last
+    /// acknowledgement that took one off. `None` with nothing waiting.
+    pub(crate) fn unanswered_since(&self) -> Option<Instant> {
+        let oldest = self.sent.front()?.at;
+        Some(oldest.max(self.answered))
     }
 
     /// Updates waiting to be shown.
@@ -408,6 +420,29 @@ mod tests {
         link.run(8e6, Duration::from_millis(300), 2);
         let rate = link.pace.bitrate(6_000_000);
         assert!(rate >= 3_000_000, "video at {rate} two seconds into motion");
+    }
+
+    #[test]
+    fn silence_is_counted_from_the_last_answer() {
+        let start = Instant::now();
+        let mut pace = Pace::new(start);
+        assert_eq!(pace.unanswered_since(), None);
+        let later = |ms| start + Duration::from_millis(ms);
+        pace.on_send(1, 1000, later(10));
+        pace.on_send(2, 1000, later(20));
+        assert_eq!(pace.unanswered_since(), Some(later(10)));
+        // An answer for the first moves the clock on, though the second
+        // went out before it.
+        pace.on_ack(1, later(500));
+        assert_eq!(pace.unanswered_since(), Some(later(500)));
+        // The same answer again says nothing new.
+        pace.on_ack(1, later(900));
+        assert_eq!(pace.unanswered_since(), Some(later(500)));
+        pace.on_ack(2, later(950));
+        assert_eq!(pace.unanswered_since(), None);
+        // Sent after a long quiet spell: counted from when it went.
+        pace.on_send(3, 1000, later(5000));
+        assert_eq!(pace.unanswered_since(), Some(later(5000)));
     }
 
     #[test]
