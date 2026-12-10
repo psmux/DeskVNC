@@ -327,6 +327,13 @@ pub struct Capturer {
     /// over is new all over.
     #[cfg(windows)]
     withheld: bool,
+    /// The helper may see and use the secure desktop through the SYSTEM
+    /// copy. When not, the last picture stays up while it shows.
+    #[cfg(windows)]
+    secure_allowed: bool,
+    /// The helper may type past an elevated window through the SYSTEM copy.
+    #[cfg(windows)]
+    elevated_allowed: bool,
     /// Whether to try a stream or a duplication at all.
     #[cfg_attr(not(windows), allow(dead_code))]
     accelerated: bool,
@@ -384,6 +391,10 @@ impl Capturer {
             switched: None,
             #[cfg(windows)]
             withheld: false,
+            #[cfg(windows)]
+            secure_allowed: true,
+            #[cfg(windows)]
+            elevated_allowed: true,
             accelerated,
             #[cfg(not(target_os = "linux"))]
             monitor,
@@ -630,6 +641,14 @@ impl Capturer {
     #[cfg(windows)]
     fn from_service(&mut self) -> Option<Frame> {
         self.damage = Some(Vec::new());
+        if !self.secure_allowed {
+            // Not this helper's to see: the last picture stays up, and only
+            // the person's own desktop coming back is looked for.
+            if system::on_person_desktop() == Some(true) {
+                self.come_back();
+            }
+            return None;
+        }
         let link = self.link.as_mut()?;
         let whole = std::mem::take(&mut self.away_whole);
         match link.capture(whole) {
@@ -679,6 +698,26 @@ impl Capturer {
     /// below for every window. `None` to deliver it here.
     #[cfg(windows)]
     fn secure_input(&mut self, input: &Input) -> Option<Result<()>> {
+        let refused = |reason: &str| {
+            Some(Err(InputUnavailable {
+                trouble: InputTrouble::Other,
+                reason: reason.into(),
+            }
+            .into()))
+        };
+        if self.away && !self.secure_allowed {
+            return refused(
+                "That computer is showing its lock screen or a permission prompt, and its owner has not allowed you to work there",
+            );
+        }
+        if !self.away && !self.elevated_allowed {
+            if self.link.is_some() && secure::input_blocked() {
+                return refused(
+                    "A window that runs as administrator has the foreground, and that computer's owner has not allowed you to control those",
+                );
+            }
+            return None;
+        }
         if !self.away {
             let link = self.link.as_mut()?;
             if !secure::input_blocked() {
@@ -708,6 +747,17 @@ impl Capturer {
             reason,
         }
         .into()))
+    }
+    /// Hold this capturer to what one helper may do on the secure desktop
+    /// and in elevated windows.
+    pub fn limit(&mut self, secure_desktop: bool, elevated: bool) {
+        #[cfg(windows)]
+        {
+            self.secure_allowed = secure_desktop;
+            self.elevated_allowed = elevated;
+        }
+        #[cfg(not(windows))]
+        let _ = (secure_desktop, elevated);
     }
     /// Let go of whatever the helper held down on the secure desktop.
     #[cfg(windows)]
@@ -1137,6 +1187,9 @@ impl Desktop for NativeDesktop {
             "This computer's clipboard is not available to helpers"
         );
         self.clipboard.set(text)
+    }
+    fn limit(&mut self, secure_desktop: bool, elevated: bool) {
+        self.screen.limit(secure_desktop, elevated);
     }
     fn release(&mut self) {
         #[cfg(windows)]

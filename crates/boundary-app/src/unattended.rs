@@ -369,6 +369,15 @@ impl Unattended {
                         });
                         arrived = true;
                     }
+                    Notice::Paired { name, .. } => {
+                        log(&self.access_path, &format!("paired {name} after the password"));
+                        if let Ok(access) = Access::load(&self.access_path) {
+                            self.access = access;
+                        }
+                        self.say(format!(
+                            "{name} used the password and is now paired. Change or remove them under Paired helpers"
+                        ));
+                    }
                     Notice::Refused { name, reason, .. } => {
                         log(&self.access_path, &format!("turned away {name}: {reason}"));
                         self.message = format!("Turned away {name}: {reason}");

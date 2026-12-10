@@ -654,6 +654,15 @@ impl Model {
                         self.message = format!("Turned away {name}: {reason}");
                         self.message_error = false;
                     }
+                    // A helper who used the password is paired now, and was
+                    // saved before this: show the list as it is.
+                    Notice::Paired { name, .. } => {
+                        if let Ok(access) = Access::load(&self.access_path) {
+                            self.access = access;
+                        }
+                        self.message = format!("{name} is now paired with this computer");
+                        self.message_error = false;
+                    }
                     Notice::Finished(result) => finished = Some(result),
                 }
             }

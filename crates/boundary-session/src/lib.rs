@@ -6,6 +6,7 @@ mod dns;
 pub mod nearby;
 pub mod owned;
 mod pace;
+pub mod permissions;
 mod screen;
 mod session;
 mod shared;
@@ -81,6 +82,14 @@ pub trait Desktop {
         std::time::Duration::ZERO
     }
     fn release(&mut self);
+    /// Hold this desktop to what one helper may do: whether it sees and
+    /// types on the secure desktop (the lock screen, the sign in screen and
+    /// UAC prompts) while somebody is signed in, and whether it types into
+    /// windows that run as administrator. Both are allowed until this is
+    /// called. A backend with no such desktops ignores it.
+    fn limit(&mut self, secure_desktop: bool, elevated: bool) {
+        let _ = (secure_desktop, elevated);
+    }
     /// How to make an H.264 encoder for this desktop's screens, for a helper
     /// that decodes video. `None`, the default, sends rectangles only.
     fn video(&self) -> Option<video::VideoEncoders> {
