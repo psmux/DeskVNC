@@ -413,6 +413,12 @@ impl Unattended {
                             self.message = message;
                             self.error = false;
                         }
+                        // Its events wake the window as they come, so the
+                        // window keeps no timer while a helper is in.
+                        let mut session = session;
+                        let (_, stand_in) = tokio::sync::mpsc::channel(1);
+                        let events = std::mem::replace(&mut session.events, stand_in);
+                        session.events = crate::wake::relay(events, self.ctx.clone());
                         self.active.push(Active {
                             name,
                             peer,
@@ -1556,7 +1562,7 @@ fn secure_desktop_served() -> bool {
 }
 /// Whether this session is on the physical screen and locked.
 #[cfg(windows)]
-fn screen_locked() -> bool {
+pub(crate) fn screen_locked() -> bool {
     use boundary_platform::system;
     system::console().is_some_and(|c| c.locked && Some(c.session) == system::own_session())
 }
@@ -1565,7 +1571,7 @@ fn screen_locked() -> bool {
 /// a session of its own that the service answers for, so this app lets go of
 /// the machine ID until its own session is back on the screen.
 #[cfg(target_os = "linux")]
-fn screen_locked() -> bool {
+pub(crate) fn screen_locked() -> bool {
     let Some(id) = std::env::var("XDG_SESSION_ID")
         .ok()
         .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
@@ -1597,7 +1603,7 @@ fn locked_hint(properties: &str) -> bool {
         .any(|line| line.trim() == "LockedHint=yes")
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-fn screen_locked() -> bool {
+pub(crate) fn screen_locked() -> bool {
     false
 }
 

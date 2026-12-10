@@ -1,19 +1,28 @@
-//! A passive Boundary client that logs every update with the wall clock,
-//! the picture's mean brightness, a coarse hash and the stage code if one
-//! shows, and sends keys asked for through a file. Used to time what a
-//! helper sees across a desktop switch, such as a UAC prompt, where the
-//! stage cannot be shown and the picture itself is the only clock.
+//! A passive Boundary client that logs every update with the wall clock:
+//! how many rectangles of each kind it carried and the area they covered,
+//! how many pixels of the picture it really changed and by how much, the
+//! picture's mean brightness, a coarse hash, and the stage's frame code when
+//! one shows. It also sends keys and saves pictures asked for through a file.
 //!
-//! Lines on stdout: `U` an update, `K` a key sent, `E` a session event,
-//! `N` a host notice, `S` stats, `P` a picture saved. Times are Unix
-//! milliseconds, so they line up with a log written on the host.
-//!
-//! remote-bench watch --target <ticket>|@file [--secs 60] [--cmd path]
+//! remote-bench watch --target <ticket>|<12 digit code>|@file [--secs 60] [--cmd path]
 //! remote-bench genvideo --size 1920x1080 --frames 1800 > frames.rgba
+//!
+//! A line per update reads
+//! `U <ms> n=<rects> h264=<n> jpeg=<n> area=<pixels> moved=<pixels> peak=<0..255> ...`:
+//! `moved` counts pixels whose value changed at all, and `peak` is the
+//! largest change of one channel. An update on a still screen that moves
+//! many pixels by a little is a picture that shifted without anything on
+//! the desktop changing, which a person sees as flicker.
+//!
+//! Used as well to time what a helper sees across a desktop switch, such
+//! as a UAC prompt, where the stage cannot be shown and the picture itself
+//! is the only clock. Lines on stdout: `U` an update, `K` a key sent, `E` a
+//! session event, `N` a host notice, `S` stats, `P` a picture saved. Times
+//! are Unix milliseconds, so they line up with a log written on the host.
 use crate::arg;
 use crate::fb::Framebuffer;
 use anyhow::{Context, Result};
-use remote_core::{ClientCommand, ConnectOptions, ProtocolDriver, SessionEvent};
+use remote_core::{ClientCommand, ConnectOptions, ProtocolDriver, RectPayload, SessionEvent};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 
@@ -48,6 +57,29 @@ fn sample(fb: &Framebuffer) -> (f64, u64) {
     (sum as f64 / n as f64, hash)
 }
 
+/// Pixels that differ between two pictures of one size, and the largest
+/// difference of one channel among them.
+fn moved(before: &[u8], after: &[u8]) -> (u64, u8) {
+    if before.len() != after.len() {
+        return (after.len() as u64 / 4, 255);
+    }
+    let (mut moved, mut peak) = (0u64, 0u8);
+    for (a, b) in before
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(after.as_chunks::<4>().0)
+    {
+        if a[..3] != b[..3] {
+            moved += 1;
+            for c in 0..3 {
+                peak = peak.max(a[c].abs_diff(b[c]));
+            }
+        }
+    }
+    (moved, peak)
+}
+
 pub async fn watch(args: &[String]) -> Result<()> {
     let mut target = arg(args, "--target").context("--target")?;
     if let Some(path) = target.strip_prefix('@') {
@@ -58,6 +90,10 @@ pub async fn watch(args: &[String]) -> Result<()> {
             .context("no INVITATION line")?
             .trim()
             .to_owned();
+    }
+    // A short code, as DeskVNC Support shows, from the shared code service.
+    if let Ok(code) = boundary_codes::normalize_code(&target) {
+        target = boundary_codes::Client::new("")?.resolve(&code).await?;
     }
     let secs: u64 = arg(args, "--secs")
         .and_then(|s| s.parse().ok())
@@ -75,6 +111,7 @@ pub async fn watch(args: &[String]) -> Result<()> {
     let end = Instant::now() + Duration::from_secs(secs);
     let mut fb = Framebuffer::new();
     let mut map = None;
+    let mut looked = Instant::now() - Duration::from_secs(2);
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
         tokio::select! {
@@ -149,22 +186,33 @@ pub async fn watch(args: &[String]) -> Result<()> {
                         println!("E {:.1} resize {width}x{height}", now_ms());
                     }
                     SessionEvent::FramebufferUpdate { rects, .. } => {
-                        let before = fb.kinds.get("h264").copied().unwrap_or(0);
-                        let mut err = 0;
+                        let before = fb.rgba.clone();
+                        let (mut h264, mut jpeg, mut area, mut err) = (0, 0, 0u64, 0);
                         for rect in &rects {
+                            match rect.payload {
+                                RectPayload::H264 { .. } => h264 += 1,
+                                RectPayload::Jpeg(_) => jpeg += 1,
+                                _ => {}
+                            }
+                            area += rect.rect.width as u64 * rect.rect.height as u64;
                             if fb.apply(rect).is_err() { err += 1; }
                         }
-                        let h264 = fb.kinds.get("h264").copied().unwrap_or(0) - before;
+                        let (moved, peak) = moved(&before, &fb.rgba);
                         let t = now_ms();
                         let (luma, hash) = sample(&fb);
                         let mut code = map.and_then(|m| fb.view().code(&m));
-                        if code.is_none() {
+                        // Looking for the stage searches the whole picture:
+                        // on a desktop with no stage, done for every update
+                        // it held the client back, and its late
+                        // acknowledgements stalled the host it measured.
+                        if code.is_none() && looked.elapsed() >= Duration::from_secs(1) {
+                            looked = Instant::now();
                             map = fb.view().locate();
                             code = map.and_then(|m| fb.view().code(&m));
                         }
                         match code {
-                            Some(c) => println!("U {t:.1} n={} h264={h264} err={err} luma={luma:.1} hash={hash:016x} frame={} clock={} scene={}", rects.len(), c.frame, c.clock_ms, c.scene.name()),
-                            None => println!("U {t:.1} n={} h264={h264} err={err} luma={luma:.1} hash={hash:016x}", rects.len()),
+                            Some(c) => println!("U {t:.1} n={} h264={h264} jpeg={jpeg} area={area} moved={moved} peak={peak} err={err} luma={luma:.1} hash={hash:016x} frame={} clock={} scene={}", rects.len(), c.frame, c.clock_ms, c.scene.name()),
+                            None => println!("U {t:.1} n={} h264={h264} jpeg={jpeg} area={area} moved={moved} peak={peak} err={err} luma={luma:.1} hash={hash:016x}", rects.len()),
                         }
                     }
                     SessionEvent::Stats(s) => println!("S {:.1} rtt={:.1} bytes={} down_bps={:.0} fps={:.1} decode_ms={:.2}", now_ms(), s.rtt_ms, s.bytes_received, s.throughput_bps, s.fps, s.decode_ms),

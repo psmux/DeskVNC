@@ -1163,7 +1163,7 @@ where
     let input_permission = worker.control.clone();
     let (input_tx, input_rx) = mpsc::channel(128);
     let (screen_tx, screen_rx) = watch::channel(None::<Arc<Frame>>);
-    let (shown_tx, shown_rx) = watch::channel(0u64);
+    let (shown_tx, shown_rx) = watch::channel((0u64, Instant::now()));
     let (refresh_tx, refresh_rx) = watch::channel(0u64);
     let (encoders_tx, encoders_rx) = oneshot::channel();
     let (opened_tx, opened_rx) = oneshot::channel();
@@ -1325,9 +1325,12 @@ where
                     refresh_tx.send_modify(|n| *n += 1);
                 }
                 Message::Shown(seq) if screens.acknowledged() => {
-                    shown_tx.send_if_modified(|shown| {
+                    shown_tx.send_if_modified(|(shown, at)| {
                         let newer = seq > *shown;
-                        *shown = (*shown).max(seq);
+                        if newer {
+                            *shown = seq;
+                            *at = Instant::now();
+                        }
                         newer
                     });
                 }
@@ -1817,16 +1820,51 @@ where
         clipboard.turn(desktop.0.as_mut());
     }
     let _ = opened.send((desktop.0.controllable(), has_clipboard));
-    let mut capture_at = Instant::now();
+    // Capture goes to a thread of its own where the desktop has one, and
+    // the screens with it. Stopped with this loop, whichever way it ends.
+    let stop = cancel.child_token();
+    let stopping = stop.clone().drop_guard();
+    let poked = Arc::new(AtomicBool::new(false));
+    let mut screens = Some(screens);
+    // Which desktop the screen is on is seen where the screen is captured.
+    let mut switch = Some(switch);
+    let mut thread = match capture_thread_wanted()
+        .then(|| desktop.0.capture_thread())
+        .flatten()
+    {
+        Some(make) => {
+            let (screens, changes, switch, poked, stop) = (
+                screens.take().context("Screens taken twice")?,
+                changes.clone(),
+                switch.take().context("Switch taken twice")?,
+                poked.clone(),
+                stop.clone(),
+            );
+            Some(
+                std::thread::Builder::new()
+                    .name("boundary-capture".into())
+                    .spawn(move || capture_loop(make, screens, changes, switch, poked, stop))
+                    .context("Could not start the capture thread")?,
+            )
+        }
+        None => None,
+    };
+    let mut capturing = Capturing::new();
     let mut last_input = Instant::now();
-    let mut last_change = Instant::now();
-    let mut last: Option<Arc<Frame>> = None;
     let mut generation = permission.borrow().generation;
     // After a typed character nothing more reaches the desktop until its
     // gap has passed, and what waits is held here in order.
     let mut held: Option<(u64, ToDesktop)> = None;
     let mut text_at = Instant::now();
     while !cancel.is_cancelled() {
+        // A capture that failed ends the session, as on one thread.
+        if thread.as_ref().is_some_and(|t| t.is_finished()) {
+            let finished = thread.take().context("Capture thread lost")?;
+            finished
+                .join()
+                .map_err(|_| anyhow!("The capture thread failed"))??;
+            break;
+        }
         let current = *permission.borrow();
         if current.generation != generation || last_input.elapsed() > Duration::from_secs(2) {
             desktop.0.release();
@@ -1881,8 +1919,8 @@ where
                             // Show what the input did as soon as it is
                             // drawn, rather than at the next turn of the
                             // clock.
-                            capture_at = Instant::now();
-                            last_change = Instant::now();
+                            capturing.poke();
+                            poked.store(true, Ordering::Release);
                         }
                         Err(error) => input_watch.failed(&error),
                     }
@@ -1896,57 +1934,154 @@ where
         if let Some(clipboard) = clipboard.as_mut() {
             clipboard.turn(desktop.0.as_mut());
         }
-        if Instant::now() >= capture_at {
-            let started = Instant::now();
-            // A still screen is not handed on: sending the same picture
-            // again only costs the link.
-            // A backend that says what changed saves comparing whole screens.
-            let captured = desktop.0.capture_changed()?;
-            let damage = desktop.0.capture_damage();
-            switch.look(desktop.0.desktop_kind());
-            let told = damage.is_some();
-            let changed = captured.as_ref().is_some_and(|frame| {
-                damage.as_ref().map_or_else(
-                    || last.as_ref().is_none_or(|last| **last != *frame),
-                    |rects| !rects.is_empty() || last.is_none(),
-                )
-            });
-            crate::stats::captured(started.elapsed(), changed);
-            if let Some(frame) = captured.filter(|_| changed) {
-                note_changes(&changes, damage);
-                switch.produced();
-                let frame = Arc::new(frame);
-                last = Some(frame.clone());
-                last_change = Instant::now();
-                if !cancel.is_cancelled() {
-                    screens.send_replace(Some(frame));
-                    crate::stats::produced();
-                }
-            }
-            // A desktop that says what changed answers "nothing" for next to
-            // nothing, so while it is busy it is asked eight times as often:
-            // a change is then picked up within a few milliseconds of being
-            // drawn, not up to a whole screen later.
-            let pace = if last_change.elapsed() >= BUSY_FOR {
-                IDLE_CAPTURE
-            } else if told {
-                POLL_CAPTURE
-            } else {
-                BUSY_CAPTURE
-            };
-            capture_at = started + pace;
+        if let (Some(screens), Some(switch)) = (screens.as_ref(), switch.as_mut()) {
+            capturing.turn(
+                &mut OnDesktop(desktop.0.as_mut()),
+                screens,
+                &changes,
+                switch,
+                &cancel,
+            )?;
         }
         // Input is looked for at least every millisecond: waiting up to four
         // here held each pointer move and key back two on average.
-        let mut wait = capture_at
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(1));
+        let mut wait = capturing.wait();
         if held.is_some() {
             wait = wait.min(text_at.saturating_duration_since(Instant::now()));
         }
         std::thread::sleep(wait.max(Duration::from_micros(500)));
     }
+    drop(stopping);
+    if let Some(thread) = thread {
+        thread
+            .join()
+            .map_err(|_| anyhow!("The capture thread failed"))??;
+    }
     Ok(())
+}
+
+/// Whether capture may have a thread of its own. `BOUNDARY_CAPTURE_THREAD=0`
+/// keeps it on the desktop's thread, as before, to measure one against the
+/// other.
+fn capture_thread_wanted() -> bool {
+    std::env::var_os("BOUNDARY_CAPTURE_THREAD").is_none_or(|v| v != "0")
+}
+
+/// A desktop's own capture, for the steps [`Capturing`] takes.
+struct OnDesktop<'a>(&'a mut dyn Desktop);
+impl crate::Capture for OnDesktop<'_> {
+    fn capture_changed(&mut self) -> Result<Option<Frame>> {
+        self.0.capture_changed()
+    }
+    fn capture_damage(&self) -> Option<Vec<Rect>> {
+        self.0.capture_damage()
+    }
+    fn desktop_kind(&self) -> DesktopKind {
+        self.0.desktop_kind()
+    }
+}
+
+/// Capture on a thread of its own until `stop`, handing changed screens on.
+/// Input that reached the desktop sets `poked`, and the next capture is at
+/// once.
+fn capture_loop(
+    make: crate::CaptureMaker,
+    screens: watch::Sender<Option<Arc<Frame>>>,
+    changes: Changes,
+    mut switch: Switch,
+    poked: Arc<AtomicBool>,
+    stop: CancellationToken,
+) -> Result<()> {
+    let mut capture = make()?;
+    let mut capturing = Capturing::new();
+    while !stop.is_cancelled() {
+        if poked.swap(false, Ordering::AcqRel) {
+            capturing.poke();
+        }
+        capturing.turn(capture.as_mut(), &screens, &changes, &mut switch, &stop)?;
+        std::thread::sleep(capturing.wait().max(Duration::from_micros(500)));
+    }
+    Ok(())
+}
+
+/// When to capture next, and what was captured last.
+struct Capturing {
+    capture_at: Instant,
+    last_change: Instant,
+    last: Option<Arc<Frame>>,
+}
+impl Capturing {
+    fn new() -> Self {
+        Self {
+            capture_at: Instant::now(),
+            last_change: Instant::now(),
+            last: None,
+        }
+    }
+    /// Input reached the desktop: capture at once, and keep the busy pace.
+    fn poke(&mut self) {
+        self.capture_at = Instant::now();
+        self.last_change = Instant::now();
+    }
+    /// How long until the next capture, a millisecond at most, so input is
+    /// looked for at least that often.
+    fn wait(&self) -> Duration {
+        self.capture_at
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(1))
+    }
+    /// Capture if it is time, and hand the screen on if it changed.
+    fn turn(
+        &mut self,
+        capture: &mut dyn crate::Capture,
+        screens: &watch::Sender<Option<Arc<Frame>>>,
+        changes: &Changes,
+        switch: &mut Switch,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        if Instant::now() < self.capture_at {
+            return Ok(());
+        }
+        let started = Instant::now();
+        // A still screen is not handed on: sending the same picture
+        // again only costs the link.
+        // A backend that says what changed saves comparing whole screens.
+        let captured = capture.capture_changed()?;
+        let damage = capture.capture_damage();
+        switch.look(capture.desktop_kind());
+        let told = damage.is_some();
+        let changed = captured.as_ref().is_some_and(|frame| {
+            damage.as_ref().map_or_else(
+                || self.last.as_ref().is_none_or(|last| **last != *frame),
+                |rects| !rects.is_empty() || self.last.is_none(),
+            )
+        });
+        crate::stats::captured(started.elapsed(), changed);
+        if let Some(frame) = captured.filter(|_| changed) {
+            note_changes(changes, damage);
+            switch.produced();
+            let frame = Arc::new(frame);
+            self.last = Some(frame.clone());
+            self.last_change = Instant::now();
+            if !cancel.is_cancelled() {
+                screens.send_replace(Some(frame));
+                crate::stats::produced();
+            }
+        }
+        // A desktop that says what changed answers "nothing" for next to
+        // nothing, so while it is busy it is asked eight times as often:
+        // a change is then picked up within a few milliseconds of being
+        // drawn, not up to a whole screen later.
+        let pace = if self.last_change.elapsed() >= BUSY_FOR {
+            IDLE_CAPTURE
+        } else if told {
+            POLL_CAPTURE
+        } else {
+            BUSY_CAPTURE
+        };
+        self.capture_at = started + pace;
+        Ok(())
+    }
 }
 /// The first character of `text` and the rest, where the desktop wants a gap
 /// between characters, or the whole text where it does not.
@@ -2027,6 +2162,39 @@ const MAX_VIDEO_GAP: Duration = Duration::from_millis(250);
 /// Data allowed on its way before the link has measured itself.
 const MIN_BYTES_IN_FLIGHT: u64 = 128 * 1024;
 
+/// How long the helper may say nothing about updates on their way before
+/// the link is taken for broken. A helper whose acknowledgements stopped
+/// while its pings went on held a host at twelve updates in flight for
+/// good: nothing more was sent, and nothing ended the session. As long as
+/// one screen may take to go ([`SCREEN_DEADLINE`]), since an update not
+/// answered in that time was not going to be.
+const ACK_DEADLINE: Duration = SCREEN_DEADLINE;
+
+/// The last update the helper said it had shown, and when that came in.
+/// The time is taken as the answer is read: the sender looks at answers
+/// only when it next has a screen, and timing them then made a 1 ms round
+/// trip over loopback read as 500 ms on a screen changing twice a second.
+type Answered = (u64, Instant);
+
+/// Wait for the helper to say it has shown more. `since` is when it last
+/// said anything about what is on its way ([`Pace::unanswered_since`]).
+/// False when the session is ending; an error once it has been silent for
+/// [`ACK_DEADLINE`], which ends the session as a lost link, so the helper
+/// connects again and starts from a whole screen.
+async fn answer(shown: &mut watch::Receiver<Answered>, since: Option<Instant>) -> Result<bool> {
+    let deadline = since.map_or_else(
+        || tokio::time::Instant::now() + ACK_DEADLINE,
+        |since| tokio::time::Instant::from_std(since + ACK_DEADLINE),
+    );
+    match tokio::time::timeout_at(deadline, shown.changed()).await {
+        Ok(changed) => Ok(changed.is_ok()),
+        Err(_) => bail!(
+            "The helper stopped saying it was shown screens for {} s",
+            ACK_DEADLINE.as_secs()
+        ),
+    }
+}
+
 /// Bytes the link carries in one round trip, as its congestion window has
 /// measured it.
 fn window(connection: &Connection) -> u64 {
@@ -2095,6 +2263,8 @@ struct Coder {
     held: Option<Unit>,
     /// The link carries a cut's tiles in a few milliseconds.
     fast: bool,
+    /// The video encoder's name was logged.
+    named: bool,
 }
 enum Work {
     /// A new capture, and what the desktop said changed since the last one
@@ -2122,6 +2292,7 @@ impl Coder {
             last: None,
             held: None,
             fast: false,
+            named: false,
         }
     }
     /// The messages that carry `work` to the helper, numbered from `seq` on,
@@ -2304,8 +2475,18 @@ impl Coder {
             Some(v) if v.width == frame.width && v.height == frame.height => v,
             _ => {
                 let make = self.encoders.as_ref().context("No video encoder")?;
+                let encoder = make(frame.width, frame.height)?;
+                // Once a session, so a measurement says what encoded it.
+                if !std::mem::replace(&mut self.named, true) {
+                    eprintln!(
+                        "Video encoder: {} at {}x{}",
+                        encoder.name(),
+                        frame.width,
+                        frame.height
+                    );
+                }
                 Video {
-                    encoder: make(frame.width, frame.height)?,
+                    encoder,
                     width: frame.width,
                     height: frame.height,
                     fresh: true,
@@ -2426,7 +2607,7 @@ fn link_fast(connection: &Connection) -> bool {
 async fn send_updates(
     connection: &Connection,
     mut screens: watch::Receiver<Option<Arc<Frame>>>,
-    mut shown: watch::Receiver<u64>,
+    mut shown: watch::Receiver<Answered>,
     changes: &Mutex<Option<Vec<Rect>>>,
     switched: &AtomicBool,
     video: Option<VideoSetup>,
@@ -2450,7 +2631,8 @@ async fn send_updates(
     let mut next_video = tokio::time::Instant::now();
     loop {
         loop {
-            pace.on_ack(*shown.borrow_and_update(), Instant::now());
+            let (acked, at) = *shown.borrow_and_update();
+            pace.on_ack(acked, at);
             let most = if coder.as_ref().is_some_and(|c| c.policy.on_video()) {
                 MAX_VIDEO_IN_FLIGHT
             } else {
@@ -2470,7 +2652,7 @@ async fn send_updates(
             }
             pace.on_full(Instant::now());
             let waiting = Instant::now();
-            if shown.changed().await.is_err() {
+            if !answer(&mut shown, pace.unanswered_since()).await? {
                 return std::future::pending().await;
             }
             crate::stats::waited(waiting.elapsed());
@@ -3423,6 +3605,248 @@ mod relay_tests {
         })
         .await
         .context("timed out")?
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    // The clock is paused in these tests, and only tokio's moves.
+
+    /// A helper that stops acknowledging ends the wait after the deadline
+    /// rather than leaving the host waiting for good, and one that answers
+    /// in time is waited for.
+    #[tokio::test(start_paused = true)]
+    async fn a_helper_that_stops_answering_is_given_up_on() {
+        let (tx, mut rx) = watch::channel((0u64, Instant::now()));
+        let since = tokio::time::Instant::now().into_std();
+        let answered = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            tx.send_replace((5, Instant::now()));
+            // Kept open, so only the silence can end the next wait.
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            drop(tx);
+        });
+        assert!(answer(&mut rx, Some(since)).await.unwrap());
+        assert_eq!(rx.borrow_and_update().0, 5);
+        let from = tokio::time::Instant::now();
+        let error = answer(&mut rx, Some(tokio::time::Instant::now().into_std()))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("stopped saying"), "{error:#}");
+        let waited = from.elapsed();
+        assert!(
+            waited >= ACK_DEADLINE && waited < ACK_DEADLINE + Duration::from_secs(1),
+            "{waited:?}"
+        );
+        answered.abort();
+    }
+
+    /// The silence counts from when the helper last answered, not from when
+    /// the host began to wait: a host that has waited most of the deadline
+    /// already does not wait a whole one more.
+    #[tokio::test(start_paused = true)]
+    async fn the_deadline_counts_from_the_last_answer() {
+        let (_tx, mut rx) = watch::channel((0u64, Instant::now()));
+        let since = tokio::time::Instant::now().into_std();
+        tokio::time::sleep(ACK_DEADLINE - Duration::from_secs(2)).await;
+        let from = tokio::time::Instant::now();
+        assert!(answer(&mut rx, Some(since)).await.is_err());
+        assert!(from.elapsed() <= Duration::from_secs(2));
+    }
+
+    /// A session that is ending is not an error here.
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_channel_is_the_session_ending() {
+        let (tx, mut rx) = watch::channel((0u64, Instant::now()));
+        drop(tx);
+        assert!(
+            !answer(&mut rx, Some(tokio::time::Instant::now().into_std()))
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod capture_thread_tests {
+    use super::*;
+
+    /// How long each capture takes, as a changed screen on the Windows
+    /// laptop did.
+    const SLOW: Duration = Duration::from_millis(60);
+
+    fn picture(n: u8) -> Frame {
+        Frame {
+            width: 2,
+            height: 2,
+            rgba: vec![n; 16],
+        }
+    }
+
+    /// A capture that is slow and changes every time.
+    struct Slow(u8);
+    impl crate::Capture for Slow {
+        fn capture_changed(&mut self) -> Result<Option<Frame>> {
+            std::thread::sleep(SLOW);
+            self.0 = self.0.wrapping_add(1);
+            Ok(Some(picture(self.0)))
+        }
+    }
+
+    /// A desktop that notes when input reached it, and whose capture, on
+    /// its own thread or not, takes [`SLOW`].
+    struct Desk {
+        seen: Arc<Mutex<Vec<Instant>>>,
+        threaded: bool,
+        failing: bool,
+        n: u8,
+    }
+    impl Desktop for Desk {
+        fn capture(&mut self) -> Result<Frame> {
+            std::thread::sleep(SLOW);
+            Ok(picture(1))
+        }
+        fn capture_changed(&mut self) -> Result<Option<Frame>> {
+            std::thread::sleep(SLOW);
+            self.n = self.n.wrapping_add(1);
+            Ok(Some(picture(self.n)))
+        }
+        fn input(&mut self, _input: Input) -> Result<()> {
+            self.seen.lock().unwrap().push(Instant::now());
+            Ok(())
+        }
+        fn release(&mut self) {}
+        fn capture_thread(&mut self) -> Option<crate::CaptureMaker> {
+            if !self.threaded {
+                return None;
+            }
+            let failing = self.failing;
+            Some(Box::new(move || {
+                anyhow::ensure!(!failing, "no screen here");
+                Ok(Box::new(Slow(0)) as Box<dyn crate::Capture>)
+            }))
+        }
+    }
+
+    /// Clicks sent 7 ms apart while the screen keeps changing: the worst
+    /// wait between a click being sent and reaching the desktop, and the
+    /// screens handed on meanwhile.
+    fn run(threaded: bool) -> (Duration, usize) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (input_tx, input_rx) = mpsc::channel(128);
+        let (_permission_tx, permission_rx) = watch::channel(Permission {
+            allowed: true,
+            generation: 0,
+        });
+        let (screens_tx, mut screens_rx) = watch::channel(None);
+        let (encoders_tx, _encoders_rx) = oneshot::channel();
+        let (opened_tx, _opened_rx) = oneshot::channel();
+        let cancel = CancellationToken::new();
+        let worker = std::thread::spawn({
+            let seen = seen.clone();
+            let cancel = cancel.clone();
+            move || {
+                desktop_loop(
+                    move || {
+                        Ok(Box::new(Desk {
+                            seen,
+                            threaded,
+                            failing: false,
+                            n: 0,
+                        }) as Box<dyn Desktop>)
+                    },
+                    input_rx,
+                    permission_rx,
+                    screens_tx,
+                    encoders_tx,
+                    opened_tx,
+                    Arc::new(Mutex::new(Some(Vec::new()))),
+                    None,
+                    InputWatch::new(watch::channel(None).0),
+                    cancel,
+                )
+            }
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let mut sent = Vec::new();
+        let mut screens = 0;
+        for _ in 0..30 {
+            sent.push(Instant::now());
+            input_tx
+                .try_send((
+                    0,
+                    ToDesktop::Input(Input::Button {
+                        button: crate::Button::Left,
+                        down: true,
+                    }),
+                ))
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(7));
+            if screens_rx.has_changed().unwrap_or(false) {
+                screens_rx.borrow_and_update();
+                screens += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        cancel.cancel();
+        worker.join().unwrap().unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), sent.len(), "every click arrives");
+        let worst = sent
+            .iter()
+            .zip(seen.iter())
+            .map(|(s, r)| r.saturating_duration_since(*s))
+            .max()
+            .unwrap();
+        (worst, screens)
+    }
+
+    /// With capture on the desktop's thread a click waits behind a capture
+    /// in progress; with capture on its own it does not, and screens still
+    /// come.
+    #[test]
+    fn input_does_not_wait_behind_a_slow_capture() {
+        let (alone, screens) = run(true);
+        assert!(alone < Duration::from_millis(25), "worst wait {alone:?}");
+        assert!(screens >= 2, "{screens} screens");
+        let (shared, _) = run(false);
+        assert!(shared >= Duration::from_millis(40), "worst wait {shared:?}");
+    }
+
+    /// A capture thread that cannot start ends the desktop loop with why.
+    #[test]
+    fn a_capture_thread_that_fails_ends_the_session() {
+        let (_input_tx, input_rx) = mpsc::channel(8);
+        let (_permission_tx, permission_rx) = watch::channel(Permission {
+            allowed: true,
+            generation: 0,
+        });
+        let (screens_tx, _screens_rx) = watch::channel(None);
+        let (encoders_tx, _encoders_rx) = oneshot::channel();
+        let (opened_tx, _opened_rx) = oneshot::channel();
+        let ended = desktop_loop(
+            || {
+                Ok(Box::new(Desk {
+                    seen: Arc::default(),
+                    threaded: true,
+                    failing: true,
+                    n: 0,
+                }) as Box<dyn Desktop>)
+            },
+            input_rx,
+            permission_rx,
+            screens_tx,
+            encoders_tx,
+            opened_tx,
+            Arc::new(Mutex::new(Some(Vec::new()))),
+            None,
+            InputWatch::new(watch::channel(None).0),
+            CancellationToken::new(),
+        );
+        let error = ended.unwrap_err();
+        assert!(format!("{error:#}").contains("no screen here"), "{error:#}");
     }
 }
 

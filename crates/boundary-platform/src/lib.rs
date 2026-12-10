@@ -169,6 +169,8 @@ pub fn open(id: u32) -> Result<Box<dyn Desktop>> {
         buttons: Vec::new(),
         keys: Vec::new(),
         clipboard: clipboard::Clipboard::new(),
+        #[cfg(windows)]
+        threaded: None,
         _awake: awake,
     }))
 }
@@ -875,6 +877,53 @@ impl Capturer {
     }
 }
 
+/// What the desktop's own capturer and the one on the capture thread share.
+/// The helper's limits are set on the desktop and must hold where the
+/// screen is captured, and input has to know whether the capture thread
+/// found the secure desktop, to send it through the SYSTEM copy.
+#[cfg(windows)]
+struct Shared {
+    secure_allowed: std::sync::atomic::AtomicBool,
+    elevated_allowed: std::sync::atomic::AtomicBool,
+    away: std::sync::atomic::AtomicBool,
+}
+
+/// A capturer on a thread of its own, which follows the input desktop as
+/// the desktop's own capture does.
+#[cfg(windows)]
+struct Threaded {
+    capturer: Capturer,
+    shared: std::sync::Arc<Shared>,
+}
+#[cfg(windows)]
+impl boundary_session::Capture for Threaded {
+    fn capture_changed(&mut self) -> Result<Option<Frame>> {
+        use std::sync::atomic::Ordering;
+        if system::on_input_desktop() {
+            self.capturer.desktop_moved();
+        }
+        self.capturer.limit(
+            self.shared.secure_allowed.load(Ordering::Acquire),
+            self.shared.elevated_allowed.load(Ordering::Acquire),
+        );
+        let captured = self.capturer.capture_changed();
+        self.shared
+            .away
+            .store(self.capturer.away, Ordering::Release);
+        captured
+    }
+    fn capture_damage(&self) -> Option<Vec<Rect>> {
+        self.capturer.capture_damage()
+    }
+    fn desktop_kind(&self) -> boundary_session::DesktopKind {
+        if self.capturer.secure_desktop() {
+            boundary_session::DesktopKind::Secure
+        } else {
+            boundary_session::DesktopKind::Normal
+        }
+    }
+}
+
 struct NativeDesktop {
     screen: Capturer,
     /// Made when the first event needs it, and tried again now and then
@@ -889,6 +938,9 @@ struct NativeDesktop {
     /// The person's clipboard on Windows, macOS and X11. Wayland goes
     /// through the portal instead.
     clipboard: clipboard::Clipboard,
+    /// Shared with the capturer on the capture thread, once there is one.
+    #[cfg(windows)]
+    threaded: Option<std::sync::Arc<Shared>>,
     _awake: Awake,
 }
 
@@ -1081,6 +1133,22 @@ impl NativeDesktop {
             self.screen.desktop_moved();
         }
     }
+    /// Where capture runs on a thread of its own, take over whether it found
+    /// the secure desktop, so input goes where the screen is. Coming back
+    /// lets go of whatever was held down there, as the capturer itself does.
+    #[cfg(windows)]
+    fn sync_away(&mut self) {
+        let Some(shared) = self.threaded.as_ref() else {
+            return;
+        };
+        let away = shared.away.load(std::sync::atomic::Ordering::Acquire);
+        if self.screen.away && !away {
+            if let Some(link) = self.screen.link.as_mut() {
+                link.leave();
+            }
+        }
+        self.screen.away = away;
+    }
 }
 impl Desktop for NativeDesktop {
     fn capture(&mut self) -> Result<Frame> {
@@ -1101,8 +1169,30 @@ impl Desktop for NativeDesktop {
     fn capture_damage(&self) -> Option<Vec<Rect>> {
         self.screen.capture_damage()
     }
+    /// On Windows, a capturer of the same display made on the capture
+    /// thread, where its Desktop Duplication starts and stays. This one is
+    /// kept for where the display is, which pointer moves need.
+    #[cfg(windows)]
+    fn capture_thread(&mut self) -> Option<boundary_session::CaptureMaker> {
+        use std::sync::atomic::AtomicBool;
+        let id = self.screen.monitor.id().ok()?;
+        let shared = std::sync::Arc::new(Shared {
+            secure_allowed: AtomicBool::new(self.screen.secure_allowed),
+            elevated_allowed: AtomicBool::new(self.screen.elevated_allowed),
+            away: AtomicBool::new(self.screen.away),
+        });
+        self.threaded = Some(shared.clone());
+        Some(Box::new(move || {
+            Ok(Box::new(Threaded {
+                capturer: Capturer::new(id)?,
+                shared,
+            }) as Box<dyn boundary_session::Capture>)
+        }))
+    }
     fn input(&mut self, input: Input) -> Result<()> {
         input.validate()?;
+        #[cfg(windows)]
+        self.sync_away();
         #[cfg(windows)]
         if let Some(done) = self.screen.secure_input(&input) {
             return done;
@@ -1193,8 +1283,18 @@ impl Desktop for NativeDesktop {
     }
     fn limit(&mut self, secure_desktop: bool, elevated: bool) {
         self.screen.limit(secure_desktop, elevated);
+        #[cfg(windows)]
+        if let Some(shared) = self.threaded.as_ref() {
+            use std::sync::atomic::Ordering;
+            shared
+                .secure_allowed
+                .store(secure_desktop, Ordering::Release);
+            shared.elevated_allowed.store(elevated, Ordering::Release);
+        }
     }
     fn release(&mut self) {
+        #[cfg(windows)]
+        self.sync_away();
         #[cfg(windows)]
         self.screen.secure_release();
         #[cfg(target_os = "linux")]

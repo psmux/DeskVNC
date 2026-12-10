@@ -7996,6 +7996,7 @@ version = "0.36.16"
 dependencies = [
  "anyhow",
  "bench-stage",
+ "boundary-codes",
  "boundary-driver",
  "boundary-platform",
  "boundary-session",
