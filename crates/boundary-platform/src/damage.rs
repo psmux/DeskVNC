@@ -90,7 +90,7 @@ pub(crate) fn copy_changed(
     width: usize,
     damage: &[Rect],
 ) -> Vec<Rect> {
-    let mut out = Vec::new();
+    let mut out: Vec<Rect> = Vec::new();
     let mut row = [0u8; CELL as usize * 4];
     for r in damage.iter().filter(|r| r.width > 0 && r.height > 0) {
         let (right, bottom) = (r.x + r.width, r.y + r.height);
