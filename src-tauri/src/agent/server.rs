@@ -1566,12 +1566,16 @@ fn limb_command(ctx: &Ctx, peer: &Peer, params: &Value) -> Result<Value, RpcErro
         // such as a window that runs as administrator in front that this
         // helper may not or cannot type into. The agent is told why, rather
         // than its clicks and keys vanishing.
-        if needs_wheel(&command)
-            && let Some(trouble) = facts.input_trouble.clone()
+        if let Some(trouble) = facts
+            .input_trouble
+            .clone()
+            .filter(|_| needs_wheel(&command))
         {
             return Err(RpcError::tagged(
                 "INPUT_BLOCKED",
-                format!("{session_id} is not taking input right now, so nothing was sent: {trouble}"),
+                format!(
+                    "{session_id} is not taking input right now, so nothing was sent: {trouble}"
+                ),
             ));
         }
         drop(facts);
