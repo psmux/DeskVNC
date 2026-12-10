@@ -34,7 +34,11 @@ fn sample(fb: &Framebuffer) -> (f64, u64) {
             let x = (gx * fb.width / 64 + fb.width / 128).min(fb.width - 1);
             let y = (gy * fb.height / 48 + fb.height / 96).min(fb.height - 1);
             let i = ((y * fb.width + x) * 4) as usize;
-            let (r, g, b) = (fb.rgba[i] as u64, fb.rgba[i + 1] as u64, fb.rgba[i + 2] as u64);
+            let (r, g, b) = (
+                fb.rgba[i] as u64,
+                fb.rgba[i + 1] as u64,
+                fb.rgba[i + 2] as u64,
+            );
             let l = (r * 299 + g * 587 + b * 114) / 1000;
             sum += l;
             n += 1;
@@ -55,7 +59,9 @@ pub async fn watch(args: &[String]) -> Result<()> {
             .trim()
             .to_owned();
     }
-    let secs: u64 = arg(args, "--secs").and_then(|s| s.parse().ok()).unwrap_or(60);
+    let secs: u64 = arg(args, "--secs")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(60);
     let cmd = arg(args, "--cmd");
     let (tx, mut events) = mpsc::channel(1024);
     let driver = boundary_driver::BoundaryDriver::default();
@@ -163,7 +169,9 @@ pub fn genvideo(args: &[String]) -> Result<()> {
             Some((a.parse().ok()?, b.parse().ok()?))
         })
         .unwrap_or((1920u32, 1080u32));
-    let frames: u32 = arg(args, "--frames").and_then(|s| s.parse().ok()).unwrap_or(1800);
+    let frames: u32 = arg(args, "--frames")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1800);
     let layout = bench_stage::Layout::fit(w, h);
     let mut state = bench_stage::StageState::default();
     state.set_scene(bench_stage::Scene::Motion, 0);

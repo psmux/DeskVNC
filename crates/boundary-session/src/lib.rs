@@ -29,7 +29,8 @@ const JPEG_QUALITY: u8 = 70;
 pub use screen::Rect;
 pub use video::{Update, VideoUnit};
 pub use wire::{
-    Button, ClipboardRights, DesktopKind, HostNotice, Input, InputTrouble, Invitation, Key, MAX_CLIPBOARD,
+    Button, ClipboardRights, DesktopKind, HostNotice, Input, InputTrouble, Invitation, Key,
+    MAX_CLIPBOARD,
 };
 
 /// Why [`Desktop::input`] could not deliver an event, for a backend that

@@ -1,6 +1,7 @@
 use crate::pace::Pace;
 use crate::{
-    ClipboardRights, Desktop, DesktopKind, Frame, HostNotice, Input, InputTrouble, InputUnavailable, Invitation,
+    ClipboardRights, Desktop, DesktopKind, Frame, HostNotice, Input, InputTrouble,
+    InputUnavailable, Invitation,
     screen::{self, Rect},
     tools,
     video::{self, Update, VideoEncoder, VideoEncoders, VideoUnit},

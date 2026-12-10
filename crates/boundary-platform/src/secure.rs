@@ -99,7 +99,12 @@ fn process_image(pid: u32) -> Option<PathBuf> {
     let mut size = buffer.len() as u32;
     // SAFETY: the buffer and its size match.
     let ok = unsafe {
-        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut size)
+        QueryFullProcessImageNameW(
+            process.0,
+            PROCESS_NAME_WIN32,
+            buffer.as_mut_ptr(),
+            &mut size,
+        )
     };
     (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize])))
 }
@@ -273,7 +278,12 @@ pub fn serve() -> Result<()> {
         let pipe = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 },
+                PIPE_ACCESS_DUPLEX
+                    | if first {
+                        FILE_FLAG_FIRST_PIPE_INSTANCE
+                    } else {
+                        0
+                    },
                 PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 PIPE_BUFFER,
@@ -369,7 +379,9 @@ impl Screen {
                 self.based = false;
                 Err(Reply::Normal)
             }
-            None => Err(Reply::Failed("Cannot tell which desktop has the input".into())),
+            None => Err(Reply::Failed(
+                "Cannot tell which desktop has the input".into(),
+            )),
         }
     }
     fn desktop(&mut self) -> Result<&mut Box<dyn Desktop>> {

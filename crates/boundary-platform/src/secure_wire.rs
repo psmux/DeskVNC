@@ -33,7 +33,9 @@ const DONE: u8 = 4;
 pub enum Request {
     /// The screen if it changed: only what changed when `whole` is false
     /// and the asker holds the last picture, otherwise all of it.
-    Capture { whole: bool },
+    Capture {
+        whole: bool,
+    },
     Input(Input),
     /// Let go of every key and button held down.
     Release,
@@ -234,7 +236,9 @@ fn inside(r: &Rect, width: u32, height: u32) -> bool {
     r.width > 0
         && r.height > 0
         && r.x.checked_add(r.width).is_some_and(|right| right <= width)
-        && r.y.checked_add(r.height).is_some_and(|bottom| bottom <= height)
+        && r.y
+            .checked_add(r.height)
+            .is_some_and(|bottom| bottom <= height)
 }
 
 /// The pixels of `frame` inside `r`, row after row.
@@ -285,7 +289,10 @@ pub fn apply(
     let mut rects = Vec::with_capacity(parts.len());
     for (r, pixels) in parts {
         let w = r.width as usize * 4;
-        ensure!(pixels.len() == w * r.height as usize, "A part of the wrong size");
+        ensure!(
+            pixels.len() == w * r.height as usize,
+            "A part of the wrong size"
+        );
         for (row, y) in (r.y as usize..(r.y + r.height) as usize).enumerate() {
             let at = y * stride + r.x as usize * 4;
             frame.rgba[at..at + w].copy_from_slice(&pixels[row * w..row * w + w]);
@@ -396,7 +403,10 @@ mod tests {
         };
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].1.len(), 2 * 4);
-        assert_eq!(apply(&mut base, width, height, parts).unwrap(), vec![changed]);
+        assert_eq!(
+            apply(&mut base, width, height, parts).unwrap(),
+            vec![changed]
+        );
         assert_eq!(base.as_ref(), Some(&second));
     }
 

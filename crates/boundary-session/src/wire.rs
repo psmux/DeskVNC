@@ -957,7 +957,10 @@ mod tests {
         // The notice itself, and a kind from a later host.
         let notice = HostNotice::Desktop(DesktopKind::Secure);
         let bytes = serde_json::to_vec(&notice).unwrap();
-        assert_eq!(serde_json::from_slice::<HostNotice>(&bytes).unwrap(), notice);
+        assert_eq!(
+            serde_json::from_slice::<HostNotice>(&bytes).unwrap(),
+            notice
+        );
         assert_eq!(notice.text(), None);
         let later: HostNotice = serde_json::from_slice(br#"{"Desktop":"Remote"}"#).unwrap();
         assert_eq!(later, HostNotice::Desktop(DesktopKind::Other));
