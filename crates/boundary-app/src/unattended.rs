@@ -969,6 +969,10 @@ impl Unattended {
         if !self.autostart && autostart::set(true).is_ok() {
             self.autostart = true;
         }
+        // Looked at afresh, so nothing that is in place already asks for an
+        // administrator again.
+        self.status = crate::setup::status();
+        self.status_read = true;
         #[cfg(windows)]
         {
             let mut admin = self.admin_wanted();
@@ -980,7 +984,7 @@ impl Unattended {
                 firewall: true,
                 admin,
             };
-            if self.login && self.status.firewall && plan.admin == self.status.admin {
+            if self.status.service && self.status.firewall && plan.admin == self.status.admin {
                 self.say("Everything is set up. Nothing needed an administrator");
                 return;
             }
@@ -994,7 +998,7 @@ impl Unattended {
         #[cfg(not(windows))]
         {
             let _ = system;
-            if self.login && self.status.firewall {
+            if self.status.service && self.status.firewall {
                 self.say("Everything is set up. Nothing needed an administrator");
                 return;
             }

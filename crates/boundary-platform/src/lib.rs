@@ -471,7 +471,7 @@ impl Capturer {
         if self.away {
             match system::on_person_desktop() {
                 Some(true) => self.come_back(),
-                _ => return Ok(self.from_service()),
+                _ => return Ok(self.secure_frame()),
             }
         }
         // Held back a black screen and nothing better came: take the
@@ -526,7 +526,7 @@ impl Capturer {
         // No duplication: lost at a switch, or none to be had here.
         if self.link.is_some() && system::on_person_desktop() == Some(false) {
             self.go_away();
-            return Ok(self.from_service());
+            return Ok(self.secure_frame());
         }
         if self.switching() {
             self.damage = Some(Vec::new());
@@ -539,7 +539,7 @@ impl Capturer {
             }
             Err(_) if self.link.is_some() && system::on_person_desktop() == Some(false) => {
                 self.go_away();
-                Ok(self.from_service())
+                Ok(self.secure_frame())
             }
             Err(error) => Err(error),
         }
@@ -639,7 +639,7 @@ impl Capturer {
     /// The secure desktop's screen from the SYSTEM copy, if it changed. With
     /// no SYSTEM copy to ask, the last screen stays up.
     #[cfg(windows)]
-    fn from_service(&mut self) -> Option<Frame> {
+    fn secure_frame(&mut self) -> Option<Frame> {
         self.damage = Some(Vec::new());
         if !self.secure_allowed {
             // Not this helper's to see: the last picture stays up, and only
