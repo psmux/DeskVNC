@@ -27,6 +27,8 @@ import {
   PREF_MATCH_LOCAL_LAYOUT,
   PREF_NATURAL_SCROLL,
   PREF_ZOOM_LOCKED,
+  PREF_ASK_BEFORE_SCAN,
+  PREF_MDNS,
   readBoolPref,
   writeBoolPref,
 } from "../lib/prefs";
@@ -249,7 +251,8 @@ export function Preferences({
   const [typeLocalPaste, setTypeLocalPaste] = usePref(PREF_TYPE_LOCAL_PASTE, true);
   const [confirmFileOverwrite, setConfirmFileOverwrite] = usePref("confirmFileOverwrite", true);
   const [strictTofu, setStrictTofu] = usePref("strictTofu", true);
-  const [mdnsEnabled, setMdnsEnabled] = usePref("mdnsEnabled", true);
+  const [mdnsEnabled, setMdnsEnabled] = usePref(PREF_MDNS, true);
+  const [askBeforeScan, setAskBeforeScan] = usePref(PREF_ASK_BEFORE_SCAN, true);
   const [hideToolbar, setHideToolbar] = usePref(PREF_HIDE_TOOLBAR, false);
   const [fullscreenChrome, setFullscreenChrome] = usePref(PREF_FULLSCREEN_SHOW_CHROME, false);
   const [zoomLocked, setZoomLocked] = usePref(PREF_ZOOM_LOCKED, false);
@@ -724,6 +727,12 @@ export function Preferences({
             {tab === "Network" ? (
               <>
                 <Toggle
+                  label={t("Ask before scanning the network")}
+                  description={t("Show what a scan sends before it starts. A scan connects to every address on the network, which network monitoring tools report as a port scan.")}
+                  value={askBeforeScan}
+                  onChange={setAskBeforeScan}
+                />
+                <Toggle
                   label={t("Look up names from other services")}
                   description={t("Some Windows machines block every name service. Reading the name they publish on RDP or RPC names them anyway, but it means connecting briefly to ports you are not connecting through, which strict network monitoring may flag. Turn off to use name services only.")}
                   value={deepNames}
@@ -739,7 +748,7 @@ export function Preferences({
                   label={t("Discover computers automatically (mDNS/Bonjour)")}
                   // Unchanged, and deliberately: mDNS discovery really is VNC
                   // only. There is no Bonjour service for Remote Desktop.
-                  description={t("Listen for VNC servers advertising themselves on your local network")}
+                  description={t("Listen for VNC servers and Boundary computers advertising themselves on your local network. This sends standard Bonjour questions to the local multicast group and connects to nothing, so it is not a scan.")}
                   value={mdnsEnabled}
                   onChange={setMdnsEnabled}
                 />

@@ -19,6 +19,20 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   button; moving the pointer to the top edge also brings the tabs back for a
   moment, drawn over the desktop so the remote is not resized. Preferences,
   Session, "In full screen, show tabs and status bar" keeps the old layout.
+* A network scan now says what it sends before it starts, and asks (#134). The
+  first Scan network, Find computers on my network, Scan this network or
+  onboarding scan opens a short notice: the scan connects to every address on
+  ports 5900, 3389 and 5940, network monitoring tools report that as a port
+  scan, so check with whoever runs the network first. Cancel sends nothing.
+  Scan with "Don't ask again" ticked stops the notice; Preferences, Network,
+  "Ask before scanning the network" brings it back. DeskVNC still never scans
+  on its own. The README has a section on exactly what a scan sends.
+
+### Fixed
+
+* Turning off "Discover computers automatically (mDNS/Bonjour)" in
+  Preferences now stops the Bonjour listening. Before, the switch was saved
+  but nothing read it.
 
 ## [0.36.16] (2026-12-09)
 

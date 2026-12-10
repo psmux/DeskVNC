@@ -76,9 +76,42 @@ repository's `14-support-codes.md` file documents private code services.
 Addresses can be written the way you already think of them: `10.0.0.4`,
 `10.0.0.4:5901`, `rdp://frontdesk`, `ssh://ops@jump-01`. If you do not know the
 address, press **Scan network** and DeskVNC will find what is listening nearby.
+Read [what a scan sends](#what-a-network-scan-sends) first if you are on a
+network somebody else looks after.
 
 Full install notes, checksum verification and the permissions the app asks for
 are in [docs/INSTALL.md](docs/INSTALL.md).
+
+### What a network scan sends
+
+DeskVNC never scans on its own. A scan runs only when you press **Scan
+network**, pick a range from the menu beside it, or press one of the find
+buttons in an empty library or in first run setup, and the first time you do,
+it tells you what follows and asks.
+
+A scan opens a TCP connection to every address in the range: port 5900 for VNC,
+3389 for Remote Desktop and 5940 for Boundary. The default range is the
+network you are on, at most a /22 (1,022 addresses); bigger ranges ask again
+with the count, and nothing larger than a /16 or outside the private ranges can
+be scanned at all. It goes at up to 500 new connections a second with at most
+200 open at once. On VNC it only reads the 12 byte greeting and writes nothing.
+On Remote Desktop it sends the 19 byte X.224 negotiation request and reads the
+server certificate. It never logs in to anything. Addresses that answered get
+ports 5901 to 5906 tried as well, and are asked for their name over reverse
+DNS, NetBIOS (UDP 137), LLMNR and mDNS, plus RPC on port 135 and the Remote
+Desktop certificate unless **Look up names from other services** is off.
+
+To an intrusion detection system or a network monitor that is a port scan, and
+it will usually say so. Going slower would not help: those tools count how
+many different addresses one machine touches over several minutes, and any
+scan of a whole network crosses that line. If you are on an office or shared
+network, ask whoever runs it before you scan. Saved computers and addresses
+you type connect without any scan.
+
+The one thing DeskVNC does without being asked is listen for computers that
+advertise themselves over Bonjour (mDNS). That sends the same short multicast
+questions every Mac and network printer sends, to the local multicast group
+only, and connects to nothing. You can turn it off under Preferences, Network.
 
 ## In a session
 
