@@ -77,6 +77,63 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   credential lives on its own and other hosts may use it. Such a host offers
   Stop using the saved credential instead, in the editor and in the right
   click menu, and the credential stays saved.
+### Added
+
+* DeskVNC Support: one screen for unattended access that lists everything a
+  helper may do, each with a checkbox, a plain description and Select all:
+  control, the lock screen, sign in screen and UAC prompts, windows that run
+  as administrator, helper tools, the clipboard and sound, plus starting
+  before anyone signs in and the firewall. Confirming sets up everything
+  that needs an administrator in one step, so Windows asks once, and the
+  screen keeps showing what is allowed and what is missing, with a button
+  that fixes it. On macOS it shows Screen Recording and Accessibility and
+  opens the right pane of System Settings.
+* The unattended password has its own list. Everything is ticked but helper
+  tools until the person chooses, and a helper who connects with the
+  password is paired with exactly that list, so it comes back without the
+  password and shows under Paired helpers, where each permission can be
+  changed. Computers set up before keep the old rule (viewing and control)
+  until the person opens the new list; a one time notice offers it.
+* Running a helper's commands as the system account at the sign in screen
+  and while locked (Windows) is a permission, off by default, never part of
+  Select all, asked a second time, and granted only by an administrator, in
+  a file the person's own programs cannot change. Every command run that way
+  is logged and shown on the sharing screen.
+* Windows: the service starts the app in the tray the moment somebody signs
+  in, instead of waiting up to two minutes for the Run key, and starts it as
+  administrator, with no prompt, when helpers may control windows that run
+  as administrator.
+* Windows, macOS and Linux: the elevated setup lets DeskVNC Support through
+  the firewall (Windows Firewall rules for the program, the macOS
+  application firewall, ufw or firewalld where one is on), so no firewall
+  prompt blocks direct connections.
+
+### Fixed
+
+* "Allow the helper's tools" ticked on DeskVNC Support's sharing screen after
+  the helper was paired changed that session only, so after a restart the
+  helper's agent was told the tools had been taken back. The tick (and the
+  clipboard one) is now kept in the paired helper's entry. A helper whose
+  tools are allowed but who connected at the sign in screen, where tools
+  would run as the system account, is handed to the app in the tray once the
+  person signs in, so its tools work without anyone allowing them again.
+* A window that runs as administrator in front on Windows swallowed every
+  click and key from a helper without a word. The helper is now told why and
+  how the person there can allow it, in DeskVNC and DeskVNC Support, and an
+  agent gets `INPUT_BLOCKED` with that reason instead of its input vanishing.
+
+### Changed
+
+* The copy at the sign in screen no longer steps aside the moment somebody
+  signs in or unlocks on Windows. It keeps answering as the same ID, and
+  keeps a helper's session on the same connection, until the app in the
+  tray has started and nobody is connected to it.
+* Unattended access answers on the local network at once at startup rather
+  than after waiting up to 12 seconds for the relay, nudges the relay every
+  3 seconds for the first minute when the network is not up yet, and listens
+  again within 3 seconds in the first minutes after a failure.
+* The Windows service follows sign ins, sign outs, locks and unlocks as they
+  happen (session change notifications) instead of once a second.
 
 ## [0.36.16] (2026-12-09)
 

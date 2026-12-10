@@ -192,7 +192,7 @@ fn process_integrity(pid: u32) -> Option<u32> {
 }
 
 /// This process's integrity level.
-fn own_integrity() -> u32 {
+pub fn own_integrity() -> u32 {
     static LEVEL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LEVEL.get_or_init(|| process_integrity(std::process::id()).unwrap_or(0x2000))
 }

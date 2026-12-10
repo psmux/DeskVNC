@@ -143,6 +143,9 @@ pub struct Session {
     /// On the host's side, whether the person lets the helper see what they
     /// copy.
     clipboard_read: watch::Sender<bool>,
+    /// On the host's side, whether the helper may hear this computer's
+    /// sound. Allowed unless a permission says otherwise.
+    sound: watch::Sender<bool>,
     /// On the helper's side, what the host last said about the clipboard.
     clipboard_rights: watch::Receiver<ClipboardRights>,
     /// On the helper's side, text for the person's clipboard.
@@ -312,6 +315,17 @@ impl Session {
     pub fn clipboard_read_allowed(&self) -> bool {
         *self.clipboard_read.borrow()
     }
+    /// On the host's side: let the helper hear this computer, or stop it.
+    /// Allowed unless set otherwise; an unattended helper gets what its
+    /// permissions say. Whatever sends sound reads [`Session::sound_allowed`]
+    /// (or the worker's own copy) before every packet.
+    pub fn set_sound(&self, allowed: bool) {
+        self.sound.send_replace(allowed);
+    }
+    /// On the host's side, whether the helper may hear this computer now.
+    pub fn sound_allowed(&self) -> bool {
+        *self.sound.borrow()
+    }
     /// On the helper's side: put text on the person's clipboard. Refused
     /// while the host does not take it (it takes it only while this helper
     /// has control, and only a host that serves clipboard does at all), and
@@ -408,6 +422,9 @@ pub(crate) struct Worker {
     pairing: mpsc::Receiver<(String, String)>,
     refresh: watch::Receiver<u64>,
     pub(crate) clipboard_read: watch::Sender<bool>,
+    /// Whether the helper may hear this computer, as [`Session::set_sound`]
+    /// last said.
+    pub(crate) sound_tx: watch::Sender<bool>,
     clipboard_rights: watch::Sender<ClipboardRights>,
     clipboard_out: mpsc::Receiver<String>,
     ended: Ended,
@@ -428,6 +445,9 @@ pub(crate) fn channels() -> (Session, Worker) {
     let (tools_tx, _) = watch::channel(false);
     let (client_tx, client) = watch::channel(None);
     let (clipboard_read, _) = watch::channel(false);
+    // Sound is the host's to give, and allowed unless a permission says no;
+    // the helper's viewer keeps it muted until its person turns it on.
+    let (sound_tx, _) = watch::channel(true);
     let (clipboard_rights_tx, clipboard_rights) = watch::channel(ClipboardRights::default());
     let (clipboard_out, clipboard_out_rx) = mpsc::channel(2);
     let cancel = CancellationToken::new();
@@ -448,6 +468,7 @@ pub(crate) fn channels() -> (Session, Worker) {
             pairing,
             refresh,
             clipboard_read: clipboard_read.clone(),
+            sound: sound_tx.clone(),
             clipboard_rights,
             clipboard_out,
             ended: ended.clone(),
@@ -467,6 +488,7 @@ pub(crate) fn channels() -> (Session, Worker) {
             pairing: pairing_rx,
             refresh: refresh_rx,
             clipboard_read,
+            sound_tx,
             clipboard_rights: clipboard_rights_tx,
             clipboard_out: clipboard_out_rx,
             ended,

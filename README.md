@@ -73,6 +73,46 @@ private provider deployment are still in development. The release page
 contains the runnable support apps and the
 repository's `14-support-codes.md` file documents private code services.
 
+### Unattended access with DeskVNC Support
+
+For a computer you look after when nobody is in front of it, the person
+there opens **Settings** in DeskVNC Support and ticks **Allow unattended
+access**. The screen lists what a helper may do, each with a checkbox and a
+line on what it means:
+
+* control the mouse and keyboard
+* work at the lock screen, the sign in screen and permission (UAC) prompts
+* control windows that run as administrator
+* let helper tools run commands and copy files
+* see and set the clipboard
+* hear the computer's sound (the helper's viewer keeps it muted until they
+  turn it on)
+* start before anyone signs in, and be allowed through the firewall
+
+**Select all** ticks all of it. **Set up everything that is missing** does
+whatever needs an administrator in one step, so Windows shows one UAC
+prompt (macOS and Linux one password prompt): it installs or updates the
+service, adds the firewall rules and records what only an administrator may
+choose. Nothing asks again after that, a restart included. When the app is
+updated and the installed copy is older, it asks once more and says why. The
+same screen keeps showing what is allowed and what is missing, and which
+rights the app runs with right now.
+
+Paired helpers get their own copy of the list, and so does the unattended
+password. A helper who connects with the password is paired with exactly
+what the password's list allows and comes back without it; change or remove
+them under **Paired helpers**.
+
+Running a helper's commands at the sign in screen and while the computer is
+locked happens as the system account, with full control of the computer.
+On Windows that is a permission of its own: off by default, never part of
+Select all, asked about a second time and confirmed by an administrator.
+Every command run that way is shown on the sharing screen.
+
+Where a platform cannot do something, the screen says so. The full checklist
+of what was tested and what needs a person at the computer is in
+[docs/unattended-setup.md](docs/unattended-setup.md).
+
 Addresses can be written the way you already think of them: `10.0.0.4`,
 `10.0.0.4:5901`, `rdp://frontdesk`, `ssh://ops@jump-01`. If you do not know the
 address, press **Scan network** and DeskVNC will find what is listening nearby.

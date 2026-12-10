@@ -21,6 +21,7 @@
 
 use crate::{
     Abilities, Approval, Desktop, Event, HostOptions, Session,
+    permissions::{self, Permissions, SystemTools},
     session::{self, Lookup},
     wire::{self, Message},
 };
@@ -92,6 +93,18 @@ pub struct Access {
     /// Argon2id, as `salt$hash` in hex. Never the password itself.
     #[serde(default)]
     password: Option<String>,
+    /// What this computer allows any helper at all, chosen when unattended
+    /// access is set up. Each helper's own entry, or the password, narrows
+    /// it further. Saved before it existed, it allows what helpers could do
+    /// then.
+    #[serde(default)]
+    pub computer: Permissions,
+    /// What a helper who connects with the password gets. `None` until the
+    /// person chooses, which keeps what the password always granted:
+    /// viewing and control ([`Permissions::password_before`]), and no
+    /// pairing.
+    #[serde(default)]
+    pub password_permissions: Option<Permissions>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Helper {
@@ -113,8 +126,50 @@ pub struct Helper {
     /// screen.
     #[serde(default)]
     pub clipboard: bool,
+    /// Whether they reach the lock screen, the sign in screen and UAC
+    /// prompts. On for every helper paired before it existed, as they could.
+    #[serde(default = "yes")]
+    pub secure_desktop: bool,
+    /// Whether they may type into windows that run as administrator.
+    #[serde(default = "yes")]
+    pub elevated: bool,
+    /// Whether they hear the computer's sound.
+    #[serde(default = "yes")]
+    pub sound: bool,
+    /// Shown ticked when an administrator let this helper run commands as
+    /// the system account. Only a mirror for the screen: the grant itself is
+    /// in [`SystemTools`], which the person's own programs cannot change.
+    #[serde(default)]
+    pub system_tools: bool,
+    /// Paired when they connected with the password.
+    #[serde(default)]
+    pub by_password: bool,
     /// Unix seconds.
     pub added: u64,
+}
+impl Helper {
+    /// What this helper may do, as one list.
+    pub fn permissions(&self) -> Permissions {
+        Permissions {
+            control: self.control,
+            secure_desktop: self.secure_desktop,
+            elevated: self.elevated,
+            tools: self.tools,
+            clipboard: self.clipboard,
+            sound: self.sound,
+            system_tools: self.system_tools,
+        }
+    }
+    /// Change everything this helper may do at once.
+    pub fn set_permissions(&mut self, p: Permissions) {
+        self.control = p.control;
+        self.secure_desktop = p.secure_desktop;
+        self.elevated = p.elevated;
+        self.tools = p.tools;
+        self.clipboard = p.clipboard;
+        self.sound = p.sound;
+        self.system_tools = p.system_tools;
+    }
 }
 fn yes() -> bool {
     true
@@ -151,9 +206,55 @@ impl Access {
             control,
             tools: false,
             clipboard: false,
+            secure_desktop: true,
+            elevated: true,
+            sound: true,
+            system_tools: false,
+            by_password: false,
             added: wire::now(),
         });
         Ok(())
+    }
+    /// Pair a helper with exactly `permissions`, replacing an earlier entry
+    /// for the same key. Running commands as the system account is never
+    /// carried over: an administrator grants that to each helper apart.
+    pub fn pair(
+        &mut self,
+        id: &str,
+        name: &str,
+        permissions: Permissions,
+        by_password: bool,
+    ) -> Result<()> {
+        self.trust(id, name, permissions.control)?;
+        if let Some(helper) = self.helpers.iter_mut().find(|h| h.id == id.trim()) {
+            helper.set_permissions(Permissions {
+                system_tools: false,
+                ..permissions
+            });
+            helper.by_password = by_password;
+        }
+        Ok(())
+    }
+    /// Change what a paired helper may do. `false` when no helper has that
+    /// ID.
+    pub fn set_helper(&mut self, id: &str, permissions: Permissions) -> bool {
+        match self.helpers.iter_mut().find(|h| h.id == id.trim()) {
+            Some(helper) => {
+                helper.set_permissions(permissions);
+                true
+            }
+            None => false,
+        }
+    }
+    /// What the password grants now.
+    pub fn password_grants(&self) -> Permissions {
+        self.password_permissions
+            .unwrap_or(Permissions::password_before())
+    }
+    /// Whether the person has chosen what the password grants, which also
+    /// pairs a helper who connects with it.
+    pub fn password_chosen(&self) -> bool {
+        self.password_permissions.is_some()
     }
     /// Allow or stop a paired helper's commands and file requests. `false`
     /// when no helper has that ID.
@@ -255,7 +356,20 @@ pub enum Notice {
         name: String,
         peer: String,
         control: bool,
+        /// Let in by the unattended password rather than a pairing.
+        by_password: bool,
+        /// What this connection was granted, after every limit.
+        permissions: Permissions,
         session: Session,
+    },
+    /// A helper who connected with the password is now paired with what
+    /// the password grants. Already saved, unless this is the copy at the
+    /// sign in screen, which never writes the person's settings and leaves
+    /// it to the app to save when the person signs in.
+    Paired {
+        name: String,
+        peer: String,
+        permissions: Permissions,
     },
     /// A helper that is not paired, and has no password, asks to come in.
     /// The person at the computer answers on `answer`. Nobody answering
@@ -302,7 +416,7 @@ pub fn listen<F>(options: HostOptions, key: SecretKey, access_path: PathBuf, des
 where
     F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
 {
-    spawn_listener(options, key, access_path, false, desktop)
+    spawn_listener(options, key, access_path, false, None, desktop)
 }
 
 /// Listen as [`listen`] does, on a computer where nobody has signed in yet.
@@ -318,7 +432,40 @@ pub fn listen_at_login<F>(
 where
     F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
 {
-    spawn_listener(options, key, access_path, true, desktop)
+    spawn_listener(options, key, access_path, true, None, desktop)
+}
+
+/// Listen as [`listen_at_login`] does, and let a helper's tools run
+/// commands as the system account where the administrator's file at
+/// `system_tools` (see [`SystemTools`]) says so for that helper, and the
+/// helper's own permissions and this computer's allow it too.
+pub fn listen_at_login_with_system_tools<F>(
+    options: HostOptions,
+    key: SecretKey,
+    access_path: PathBuf,
+    system_tools: PathBuf,
+    desktop: F,
+) -> Listener
+where
+    F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
+{
+    spawn_listener(options, key, access_path, true, Some(system_tools), desktop)
+}
+
+/// How long to wait before listening again, as [`relisten_wait`], but never
+/// more than a few seconds in the first minutes after the program started:
+/// at boot the network often comes up a little after the app, and a backoff
+/// meant for a network that stays down left a computer that had just started
+/// out of reach for up to a minute more.
+pub fn relisten_wait_since(previous: Duration, running: Duration) -> Duration {
+    const STARTING: Duration = Duration::from_secs(180);
+    const QUICK: Duration = Duration::from_secs(3);
+    let wait = relisten_wait(previous);
+    if running < STARTING {
+        wait.min(QUICK)
+    } else {
+        wait
+    }
 }
 
 /// How long to wait before listening again after a listener stopped, given
@@ -340,6 +487,7 @@ fn spawn_listener<F>(
     key: SecretKey,
     access_path: PathBuf,
     login: bool,
+    system_tools: Option<PathBuf>,
     desktop: F,
 ) -> Listener
 where
@@ -353,13 +501,14 @@ where
         let result = tokio::select! {
             biased;
             _ = stop.cancelled() => Ok(()),
-            result = run_listener(&notices_tx, &stop, options, key, &access_path, login, desktop) => result,
+            result = run_listener(&notices_tx, &stop, options, key, &access_path, login, system_tools, desktop) => result,
         };
         let _ = notices_tx.send(Notice::Finished(result)).await;
     });
     Listener { notices, cancel }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_listener<F>(
     notices: &mpsc::Sender<Notice>,
     stop: &CancellationToken,
@@ -367,6 +516,7 @@ async fn run_listener<F>(
     key: SecretKey,
     access_path: &Path,
     login: bool,
+    system_tools: Option<PathBuf>,
     desktop: Arc<F>,
 ) -> Result<()>
 where
@@ -401,16 +551,20 @@ where
             )))
             .await;
     }
-    if options.relay
-        && tokio::time::timeout(Duration::from_secs(12), endpoint.online())
-            .await
-            .is_err()
-    {
-        let _ = notices
-            .send(Notice::Status(
-                "The relay is not reachable yet. Helpers on other networks may not get through until it is".into(),
-            ))
-            .await;
+    if options.relay {
+        // Answered from the first moment, on the local network at least,
+        // rather than after waiting up to 12 seconds for the relay. At boot
+        // the network is often not up yet: the relay is then nudged every
+        // few seconds until it answers, and the person is told when it does.
+        let endpoint = endpoint.clone();
+        let notices = notices.clone();
+        let stop = stop.child_token();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = stop.cancelled() => {}
+                _ = relay_online(&endpoint, &notices) => {}
+            }
+        });
     }
     notices
         .send(Notice::Ready {
@@ -424,6 +578,7 @@ where
         stop: stop.clone(),
         access_path: access_path.to_path_buf(),
         login,
+        system_tools,
         desktop,
         throttle: tokio::sync::Mutex::new(Throttle::default()),
         seats,
@@ -445,12 +600,57 @@ where
     }
 }
 
+/// How soon the relay is nudged again while it does not answer, at first.
+const RELAY_NUDGE: Duration = Duration::from_secs(3);
+/// What a nudge waits up to, once the relay has stayed away a while.
+const RELAY_NUDGE_MOST: Duration = Duration::from_secs(30);
+
+/// The waits between nudges to a relay that does not answer: every few
+/// seconds for the first minute, as at boot, then less often.
+fn relay_nudges() -> impl Iterator<Item = Duration> {
+    std::iter::repeat_n(RELAY_NUDGE, 20).chain(std::iter::successors(Some(RELAY_NUDGE * 2), |d| {
+        Some((*d * 2).min(RELAY_NUDGE_MOST))
+    }))
+}
+
+/// Wait for the relay, telling the person if it takes a while and when it
+/// answers. Each nudge tells the endpoint the network may have changed,
+/// which makes it look at its interfaces and try the relay again now rather
+/// than when its own backoff says.
+async fn relay_online(endpoint: &iroh::Endpoint, notices: &mpsc::Sender<Notice>) {
+    if tokio::time::timeout(Duration::from_secs(12), endpoint.online())
+        .await
+        .is_ok()
+    {
+        return;
+    }
+    let _ = notices
+        .send(Notice::Status(
+            "The relay is not reachable yet. Helpers on this network can connect now, and helpers elsewhere once it is".into(),
+        ))
+        .await;
+    for wait in relay_nudges() {
+        if tokio::time::timeout(wait, endpoint.online()).await.is_ok() {
+            let _ = notices
+                .send(Notice::Status(
+                    "The relay is reachable. Helpers anywhere can connect".into(),
+                ))
+                .await;
+            return;
+        }
+        endpoint.network_change().await;
+    }
+}
+
 /// What every knock on an unattended computer shares.
 struct Door<F> {
     notices: mpsc::Sender<Notice>,
     stop: CancellationToken,
     access_path: PathBuf,
     login: bool,
+    /// The administrator's file saying who may run commands as the system
+    /// account, only for the copy at the sign in screen.
+    system_tools: Option<PathBuf>,
     desktop: Arc<F>,
     /// Wrong passwords, counted across every helper.
     throttle: tokio::sync::Mutex<Throttle>,
@@ -470,6 +670,7 @@ where
         stop,
         access_path,
         login,
+        system_tools,
         desktop,
         throttle,
         seats,
@@ -510,10 +711,12 @@ where
     } else {
         "Unnamed helper".to_string()
     };
-    let decision = match Access::load(access_path) {
-        Ok(access) => authorize(&access, &peer, password.as_deref(), throttle).await,
+    let access = Access::load(access_path);
+    let decision = match &access {
+        Ok(access) => authorize(access, &peer, password.as_deref(), throttle).await,
         Err(error) => Decision::Refuse(format!("{error:#}")),
     };
+    let access = access.unwrap_or_default();
     let decision = match decision {
         Decision::Ask if login => Decision::Refuse(
             "Nobody has signed in on that computer, so nobody can approve you. Ask to be paired, or use its unattended password".into(),
@@ -532,16 +735,8 @@ where
         }
         other => other,
     };
-    // At the sign in screen a command would run as the system, and whatever
-    // is copied there is most likely a password.
-    let tools = tools && !login;
-    let clipboard_read = clipboard && !login;
-    let (control, allowed_tools, allowed_clipboard) = match decision {
-        Decision::Grant(Granted {
-            control,
-            tools,
-            clipboard,
-        }) => (control, tools, clipboard),
+    let granted = match decision {
+        Decision::Grant(granted) => granted,
         Decision::Ask => unreachable!("answered above"),
         Decision::Refuse(reason) => {
             refuse(connection, send, reason.clone());
@@ -549,6 +744,68 @@ where
             return;
         }
     };
+    // At the sign in screen a command would run as the system, which only
+    // an administrator's file allows, and whatever is copied there is most
+    // likely a password.
+    let system_ok = login
+        && system_tools
+            .as_deref()
+            .is_some_and(|path| SystemTools::load(path).allows(&peer, granted.by_password));
+    let p = permissions::effective(
+        granted.permissions,
+        access.computer,
+        tools,
+        clipboard,
+        login,
+        system_ok,
+    );
+    if login && !p.secure_desktop {
+        let reason = "That computer does not let you in at its sign in screen or lock screen. Try again once somebody has signed in and unlocked it".to_string();
+        refuse(connection, send, reason.clone());
+        let _ = notices.send(Notice::Refused { name, peer, reason }).await;
+        return;
+    }
+    let control = p.control;
+    // Said to the helper: a helper that can send commands is told at the
+    // sign in screen that they wait for somebody to sign in, unless it may
+    // run them as the system account.
+    let tools = tools && (!login || p.tools);
+    // A helper who came in with the password is paired with what the
+    // password grants, so it reconnects without it, once the person has
+    // chosen that list. Running commands as the system account is never
+    // passed on.
+    if granted.by_password && access.password_chosen() {
+        let paired = Permissions {
+            system_tools: false,
+            ..granted.permissions
+        };
+        let saved = if login {
+            // The copy at the sign in screen never writes the person's
+            // settings; the app saves it when they sign in.
+            Ok(())
+        } else {
+            Access::load(access_path).and_then(|mut access| {
+                access.pair(&peer, &name, paired, true)?;
+                access.save(access_path)
+            })
+        };
+        match saved {
+            Ok(()) => {
+                let _ = notices
+                    .send(Notice::Paired {
+                        name: name.clone(),
+                        peer: peer.clone(),
+                        permissions: paired,
+                    })
+                    .await;
+            }
+            Err(error) => {
+                let _ = notices
+                    .send(Notice::Status(format!("Could not pair {name}: {error:#}")))
+                    .await;
+            }
+        }
+    }
     let Ok(seat) = seats.clone().try_acquire_owned() else {
         let reason = format!(
             "That computer already has {MAX_HELPERS} helpers connected. Try again when one leaves"
@@ -558,11 +815,11 @@ where
         return;
     };
     let (session, mut worker) = session::channels();
-    worker.tools_tx.send_replace(tools && allowed_tools);
-    worker
-        .clipboard_read
-        .send_replace(clipboard_read && allowed_clipboard);
+    worker.tools_tx.send_replace(p.tools);
+    worker.clipboard_read.send_replace(p.clipboard);
+    worker.sound_tx.send_replace(p.sound);
     let desktop = desktop.clone();
+    let (secure_desktop, elevated) = (p.secure_desktop, p.elevated);
     // The session ends when whoever holds it lets go, or when this
     // listener stops: either cancels the same token.
     let ended = session.cancel_token();
@@ -571,6 +828,8 @@ where
             name: name.clone(),
             peer: peer.clone(),
             control,
+            by_password: granted.by_password,
+            permissions: p,
             session,
         })
         .await
@@ -588,7 +847,10 @@ where
         let result = tokio::select! {
             _ = stop.cancelled() => Ok(()),
             _ = ended.cancelled() => Ok(()),
-            result = session::serve(&mut worker, &connection, send, recv, peer, session::Offer { control, tools, clipboard, notices: host_notices, desktop_notices: host_notices && host_desktop }, wire::Screens::from_hello(jpeg, tiles, &video), move || desktop()) => result,
+            result = session::serve(&mut worker, &connection, send, recv, peer, session::Offer { control, tools, clipboard, notices: host_notices, desktop_notices: host_notices && host_desktop }, wire::Screens::from_hello(jpeg, tiles, &video), move || desktop().map(|mut desktop| {
+                desktop.limit(secure_desktop, elevated);
+                desktop
+            })) => result,
         };
         // The app stopping, for an update or a restart, ends nothing the
         // person decided, so the helper is told the link went and
@@ -655,11 +917,25 @@ enum Decision {
 /// What a helper let in may do.
 #[derive(Debug, PartialEq, Eq)]
 struct Granted {
-    control: bool,
-    /// Its tools may run commands and copy files.
-    tools: bool,
-    /// It sees what the person copies.
-    clipboard: bool,
+    /// Before the computer's own limits and where it connects.
+    permissions: Permissions,
+    /// Let in by the password, not a pairing or the person.
+    by_password: bool,
+}
+impl Granted {
+    /// What the person at the computer allowed when asked: the rest of the
+    /// list as a new pairing starts, and never the system account.
+    fn asked(control: bool, tools: bool, clipboard: bool) -> Self {
+        Self {
+            permissions: Permissions {
+                control,
+                tools,
+                clipboard,
+                ..Permissions::select_all()
+            },
+            by_password: false,
+        }
+    }
 }
 /// What a helper said it can do beyond the screen, which the person is asked
 /// about.
@@ -732,17 +1008,13 @@ async fn ask(
                 .await;
         }
     }
-    Decision::Grant(Granted {
-        control,
-        tools,
-        clipboard,
-    })
+    Decision::Grant(Granted::asked(control, tools, clipboard))
 }
 
-/// Let a helper in, and with what, or say why not: whether it may control,
-/// and whether its tools may run commands and copy files. A password never
-/// grants the second; only a paired helper's own entry, or the person at the
-/// computer, can.
+/// Let a helper in, and with what, or say why not. A paired helper gets
+/// what its own entry says. A helper with the right password gets exactly
+/// what the person ticked for the password, or, until they have chosen,
+/// viewing and control alone, as the password always gave.
 async fn authorize(
     access: &Access,
     peer: &str,
@@ -755,11 +1027,11 @@ async fn authorize(
     }
     if let Some(helper) = access.helper(peer) {
         return Grant(Granted {
-            control: helper.control,
-            tools: helper.tools,
-            clipboard: helper.clipboard,
+            permissions: helper.permissions(),
+            by_password: false,
         });
     }
+    let password_grants = access.password_grants();
     match password {
         Some(password) if access.has_password() => {
             // One password at a time, as when knocks were read one by one:
@@ -779,9 +1051,8 @@ async fn authorize(
                 .unwrap_or(false);
             if matches {
                 Grant(Granted {
-                    control: true,
-                    tools: false,
-                    clipboard: false,
+                    permissions: password_grants,
+                    by_password: true,
                 })
             } else {
                 throttle.failed();
@@ -1242,12 +1513,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_password_never_lets_a_helper_read() {
+    async fn a_password_grants_view_and_control_until_the_person_chooses() {
         let mut access = Access {
             enabled: true,
             ..Access::default()
         };
         access.set_password(Some("correct horse battery")).unwrap();
+        assert!(!access.password_chosen());
         let throttle = tokio::sync::Mutex::new(Throttle::default());
         let decision = authorize(
             &access,
@@ -1259,10 +1531,127 @@ mod tests {
         assert_eq!(
             decision,
             Decision::Grant(Granted {
-                control: true,
-                tools: false,
-                clipboard: false,
+                permissions: Permissions::password_before(),
+                by_password: true,
             })
         );
+        let Decision::Grant(Granted { permissions, .. }) = decision else {
+            unreachable!()
+        };
+        assert!(permissions.control && !permissions.tools && !permissions.clipboard);
+    }
+
+    #[tokio::test]
+    async fn a_password_grants_exactly_what_was_ticked() {
+        let mut access = Access {
+            enabled: true,
+            ..Access::default()
+        };
+        access.set_password(Some("correct horse battery")).unwrap();
+        // Select all, tools included, as the list allows now.
+        access.password_permissions = Some(Permissions::select_all());
+        let throttle = tokio::sync::Mutex::new(Throttle::default());
+        let got = authorize(&access, "x", Some("correct horse battery"), &throttle).await;
+        assert_eq!(
+            got,
+            Decision::Grant(Granted {
+                permissions: Permissions::select_all(),
+                by_password: true,
+            })
+        );
+        // Nothing but watching.
+        access.password_permissions = Some(Permissions::none());
+        let got = authorize(&access, "x", Some("correct horse battery"), &throttle).await;
+        assert_eq!(
+            got,
+            Decision::Grant(Granted {
+                permissions: Permissions::none(),
+                by_password: true,
+            })
+        );
+        // A wrong password still gets nothing.
+        let got = authorize(&access, "x", Some("wrong horse battery"), &throttle).await;
+        assert!(matches!(got, Decision::Refuse(_)));
+    }
+
+    #[tokio::test]
+    async fn a_paired_helper_gets_its_own_list() {
+        let id = SecretKey::generate().public().to_string();
+        let mut access = Access {
+            enabled: true,
+            ..Access::default()
+        };
+        let mut wanted = Permissions::select_all();
+        wanted.sound = false;
+        wanted.system_tools = true;
+        access.pair(&id, "Sam", wanted, true).unwrap();
+        let helper = &access.helpers[0];
+        // Pairing never carries the system account over.
+        assert!(!helper.system_tools && helper.by_password && !helper.sound);
+        let throttle = tokio::sync::Mutex::new(Throttle::default());
+        let got = authorize(&access, &id, None, &throttle).await;
+        assert_eq!(
+            got,
+            Decision::Grant(Granted {
+                permissions: Permissions {
+                    system_tools: false,
+                    ..wanted
+                },
+                by_password: false,
+            })
+        );
+        // Changed later, it applies to the next connection.
+        assert!(access.set_helper(&id, Permissions::none()));
+        assert!(!access.set_helper("nobody", Permissions::none()));
+        let got = authorize(&access, &id, None, &throttle).await;
+        assert_eq!(
+            got,
+            Decision::Grant(Granted {
+                permissions: Permissions::none(),
+                by_password: false,
+            })
+        );
+    }
+
+    #[test]
+    fn settings_saved_before_permissions_keep_their_meaning() {
+        let saved = br#"{"enabled":true,"helpers":[{"id":"x","name":"Friend","control":false,"tools":true,"added":1}]}"#;
+        let access: Access = serde_json::from_slice(saved).unwrap();
+        let helper = &access.helpers[0];
+        assert!(!helper.control && helper.tools && !helper.clipboard);
+        // They reached the lock screen and elevated windows before.
+        assert!(helper.secure_desktop && helper.elevated && helper.sound);
+        assert!(!helper.system_tools && !helper.by_password);
+        // The computer allows what it allowed, the password what it gave.
+        assert_eq!(access.computer, Permissions::select_all());
+        assert_eq!(access.password_grants(), Permissions::password_before());
+        assert!(!access.password_chosen());
+        let back: Access = serde_json::from_slice(&serde_json::to_vec(&access).unwrap()).unwrap();
+        assert_eq!(back.helpers[0].permissions(), helper.permissions());
+    }
+
+    #[test]
+    fn listening_again_is_quick_while_the_computer_starts() {
+        let mut wait = Duration::ZERO;
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            wait = relisten_wait_since(wait, Duration::from_secs(20));
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(waits, [2, 3, 3, 3, 3, 3]);
+        // Later, the usual backoff.
+        assert_eq!(
+            relisten_wait_since(Duration::from_secs(32), Duration::from_secs(600)),
+            Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn the_relay_is_nudged_often_at_first_then_less() {
+        let waits: Vec<u64> = relay_nudges().take(25).map(|d| d.as_secs()).collect();
+        assert_eq!(&waits[..20], &[3; 20]);
+        assert_eq!(&waits[20..], &[6, 12, 24, 30, 30]);
+        // The first minute is covered every few seconds.
+        assert_eq!(waits[..20].iter().sum::<u64>(), 60);
     }
 }

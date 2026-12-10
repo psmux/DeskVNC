@@ -327,6 +327,13 @@ pub struct Capturer {
     /// over is new all over.
     #[cfg(windows)]
     withheld: bool,
+    /// The helper may see and use the secure desktop through the SYSTEM
+    /// copy. When not, the last picture stays up while it shows.
+    #[cfg(windows)]
+    secure_allowed: bool,
+    /// The helper may type past an elevated window through the SYSTEM copy.
+    #[cfg(windows)]
+    elevated_allowed: bool,
     /// Whether to try a stream or a duplication at all.
     #[cfg_attr(not(windows), allow(dead_code))]
     accelerated: bool,
@@ -384,6 +391,10 @@ impl Capturer {
             switched: None,
             #[cfg(windows)]
             withheld: false,
+            #[cfg(windows)]
+            secure_allowed: true,
+            #[cfg(windows)]
+            elevated_allowed: true,
             accelerated,
             #[cfg(not(target_os = "linux"))]
             monitor,
@@ -460,7 +471,7 @@ impl Capturer {
         if self.away {
             match system::on_person_desktop() {
                 Some(true) => self.come_back(),
-                _ => return Ok(self.from_service()),
+                _ => return Ok(self.secure_frame()),
             }
         }
         // Held back a black screen and nothing better came: take the
@@ -515,7 +526,7 @@ impl Capturer {
         // No duplication: lost at a switch, or none to be had here.
         if self.link.is_some() && system::on_person_desktop() == Some(false) {
             self.go_away();
-            return Ok(self.from_service());
+            return Ok(self.secure_frame());
         }
         if self.switching() {
             self.damage = Some(Vec::new());
@@ -528,7 +539,7 @@ impl Capturer {
             }
             Err(_) if self.link.is_some() && system::on_person_desktop() == Some(false) => {
                 self.go_away();
-                Ok(self.from_service())
+                Ok(self.secure_frame())
             }
             Err(error) => Err(error),
         }
@@ -628,8 +639,16 @@ impl Capturer {
     /// The secure desktop's screen from the SYSTEM copy, if it changed. With
     /// no SYSTEM copy to ask, the last screen stays up.
     #[cfg(windows)]
-    fn from_service(&mut self) -> Option<Frame> {
+    fn secure_frame(&mut self) -> Option<Frame> {
         self.damage = Some(Vec::new());
+        if !self.secure_allowed {
+            // Not this helper's to see: the last picture stays up, and only
+            // the person's own desktop coming back is looked for.
+            if system::on_person_desktop() == Some(true) {
+                self.come_back();
+            }
+            return None;
+        }
         let link = self.link.as_mut()?;
         let whole = std::mem::take(&mut self.away_whole);
         match link.capture(whole) {
@@ -679,11 +698,34 @@ impl Capturer {
     /// below for every window. `None` to deliver it here.
     #[cfg(windows)]
     fn secure_input(&mut self, input: &Input) -> Option<Result<()>> {
+        let refused = |reason: &str| {
+            Some(Err(InputUnavailable {
+                trouble: InputTrouble::Other,
+                reason: reason.into(),
+            }
+            .into()))
+        };
+        if self.away && !self.secure_allowed {
+            return refused(
+                "That computer is showing its lock screen or a permission prompt, and its owner has not allowed you to work there",
+            );
+        }
         if !self.away {
-            let link = self.link.as_mut()?;
+            // Windows drops input from a program for every window while one
+            // that runs above it, such as one opened with Run as
+            // administrator, has the foreground. Silently, so a helper saw
+            // nothing happen at all. The helper is told why instead, and how
+            // the person there can change it, whenever the input cannot go
+            // through the service's SYSTEM copy.
             if !secure::input_blocked() {
                 return None;
             }
+            if !self.elevated_allowed {
+                return refused(ELEVATED_NOT_ALLOWED);
+            }
+            let Some(link) = self.link.as_mut() else {
+                return refused(ELEVATED_NO_SERVICE);
+            };
             return Some(link.input(input.clone()).map_err(|error| {
                 InputUnavailable {
                     trouble: InputTrouble::Other,
@@ -708,6 +750,17 @@ impl Capturer {
             reason,
         }
         .into()))
+    }
+    /// Hold this capturer to what one helper may do on the secure desktop
+    /// and in elevated windows.
+    pub fn limit(&mut self, secure_desktop: bool, elevated: bool) {
+        #[cfg(windows)]
+        {
+            self.secure_allowed = secure_desktop;
+            self.elevated_allowed = elevated;
+        }
+        #[cfg(not(windows))]
+        let _ = (secure_desktop, elevated);
     }
     /// Let go of whatever the helper held down on the secure desktop.
     #[cfg(windows)]
@@ -1138,6 +1191,9 @@ impl Desktop for NativeDesktop {
         );
         self.clipboard.set(text)
     }
+    fn limit(&mut self, secure_desktop: bool, elevated: bool) {
+        self.screen.limit(secure_desktop, elevated);
+    }
     fn release(&mut self) {
         #[cfg(windows)]
         self.screen.secure_release();
@@ -1318,6 +1374,13 @@ mod permissions {
         unsafe { AXIsProcessTrusted() }
     }
 }
+/// Told to a helper whose input meets a window that runs as administrator
+/// it is not allowed to control.
+pub const ELEVATED_NOT_ALLOWED: &str = "A window that runs as administrator is in front on that computer, and its owner has not allowed you to control those. They can allow it in DeskVNC Support, Settings, Unattended access: Control windows that run as administrator";
+/// Told to a helper whose input meets a window that runs as administrator
+/// with no service to type past it.
+pub const ELEVATED_NO_SERVICE: &str = "A window that runs as administrator is in front on that computer, and Windows keeps DeskVNC Support's typing and clicks away from it. The person there can close or answer that window, or allow Control windows that run as administrator in DeskVNC Support's settings, which sets up its service once";
+
 pub fn screen_permission() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -1341,6 +1404,16 @@ pub fn input_permission() -> bool {
 pub fn request_screen_permission() {
     #[cfg(target_os = "macos")]
     permissions::request();
+}
+/// Open System Settings at Screen Recording, where the app is switched on.
+pub fn open_screen_settings() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .spawn()?;
+    }
+    Ok(())
 }
 pub fn open_input_settings() -> Result<()> {
     #[cfg(target_os = "macos")]
