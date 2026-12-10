@@ -20,7 +20,9 @@ fn main() -> anyhow::Result<()> {
         .and_then(|a| a.parse().ok())
         .unwrap_or(60);
     let displays = boundary_platform::displays()?;
-    let display = displays.first().ok_or_else(|| anyhow::anyhow!("no display"))?;
+    let display = displays
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("no display"))?;
     println!("display {} {}", display.id, display.name);
     let mut capturer = boundary_platform::Capturer::new(display.id)?;
     let start = Instant::now();
@@ -66,10 +68,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn area(rects: &[Rect]) -> u64 {
-    rects
-        .iter()
-        .map(|r| r.width as u64 * r.height as u64)
-        .sum()
+    rects.iter().map(|r| r.width as u64 * r.height as u64).sum()
 }
 
 fn bounds(rects: &[Rect]) -> Option<(u32, u32, u32, u32)> {

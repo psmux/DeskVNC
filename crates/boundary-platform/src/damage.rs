@@ -223,7 +223,12 @@ mod tests {
         for y in 0..h {
             for x in 0..w {
                 let v = f(x, y);
-                out[y * pitch + x * 4..y * pitch + x * 4 + 4].copy_from_slice(&[v, v / 2, v / 3, 0]);
+                out[y * pitch + x * 4..y * pitch + x * 4 + 4].copy_from_slice(&[
+                    v,
+                    v / 2,
+                    v / 3,
+                    0,
+                ]);
             }
         }
         out
@@ -264,9 +269,20 @@ mod tests {
         copy_changed(&after, pitch, &mut want, w, &[rect(0, 0, 300, 200)]);
         assert_eq!(dst, want);
         // Cells are clipped to the rectangle reported.
-        let again = bgra(w, h, pitch, |x, y| if (x, y) == (131, 71) { 1 } else { 0xEE });
+        let again = bgra(
+            w,
+            h,
+            pitch,
+            |x, y| if (x, y) == (131, 71) { 1 } else { 0xEE },
+        );
         let mut base = vec![0; w * h * 4];
-        copy_changed(&bgra(w, h, pitch, |_, _| 0xEE), pitch, &mut base, w, &[rect(0, 0, 300, 200)]);
+        copy_changed(
+            &bgra(w, h, pitch, |_, _| 0xEE),
+            pitch,
+            &mut base,
+            w,
+            &[rect(0, 0, 300, 200)],
+        );
         assert_eq!(
             copy_changed(&again, pitch, &mut base, w, &[rect(130, 70, 5, 5)]),
             vec![rect(130, 70, 5, 5)]
