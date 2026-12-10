@@ -116,7 +116,10 @@ async fn main() -> Result<()> {
             // program as SYSTEM in a session (needs to run as SYSTEM).
             let session: u32 = arg(&args, "--session").context("--session")?.parse()?;
             let rest = arg(&args, "--args").context("--args")?;
-            let exe = std::env::current_exe()?;
+            let exe = match arg(&args, "--exe") {
+                Some(e) => std::path::PathBuf::from(e),
+                None => std::env::current_exe()?,
+            };
             let child = boundary_platform::system::spawn_in_session(session, &exe, &rest, &[])?;
             std::mem::forget(child);
             Ok(())
