@@ -38,13 +38,13 @@ mod bench {
     const LEVEL: f32 = 0.05;
     const BURST: Duration = Duration::from_millis(30);
 
+    /// The output stream, when each mark reached the speaker, and its rate.
+    type Playing = (cpal::Stream, Arc<Mutex<Vec<Instant>>>, u32);
+
     /// A stream on the default output that plays `sound(sample index, rate)`
     /// and notes when each time in `marks`, in seconds from its start,
     /// reaches the speaker.
-    fn play(
-        sound: impl Fn(u64, u32) -> f32 + Send + 'static,
-        marks: Vec<f64>,
-    ) -> Result<(cpal::Stream, Arc<Mutex<Vec<Instant>>>, u32)> {
+    fn play(sound: impl Fn(u64, u32) -> f32 + Send + 'static, marks: Vec<f64>) -> Result<Playing> {
         let device = cpal::default_host()
             .default_output_device()
             .context("no output device")?;
