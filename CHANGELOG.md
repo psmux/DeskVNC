@@ -123,6 +123,11 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   large screen that changed, on the GPU. On a Windows laptop with a GT 750M,
   typing to picture fell from about 90 ms to about 70 ms in the middle.
   `BOUNDARY_CAPTURE_THREAD=0` keeps the old single thread, for comparison.
+* Boundary video can cover only the part of the screen that moves, and can
+  be sent at half size and stretched back by the helper when the encoder or
+  the link cannot keep up with the whole screen. Helpers that do not ask for
+  it ("h264-area") get whole screen video as before. `BOUNDARY_VIDEO_AREA=0`
+  and `BOUNDARY_VIDEO_SCALE=1` turn each off, for comparison.
 * The host ends a Boundary session whose helper has stopped acknowledging
   screens, rather than holding it open, and times each acknowledgement when
   it arrives, which on a still screen it had read hundreds of milliseconds
@@ -155,6 +160,9 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   pixels changed now count as changed, on Windows and on X11, and DeskVNC
   Support's own window draws only when what it shows changes, not on a
   timer.
+* A Boundary host that was short of CPU for a moment could end a session
+  with "Helper stopped responding" while the helper was fine. It now counts
+  only the time it was awake to hear the helper.
 * "Allow the helper's tools" ticked on DeskVNC Support's sharing screen after
   the helper was paired changed that session only, so after a restart the
   helper's agent was told the tools had been taken back. The tick (and the
