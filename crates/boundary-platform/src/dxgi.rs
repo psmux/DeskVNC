@@ -269,8 +269,12 @@ impl Duplication {
                 }
                 changed
             };
-            self.copy_out(&damage)?;
+            let damage = self.copy_out(&damage)?;
             self.fresh = false;
+            // Drawn again with nothing in it changed.
+            if damage.is_empty() {
+                return Ok(None);
+            }
             Ok(Some(damage))
         }
     }
@@ -310,8 +314,9 @@ impl Duplication {
             .collect())
     }
 
-    /// Read the changed parts of the staging texture into the picture.
-    fn copy_out(&mut self, damage: &[Rect]) -> Result<(), Lost> {
+    /// Read the parts of the staging texture said to have changed into the
+    /// picture, and return those that really did.
+    fn copy_out(&mut self, damage: &[Rect]) -> Result<Vec<Rect>, Lost> {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: the staging texture was made for CPU reads; it is unmapped
         // below before anything else touches it.
@@ -325,17 +330,10 @@ impl Duplication {
         let src = unsafe {
             std::slice::from_raw_parts(mapped.pData as *const u8, pitch * self.out.1 as usize)
         };
-        for r in damage {
-            let (x, w) = (r.x as usize * 4, r.width as usize * 4);
-            for y in r.y as usize..(r.y + r.height) as usize {
-                let from = &src[y * pitch + x..y * pitch + x + w];
-                let start = y * width * 4 + x;
-                damage::bgra_to_rgba(from, &mut self.frame.rgba[start..start + w]);
-            }
-        }
+        let changed = damage::copy_changed(src, pitch, &mut self.frame.rgba, width, damage);
         // SAFETY: mapped above.
         unsafe { self.context.Unmap(&self.staging, 0) };
-        Ok(())
+        Ok(changed)
     }
 }
 

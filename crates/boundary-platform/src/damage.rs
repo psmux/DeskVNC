@@ -67,6 +67,95 @@ pub(crate) fn scale(rect: Rect, from: (u32, u32), to: (u32, u32)) -> Rect {
     }
 }
 
+/// The side of the cells changes are checked in, the tile size the session
+/// counts motion in.
+pub(crate) const CELL: u32 = 64;
+
+/// Copy the parts `damage` of a BGRA picture `src`, `pitch` bytes a row,
+/// into the RGBA picture `dst`, `width` pixels a row, and say which of them
+/// really changed: the 64 pixel cells, clipped to each rectangle, where a
+/// pixel differs from what `dst` held before.
+///
+/// Desktop Duplication reports a window as drawn whenever its program
+/// presents it, whether or not anything in it changed. DeskVNC Support's own
+/// window redraws itself on a timer, and on a laptop where it covered half
+/// the screen every redraw was taken for motion: two in a row started
+/// video, the whole screen went as a blurred picture and then sharp again,
+/// once a second and ten times a second while a helper was connected, which
+/// the helper saw as flicker. Not one pixel had changed in any of them.
+pub(crate) fn copy_changed(
+    src: &[u8],
+    pitch: usize,
+    dst: &mut [u8],
+    width: usize,
+    damage: &[Rect],
+) -> Vec<Rect> {
+    let mut out = Vec::new();
+    let mut row = [0u8; CELL as usize * 4];
+    for r in damage.iter().filter(|r| r.width > 0 && r.height > 0) {
+        let (right, bottom) = (r.x + r.width, r.y + r.height);
+        let (c0, c1) = (r.x / CELL, (right - 1) / CELL);
+        let mut marks = vec![false; (c1 - c0 + 1) as usize];
+        // Cells already found changed in the band above, as runs of
+        // columns, so that a change taller than a cell stays one rectangle.
+        let mut above: Vec<(u32, u32, usize)> = Vec::new();
+        let mut band = r.y;
+        while band < bottom {
+            let end = ((band / CELL + 1) * CELL).min(bottom);
+            marks.fill(false);
+            for y in band..end {
+                let line = y as usize * pitch;
+                let out_line = y as usize * width * 4;
+                for (i, c) in (c0..=c1).enumerate() {
+                    let xa = (c * CELL).max(r.x) as usize;
+                    let xb = ((c + 1) * CELL).min(right) as usize;
+                    let n = (xb - xa) * 4;
+                    let from = &src[line + xa * 4..line + xa * 4 + n];
+                    let to = &mut dst[out_line + xa * 4..out_line + xa * 4 + n];
+                    bgra_to_rgba(from, &mut row[..n]);
+                    if row[..n] != *to {
+                        to.copy_from_slice(&row[..n]);
+                        marks[i] = true;
+                    }
+                }
+            }
+            let mut here = Vec::new();
+            let mut i = 0;
+            while i < marks.len() {
+                if !marks[i] {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < marks.len() && marks[i] {
+                    i += 1;
+                }
+                let xa = ((c0 + start as u32) * CELL).max(r.x);
+                let xb = ((c0 + i as u32) * CELL).min(right);
+                // The same columns changed in the band above: grow that one.
+                match above.iter().find(|(a, b, _)| (*a, *b) == (xa, xb)) {
+                    Some(&(_, _, at)) => {
+                        out[at].height = end - out[at].y;
+                        here.push((xa, xb, at));
+                    }
+                    None => {
+                        out.push(Rect {
+                            x: xa,
+                            y: band,
+                            width: xb - xa,
+                            height: end - band,
+                        });
+                        here.push((xa, xb, out.len() - 1));
+                    }
+                }
+            }
+            above = here;
+            band = end;
+        }
+    }
+    out
+}
+
 /// One row of BGRA pixels as RGBA, opaque. Done a word at a time, which the
 /// compiler turns into vector shuffles.
 pub(crate) fn bgra_to_rgba(src: &[u8], dst: &mut [u8]) {
@@ -125,6 +214,63 @@ mod tests {
         assert_eq!(edge.y + edge.height, 1080);
         let corner = scale(rect(0, 0, 1, 1), (3840, 2160), (1920, 1080));
         assert_eq!((corner.x, corner.y), (0, 0));
+    }
+
+    /// A BGRA picture of `w` by `h`, padded to `pitch`, from a function of
+    /// the pixel.
+    fn bgra(w: usize, h: usize, pitch: usize, f: impl Fn(usize, usize) -> u8) -> Vec<u8> {
+        let mut out = vec![0; pitch * h];
+        for y in 0..h {
+            for x in 0..w {
+                let v = f(x, y);
+                out[y * pitch + x * 4..y * pitch + x * 4 + 4].copy_from_slice(&[v, v / 2, v / 3, 0]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_window_drawn_again_unchanged_is_no_change() {
+        let (w, h, pitch) = (300, 200, 1216);
+        let src = bgra(w, h, pitch, |x, y| (x * 7 + y * 3) as u8);
+        let mut dst = vec![0; w * h * 4];
+        let window = [rect(20, 10, 250, 170)];
+        // The first copy fills a picture that held nothing: all of it.
+        let first = copy_changed(&src, pitch, &mut dst, w, &window);
+        let area: u32 = first.iter().map(|r| r.width * r.height).sum();
+        assert_eq!(area, 250 * 170);
+        // Presented again with the same pixels: nothing.
+        assert!(copy_changed(&src, pitch, &mut dst, w, &window).is_empty());
+    }
+
+    #[test]
+    fn only_the_cells_that_changed_are_said_to() {
+        let (w, h, pitch) = (300, 200, 1200);
+        let before = bgra(w, h, pitch, |x, y| (x + y) as u8);
+        let mut dst = vec![0; w * h * 4];
+        copy_changed(&before, pitch, &mut dst, w, &[rect(0, 0, 300, 200)]);
+        // One pixel at 130,70, and a column of change from 10,5 to 12,150.
+        let after = bgra(w, h, pitch, |x, y| {
+            if (x, y) == (130, 70) || ((10..12).contains(&x) && (5..150).contains(&y)) {
+                0xEE
+            } else {
+                (x + y) as u8
+            }
+        });
+        let changed = copy_changed(&after, pitch, &mut dst, w, &[rect(0, 0, 300, 200)]);
+        assert_eq!(changed, vec![rect(0, 0, 64, 192), rect(128, 64, 64, 64)]);
+        // What was copied is the new picture.
+        let mut want = vec![0; w * h * 4];
+        copy_changed(&after, pitch, &mut want, w, &[rect(0, 0, 300, 200)]);
+        assert_eq!(dst, want);
+        // Cells are clipped to the rectangle reported.
+        let again = bgra(w, h, pitch, |x, y| if (x, y) == (131, 71) { 1 } else { 0xEE });
+        let mut base = vec![0; w * h * 4];
+        copy_changed(&bgra(w, h, pitch, |_, _| 0xEE), pitch, &mut base, w, &[rect(0, 0, 300, 200)]);
+        assert_eq!(
+            copy_changed(&again, pitch, &mut base, w, &[rect(130, 70, 5, 5)]),
+            vec![rect(130, 70, 5, 5)]
+        );
     }
 
     #[test]
