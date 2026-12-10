@@ -10,130 +10,6 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
-### Changed
-
-* Full screen on the desktop app now shows only the remote desktop (#104).
-  With a session in front, the tab strip, the agent status bar at the bottom
-  and the pane header of a lone session step aside, on macOS, Windows and
-  Linux. The floating toolbar stays, with the way back out and a new Show tabs
-  button; moving the pointer to the top edge also brings the tabs back for a
-  moment, drawn over the desktop so the remote is not resized. Preferences,
-  Session, "In full screen, show tabs and status bar" keeps the old layout.
-* A network scan now says what it sends before it starts, and asks (#134). The
-  first Scan network, Find computers on my network, Scan this network or
-  onboarding scan opens a short notice: the scan connects to every address on
-  ports 5900, 3389 and 5940, network monitoring tools report that as a port
-  scan, so check with whoever runs the network first. Cancel sends nothing.
-  Scan with "Don't ask again" ticked stops the notice; Preferences, Network,
-  "Ask before scanning the network" brings it back. DeskVNC still never scans
-  on its own. The README has a section on exactly what a scan sends.
-
-### Fixed
-
-* Turning off "Discover computers automatically (mDNS/Bonjour)" in
-  Preferences now stops the Bonjour listening. Before, the switch was saved
-  but nothing read it.
-### Added
-
-* File transfer for VNC and RDP hosts over SSH (#135). The host editor has an
-  "SSH login for file transfer" section under Advanced: a user name, an SSH
-  port, and a password, a key file, the SSH agent or a saved credential. The
-  password or key passphrase goes into the keychain or the encrypted file like
-  every other host secret, and is kept apart from the desktop's own password.
-  Saved credential is the first choice, with "New saved credential…" right
-  there, and the SSH port can be set for it too. A password or passphrase
-  typed in the section can be kept as a named saved credential instead
-  ("Save as a saved credential", named `user@address` unless you change it),
-  so the next host can pick it rather than having it typed again. Switching a new host from SSH to VNC or RDP keeps the SSH login you typed as
-  that host's file transfer login instead of dropping it.
-* When nothing saved signs in, the Files panel asks for the SSH user name and
-  password instead of stopping at "no ssh agent is available". Ticking "Save
-  as a saved credential named" keeps the login, once it works, as a saved
-  credential (named `user@host` unless you change it) that the host's file
-  transfer then uses and any other host can pick. A host whose file transfer
-  uses a credential kept in a password manager keeps that link.
-* A host that connects through an SSH tunnel whose server is another machine
-  gets its files through that same server, so a computer behind NAT that is
-  only reachable through the tunnel has file transfer too.
-
-### Fixed
-
-* The Files panel says plainly when it cannot reach SSH on the computer (or
-  when the tunnel's server cannot), and what to check, in place of a bare
-  connection error.
-### Fixed
-
-* There was no way to remove a host's saved password short of deleting the
-  host. The host editor now has Forget saved password under the password box
-  for a saved host that has one, on VNC, Remote Desktop, SSH and Boundary
-  hosts, and the library's right click menu has the same item. Both ask first
-  and say what goes: the host's own passwords (VNC, Remote Desktop and its
-  gateway, SSH, Boundary unattended) and any key passphrase. The user names
-  and the domain stay saved, so the next connection asks for the password
-  only. The key icon goes out at once. If the store cannot do it (a locked
-  encrypted file, say) the editor and the library say so instead of
-  pretending it worked.
-* A host that signs in with a saved credential is never changed by this: the
-  credential lives on its own and other hosts may use it. Such a host offers
-  Stop using the saved credential instead, in the editor and in the right
-  click menu, and the credential stays saved.
-### Added
-
-* DeskVNC Support: one screen for unattended access that lists everything a
-  helper may do, each with a checkbox, a plain description and Select all:
-  control, the lock screen, sign in screen and UAC prompts, windows that run
-  as administrator, helper tools, the clipboard and sound, plus starting
-  before anyone signs in and the firewall. Confirming sets up everything
-  that needs an administrator in one step, so Windows asks once, and the
-  screen keeps showing what is allowed and what is missing, with a button
-  that fixes it. On macOS it shows Screen Recording and Accessibility and
-  opens the right pane of System Settings.
-* The unattended password has its own list. Everything is ticked but helper
-  tools until the person chooses, and a helper who connects with the
-  password is paired with exactly that list, so it comes back without the
-  password and shows under Paired helpers, where each permission can be
-  changed. Computers set up before keep the old rule (viewing and control)
-  until the person opens the new list; a one time notice offers it.
-* Running a helper's commands as the system account at the sign in screen
-  and while locked (Windows) is a permission, off by default, never part of
-  Select all, asked a second time, and granted only by an administrator, in
-  a file the person's own programs cannot change. Every command run that way
-  is logged and shown on the sharing screen.
-* Windows: the service starts the app in the tray the moment somebody signs
-  in, instead of waiting up to two minutes for the Run key, and starts it as
-  administrator, with no prompt, when helpers may control windows that run
-  as administrator.
-* Windows, macOS and Linux: the elevated setup lets DeskVNC Support through
-  the firewall (Windows Firewall rules for the program, the macOS
-  application firewall, ufw or firewalld where one is on), so no firewall
-  prompt blocks direct connections.
-
-### Fixed
-
-* "Allow the helper's tools" ticked on DeskVNC Support's sharing screen after
-  the helper was paired changed that session only, so after a restart the
-  helper's agent was told the tools had been taken back. The tick (and the
-  clipboard one) is now kept in the paired helper's entry. A helper whose
-  tools are allowed but who connected at the sign in screen, where tools
-  would run as the system account, is handed to the app in the tray once the
-  person signs in, so its tools work without anyone allowing them again.
-* A window that runs as administrator in front on Windows swallowed every
-  click and key from a helper without a word. The helper is now told why and
-  how the person there can allow it, in DeskVNC and DeskVNC Support, and an
-  agent gets `INPUT_BLOCKED` with that reason instead of its input vanishing.
-
-### Changed
-
-* The copy at the sign in screen no longer steps aside the moment somebody
-  signs in or unlocks on Windows. It keeps answering as the same ID, and
-  keeps a helper's session on the same connection, until the app in the
-  tray has started and nobody is connected to it.
-* Unattended access answers on the local network at once at startup rather
-  than after waiting up to 12 seconds for the relay, nudges the relay every
-  3 seconds for the first minute when the network is not up yet, and listens
-  again within 3 seconds in the first minutes after a failure.
-* The Windows service follows sign ins, sign outs, locks and unlocks as they
-  happen (session change notifications) instead of once a second.
 ### Added
 
 * Sound in Boundary support sessions. What the shared computer plays comes
@@ -154,9 +30,154 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 * The helper holds 20 to 80 ms of sound, more only while packets arrive
   late, and lines it up with the video, which now carries the time each
   screen was taken. Video leaves room for sound in its bit rate while sound
-  plays.
-* Older helpers and older support apps are unaffected: sound is offered only
-  in the grant and asked for only by a helper that reads it.
+  plays. Older helpers and older support apps are unaffected: sound is
+  offered only in the grant and asked for only by a helper that reads it.
+* Boundary keeps a Windows session through UAC prompts, the lock screen and
+  the Ctrl+Alt+Del screen while someone is signed in. Before, the first UAC
+  prompt ended the session within half a second. Now the service's SYSTEM
+  copy shows the secure desktop to a helper who is allowed to see it and
+  types there for them, the helper is told when the secure desktop has the
+  input, and the last picture stays up while the new desktop is drawn,
+  rather than a black one. A helper who is not allowed keeps the last picture of the person's
+  desktop and is told why their input goes nowhere.
+* DeskVNC Support: one screen for unattended access that lists everything a
+  helper may do, each with a checkbox, a plain description and Select all:
+  control, the lock screen, sign in screen and UAC prompts, windows that run
+  as administrator, helper tools, the clipboard and sound, plus starting
+  before anyone signs in and the firewall. Confirming sets up everything
+  that needs an administrator in one step, so Windows asks once, and the
+  screen keeps showing what is allowed and what is missing, with a button
+  that fixes it. On macOS it shows Screen Recording and Accessibility and
+  opens the right pane of System Settings.
+* The unattended password has its own list. Everything is ticked but helper
+  tools until the person chooses, and a helper who connects with the
+  password is paired with exactly that list, so it comes back without the
+  password and shows under Paired helpers, where each permission can be
+  changed. Computers set up before keep the old rule (viewing and control)
+  until the person opens the new list; a one time notice offers it.
+* Running a helper's commands as the system account at the sign in screen
+  and while locked (Windows) is a permission, off by default, never part of
+  Select all, asked a second time, and granted only by an administrator, in
+  a file the person's own programs cannot change. Every command run that way
+  is logged and shown on the sharing screen.
+* Windows, macOS and Linux: the elevated setup lets DeskVNC Support through
+  the firewall (Windows Firewall rules for the program, the macOS
+  application firewall, ufw or firewalld where one is on), so no firewall
+  prompt blocks direct connections.
+* File transfer for VNC and RDP hosts over SSH (#135). The host editor has an
+  "SSH login for file transfer" section under Advanced: a user name, an SSH
+  port, and a password, a key file, the SSH agent or a saved credential. The
+  password or key passphrase goes into the keychain or the encrypted file like
+  every other host secret, and is kept apart from the desktop's own password.
+  Saved credential is the first choice, with "New saved credential…" right
+  there, and the SSH port can be set for it too. A password or passphrase
+  typed in the section can be kept as a named saved credential instead
+  ("Save as a saved credential", named `user@address` unless you change it),
+  so the next host can pick it rather than having it typed again. Switching
+  a new host from SSH to VNC or RDP keeps the SSH login you typed as that
+  host's file transfer login instead of dropping it.
+* When nothing saved signs in, the Files panel asks for the SSH user name and
+  password instead of stopping at "no ssh agent is available". Ticking "Save
+  as a saved credential named" keeps the login, once it works, as a saved
+  credential (named `user@host` unless you change it) that the host's file
+  transfer then uses and any other host can pick. A host whose file transfer
+  uses a credential kept in a password manager keeps that link.
+* A host that connects through an SSH tunnel whose server is another machine
+  gets its files through that same server, so a computer behind NAT that is
+  only reachable through the tunnel has file transfer too.
+* Forget saved password. The host editor has it under the password box for a
+  saved host that has one, on VNC, Remote Desktop, SSH and Boundary hosts,
+  and the library's right click menu has the same item. Before, the only way
+  to remove a saved password was to delete the host. Both ask first and say
+  what goes: the host's own passwords (VNC, Remote Desktop and its gateway,
+  SSH, Boundary unattended) and any key passphrase. The user names and the
+  domain stay saved, so the next connection asks for the password only. The
+  key icon goes out at once. If the store cannot do it (a locked encrypted
+  file, say) the editor and the library say so instead of pretending it
+  worked.
+* A host that signs in with a saved credential is never changed by this: the
+  credential lives on its own and other hosts may use it. Such a host offers
+  Stop using the saved credential instead, in the editor and in the right
+  click menu, and the credential stays saved.
+
+### Changed
+
+* Full screen on the desktop app now shows only the remote desktop (#104).
+  With a session in front, the tab strip, the agent status bar at the bottom
+  and the pane header of a lone session step aside, on macOS, Windows and
+  Linux. The floating toolbar stays, with the way back out and a new Show tabs
+  button; moving the pointer to the top edge also brings the tabs back for a
+  moment, drawn over the desktop so the remote is not resized. Preferences,
+  Session, "In full screen, show tabs and status bar" keeps the old layout.
+* A network scan now says what it sends before it starts, and asks (#134). The
+  first Scan network, Find computers on my network, Scan this network or
+  onboarding scan opens a short notice: the scan connects to every address on
+  ports 5900, 3389 and 5940, network monitoring tools report that as a port
+  scan, so check with whoever runs the network first. Cancel sends nothing.
+  Scan with "Don't ask again" ticked stops the notice; Preferences, Network,
+  "Ask before scanning the network" brings it back. DeskVNC still never scans
+  on its own. The README has a section on exactly what a scan sends.
+* Boundary on Windows captures the screen on a thread of its own, so typing
+  and clicks no longer wait behind a capture, and shrinks only the part of a
+  large screen that changed, on the GPU. On a Windows laptop with a GT 750M,
+  typing to picture fell from about 90 ms to about 70 ms in the middle.
+  `BOUNDARY_CAPTURE_THREAD=0` keeps the old single thread, for comparison.
+* The host ends a Boundary session whose helper has stopped acknowledging
+  screens, rather than holding it open, and times each acknowledgement when
+  it arrives, which on a still screen it had read hundreds of milliseconds
+  late.
+* The host logs which video encoder a session uses, and why Media Foundation
+  was not used where it was not. Media Foundation encoders that take pictures
+  only on the GPU now get a D3D11 device and NV12 textures, and an encoder
+  that refuses the colour description or the input type it was given gets
+  its own.
+* Windows: the service starts the app in the tray the moment somebody signs
+  in, instead of waiting up to two minutes for the Run key, and starts it as
+  administrator, with no prompt, when helpers may control windows that run
+  as administrator.
+* The copy at the sign in screen no longer steps aside the moment somebody
+  signs in or unlocks on Windows. It keeps answering as the same ID, and
+  keeps a helper's session on the same connection, until the app in the
+  tray has started and nobody is connected to it.
+* Unattended access answers on the local network at once at startup rather
+  than after waiting up to 12 seconds for the relay, nudges the relay every
+  3 seconds for the first minute when the network is not up yet, and listens
+  again within 3 seconds in the first minutes after a failure.
+* The Windows service follows sign ins, sign outs, locks and unlocks as they
+  happen (session change notifications) instead of once a second.
+
+### Fixed
+
+* A still Boundary screen kept sending video. With Task Manager open on an
+  idle Windows desktop the host sent a picture and dozens of settle tiles
+  every two seconds, and the helper saw the screen flicker. Only cells whose
+  pixels changed now count as changed, on Windows and on X11, and DeskVNC
+  Support's own window draws only when what it shows changes, not on a
+  timer.
+* "Allow the helper's tools" ticked on DeskVNC Support's sharing screen after
+  the helper was paired changed that session only, so after a restart the
+  helper's agent was told the tools had been taken back. The tick (and the
+  clipboard one) is now kept in the paired helper's entry. A helper whose
+  tools are allowed but who connected at the sign in screen, where tools
+  would run as the system account, is handed to the app in the tray once the
+  person signs in, so its tools work without anyone allowing them again.
+* A window that runs as administrator in front on Windows swallowed every
+  click and key from a helper without a word. The helper is now told why and
+  how the person there can allow it, in DeskVNC and DeskVNC Support, and an
+  agent gets `INPUT_BLOCKED` with that reason instead of its input vanishing.
+  Where the helper may, input goes past that window through the service's
+  SYSTEM copy.
+* The Files panel says plainly when it cannot reach SSH on the computer (or
+  when the tunnel's server cannot), and what to check, in place of a bare
+  connection error.
+* Turning off "Discover computers automatically (mDNS/Bonjour)" in
+  Preferences now stops the Bonjour listening. Before, the switch was saved
+  but nothing read it.
+
+### Security
+
+* p521 0.14.1 and ecdsa 0.17.1, for RUSTSEC-2026-0662. serde and
+  pin-project-lite move off versions that were yanked.
 
 ## [0.36.16] (2026-12-09)
 
