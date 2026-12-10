@@ -164,6 +164,9 @@ fn event_json(session_id: &str, event: &SessionEvent) -> Option<serde_json::Valu
         SessionEvent::Protocol(ProtocolEvent::BoundaryInput { trouble }) => {
             json!({ "type": "boundary-input", "trouble": trouble })
         }
+        SessionEvent::Protocol(ProtocolEvent::BoundaryDesktop { secure }) => {
+            json!({ "type": "boundary-desktop", "secure": secure })
+        }
         // Terminal bytes never become JSON. They go out on the binary channel
         // (`framing::encode_pty`) for the same reason framebuffer rectangles
         // do: base64 in a JSON envelope costs a third more bytes plus escaping

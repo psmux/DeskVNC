@@ -1,6 +1,6 @@
 use crate::pace::Pace;
 use crate::{
-    ClipboardRights, Desktop, Frame, HostNotice, Input, InputTrouble, InputUnavailable, Invitation,
+    ClipboardRights, Desktop, DesktopKind, Frame, HostNotice, Input, InputTrouble, InputUnavailable, Invitation,
     screen::{self, Rect},
     tools,
     video::{self, Update, VideoEncoder, VideoEncoders, VideoUnit},
@@ -12,7 +12,10 @@ use iroh::{
     endpoint::{Connection, presets},
 };
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, watch};
@@ -171,6 +174,9 @@ pub struct Abilities {
     /// as why input is not reaching the computer. A host that says nothing
     /// sends none.
     pub notices: bool,
+    /// Hear which desktop the screen is on as [`HostNotice::Desktop`], such
+    /// as a Windows UAC prompt. Only with `notices`.
+    pub desktop: bool,
 }
 impl Abilities {
     /// The video codecs to name in the first message.
@@ -535,6 +541,7 @@ pub fn viewer_with_tools(
             video: false,
             clipboard: false,
             notices: false,
+            desktop: false,
         },
     )
 }
@@ -930,6 +937,7 @@ where
         screens,
         clipboard,
         notices,
+        desktop_notices,
         ..
     } = knock;
     let connection = &guard.0;
@@ -944,6 +952,7 @@ where
             tools,
             clipboard,
             notices,
+            desktop_notices,
         },
         screens,
         desktop,
@@ -985,6 +994,8 @@ struct Knock {
     clipboard: bool,
     /// It reads [`Message::Notice`].
     notices: bool,
+    /// It reads [`HostNotice::Desktop`].
+    desktop_notices: bool,
 }
 /// A knock the person is being asked about.
 struct Asking {
@@ -1031,6 +1042,7 @@ async fn front_door(endpoint: Endpoint, invite: Arc<Invitation>, knocks: mpsc::S
                     screens,
                     clipboard,
                     notices,
+                    desktop,
                 } = wire::validate_hello(wire::read(&mut recv).await?, &invite)?;
                 Ok::<_, anyhow::Error>(Knock {
                     guard,
@@ -1041,6 +1053,7 @@ async fn front_door(endpoint: Endpoint, invite: Arc<Invitation>, knocks: mpsc::S
                     screens,
                     clipboard,
                     notices,
+                    desktop_notices: desktop,
                 })
             };
             if let Ok(Ok(knock)) = tokio::time::timeout(HELLO_WAIT, handshake).await {
@@ -1099,6 +1112,7 @@ where
         tools,
         clipboard,
         notices,
+        desktop_notices,
     } = offer;
     let mut tools_rx = worker.tools_tx.subscribe();
     if !tools {
@@ -1135,6 +1149,10 @@ where
     // helper always ends up told where things stand, however fast it changes.
     let (input_told, mut told_rx) = watch::channel(None::<HostNotice>);
     let changes: Changes = Arc::new(Mutex::new(Some(Vec::new())));
+    // Which desktop the screen is on, and whether the next screen is the
+    // first from a desktop just switched to.
+    let (kind_tx, mut kind_rx) = watch::channel(DesktopKind::Normal);
+    let switched = Arc::new(AtomicBool::new(false));
     let cancel = worker.cancel.clone();
     let clipboard_link = clipboard.then(|| ClipboardLink {
         read: worker.clipboard_read.subscribe(),
@@ -1143,6 +1161,7 @@ where
     });
     let mut capture = tokio::task::spawn_blocking({
         let changes = changes.clone();
+        let switch = Switch::new(kind_tx, switched.clone());
         move || {
             desktop_loop(
                 desktop,
@@ -1152,6 +1171,7 @@ where
                 encoders_tx,
                 opened_tx,
                 changes,
+                switch,
                 clipboard_link,
                 InputWatch::new(input_told),
                 cancel,
@@ -1349,6 +1369,7 @@ where
     let write_control = async {
         // Until the desktop loop ends, which says nothing more about input.
         let mut input_open = true;
+        let mut kind_open = true;
         loop {
             tokio::select! {
                 changed = worker.control.changed() => {
@@ -1421,6 +1442,16 @@ where
                         wire::write(&mut send, &Message::Notice(notice)).await?;
                     }
                 }
+                // A helper that reads it hears which desktop the screen is
+                // on, so it can say why the picture changed under it.
+                changed = kind_rx.changed(), if desktop_notices && kind_open => {
+                    if changed.is_err() {
+                        kind_open = false;
+                        continue;
+                    }
+                    let kind = *kind_rx.borrow_and_update();
+                    wire::write(&mut send, &Message::Notice(HostNotice::Desktop(kind))).await?;
+                }
                 changed = tools_rx.changed(), if tools => {
                     changed?;
                     let now = *tools_rx.borrow_and_update();
@@ -1454,13 +1485,16 @@ where
         result = serve_tools => result,
         result = async {
             match screens {
-                Screens::Tiles => send_updates(connection, screen_rx, shown_rx, &changes, None).await,
+                Screens::Tiles => {
+                    send_updates(connection, screen_rx, shown_rx, &changes, &switched, None).await
+                }
                 Screens::Video => {
                     send_updates(
                         connection,
                         screen_rx,
                         shown_rx,
                         &changes,
+                        &switched,
                         Some((encoders_rx, refresh_rx)),
                     )
                     .await
@@ -1502,6 +1536,8 @@ pub(crate) struct Offer {
     /// The helper reads [`Message::Notice`], such as why its input is not
     /// reaching the computer. An older one is never sent any.
     pub(crate) notices: bool,
+    /// The helper reads [`HostNotice::Desktop`] too.
+    pub(crate) desktop_notices: bool,
 }
 
 /// What the person reads when they let a helper see what they copy on a
@@ -1686,6 +1722,44 @@ const IDLE_CAPTURE: Duration = Duration::from_millis(100);
 /// How long a still screen stays on the busy pace after it last changed.
 const BUSY_FOR: Duration = Duration::from_secs(1);
 
+/// Which desktop the screen is on, as the desktop loop sees it, for the
+/// helper and for the sender of screens.
+struct Switch {
+    told: watch::Sender<DesktopKind>,
+    /// Set for the sender when the screen just handed over is the first
+    /// from a desktop just switched to.
+    switched: Arc<AtomicBool>,
+    kind: DesktopKind,
+    /// The desktop switched and no screen has come from the new one yet.
+    pending: bool,
+}
+impl Switch {
+    fn new(told: watch::Sender<DesktopKind>, switched: Arc<AtomicBool>) -> Self {
+        Self {
+            told,
+            switched,
+            kind: DesktopKind::Normal,
+            pending: false,
+        }
+    }
+    /// After every capture: what the desktop says it is on now.
+    fn look(&mut self, kind: DesktopKind) {
+        if kind == self.kind {
+            return;
+        }
+        eprintln!("The screen is now on the {kind:?} desktop");
+        self.kind = kind;
+        self.pending = true;
+        self.told.send_replace(kind);
+    }
+    /// A screen was handed to the sender.
+    fn produced(&mut self) {
+        if std::mem::take(&mut self.pending) {
+            self.switched.store(true, Ordering::Release);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn desktop_loop<F>(
     factory: F,
@@ -1695,6 +1769,7 @@ fn desktop_loop<F>(
     encoders: oneshot::Sender<Option<VideoEncoders>>,
     opened: oneshot::Sender<(bool, bool)>,
     changes: Changes,
+    mut switch: Switch,
     clipboard: Option<ClipboardLink>,
     mut input_watch: InputWatch,
     cancel: CancellationToken,
@@ -1805,6 +1880,7 @@ where
             // A backend that says what changed saves comparing whole screens.
             let captured = desktop.0.capture_changed()?;
             let damage = desktop.0.capture_damage();
+            switch.look(desktop.0.desktop_kind());
             let told = damage.is_some();
             let changed = captured.as_ref().is_some_and(|frame| {
                 damage.as_ref().map_or_else(
@@ -1815,6 +1891,7 @@ where
             crate::stats::captured(started.elapsed(), changed);
             if let Some(frame) = captured.filter(|_| changed) {
                 note_changes(&changes, damage);
+                switch.produced();
                 let frame = Arc::new(frame);
                 last = Some(frame.clone());
                 last_change = Instant::now();
@@ -2328,6 +2405,7 @@ async fn send_updates(
     mut screens: watch::Receiver<Option<Arc<Frame>>>,
     mut shown: watch::Receiver<u64>,
     changes: &Mutex<Option<Vec<Rect>>>,
+    switched: &AtomicBool,
     video: Option<VideoSetup>,
 ) -> Result<()> {
     let framed = video.is_some();
@@ -2424,7 +2502,17 @@ async fn send_updates(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .replace(Vec::new());
-                Work::Capture(frame, damage)
+                // The first screen from a desktop just switched to, such as
+                // a UAC prompt, is a cut to something new that then sits
+                // still: it goes sharp at once, as for a helper that asked
+                // for the whole screen. As video it went as a blurred
+                // keyframe first and was made sharp a tenth of a second
+                // later.
+                if switched.swap(false, Ordering::AcqRel) {
+                    Work::Whole(frame)
+                } else {
+                    Work::Capture(frame, damage)
+                }
             }
             _ = tokio::time::sleep_until(settles.unwrap_or_else(tokio::time::Instant::now)), if settles.is_some() => {
                 match screens.borrow_and_update().clone() {
@@ -2582,6 +2670,7 @@ async fn run_viewer(
             video: abilities.codecs(),
             clipboard: abilities.clipboard,
             notices: abilities.notices,
+            desktop: abilities.desktop,
         },
     )
     .await?;
@@ -3388,6 +3477,10 @@ mod typing_tests {
                     encoders_tx,
                     opened_tx,
                     Arc::new(Mutex::new(Some(Vec::new()))),
+                    Switch::new(
+                        watch::channel(DesktopKind::Normal).0,
+                        Arc::new(AtomicBool::new(false)),
+                    ),
                     None,
                     InputWatch::new(watch::channel(None).0),
                     cancel,
@@ -3526,5 +3619,39 @@ mod input_tests {
         for _ in 0..200 {
             session.input(Input::Move { x: 0.1, y: 0.1 }).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[test]
+    fn a_switch_is_told_at_once_and_cuts_the_next_screen_only() {
+        let (told, mut heard) = watch::channel(DesktopKind::Normal);
+        let switched = Arc::new(AtomicBool::new(false));
+        let mut switch = Switch::new(told, switched.clone());
+        // Nothing changes while the desktop stays where it is.
+        switch.look(DesktopKind::Normal);
+        switch.produced();
+        assert!(!heard.has_changed().unwrap());
+        assert!(!switched.load(Ordering::Acquire));
+        // A UAC prompt: the helper hears of it before any screen of it.
+        switch.look(DesktopKind::Secure);
+        assert_eq!(*heard.borrow_and_update(), DesktopKind::Secure);
+        assert!(!switched.load(Ordering::Acquire));
+        // Asked again with no screen yet, as while the prompt is drawn.
+        switch.look(DesktopKind::Secure);
+        assert!(!heard.has_changed().unwrap());
+        // Its first screen is a cut, and only that one.
+        switch.produced();
+        assert!(switched.swap(false, Ordering::AcqRel));
+        switch.produced();
+        assert!(!switched.load(Ordering::Acquire));
+        // Back to the person's desktop: told, and its first screen cut too.
+        switch.look(DesktopKind::Normal);
+        assert_eq!(*heard.borrow_and_update(), DesktopKind::Normal);
+        switch.produced();
+        assert!(switched.load(Ordering::Acquire));
     }
 }

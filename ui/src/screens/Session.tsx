@@ -2199,6 +2199,20 @@ function SessionView({
       {/* A Boundary computer that cannot take typing and clicks right now,
           such as a Mac at its lock screen. The screen is still live, so this
           sits over its foot and lets the pointer through. */}
+      {/* A Windows computer on its secure desktop: a UAC prompt, the lock
+          screen or the Ctrl+Alt+Del screen. Said at the top, so it does not
+          cover the buttons such a prompt has at its foot. */}
+      {st.state === "connected" && session.boundarySecureDesktop ? (
+        <div className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center px-4">
+          <div
+            role="status"
+            className="max-w-xl rounded-md border border-subtle bg-raised px-3 py-2 text-xs text-secondary shadow-lg"
+          >
+            That computer is showing its secure desktop: a permission prompt, the lock screen or the Ctrl+Alt+Del screen.
+          </div>
+        </div>
+      ) : null}
+
       {st.state === "connected" && session.boundaryInputTrouble ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
           <div

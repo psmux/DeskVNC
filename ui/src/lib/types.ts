@@ -695,6 +695,7 @@ export type SessionEvent =
   | { type: "boundary-route"; route: BoundaryRouteKind; addr?: string | null }
   /** Why the computer is not taking typing and clicks, or null once it does again. */
   | { type: "boundary-input"; trouble: string | null }
+  | { type: "boundary-desktop"; secure: boolean }
   | { type: "state-changed"; state: SessionState }
   | { type: "desktop-resize"; width: number; height: number }
   | { type: "desktop-name"; name: string }

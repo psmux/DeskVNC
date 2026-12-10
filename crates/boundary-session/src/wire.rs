@@ -61,6 +61,23 @@ pub enum HostNotice {
     },
     /// Input reaches the computer again.
     InputBack,
+    /// Which desktop the screen shows. Sent only to a helper that declared
+    /// `desktop` in its hello.
+    Desktop(DesktopKind),
+}
+
+/// Which of Windows' desktops the shared screen is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DesktopKind {
+    /// The person's own desktop, with their programs on it.
+    Normal,
+    /// The secure desktop: a UAC prompt, the lock screen or the Ctrl+Alt+Del
+    /// screen. The picture comes from DeskVNC Support's service while it is
+    /// up, and holds still where there is none to show it.
+    Secure,
+    /// A kind added later, read as this by a helper that does not know it.
+    #[serde(other)]
+    Other,
 }
 
 /// The longest reason a host puts in a notice, in bytes.
@@ -98,7 +115,7 @@ impl HostNotice {
                     reason.trim()
                 ))
             }
-            Self::InputBack => None,
+            Self::InputBack | Self::Desktop(_) => None,
         }
     }
 }
@@ -248,6 +265,11 @@ pub enum Message {
         /// it does not know.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         notices: bool,
+        /// The helper reads [`HostNotice::Desktop`] as well. One that says
+        /// `notices` but not this ends the session on that notice, so it is
+        /// never sent one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        desktop: bool,
     },
     Granted {
         control: bool,
@@ -315,6 +337,11 @@ pub enum Message {
         /// it does not know.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         notices: bool,
+        /// The helper reads [`HostNotice::Desktop`] as well. One that says
+        /// `notices` but not this ends the session on that notice, so it is
+        /// never sent one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        desktop: bool,
     },
     /// Sent during an attended session when the person being helped chooses
     /// to let this helper connect any time. `machine` is the ID the helper
@@ -455,6 +482,8 @@ pub struct Hello {
     pub clipboard: bool,
     /// It reads [`Message::Notice`].
     pub notices: bool,
+    /// It reads [`HostNotice::Desktop`].
+    pub desktop: bool,
 }
 /// The helper's name, what it can do, and how it takes screens.
 pub fn validate_hello(message: Message, invite: &Invitation) -> Result<Hello> {
@@ -469,6 +498,7 @@ pub fn validate_hello(message: Message, invite: &Invitation) -> Result<Hello> {
         video,
         clipboard,
         notices,
+        desktop,
     } = message
     {
         ensure!(
@@ -486,6 +516,7 @@ pub fn validate_hello(message: Message, invite: &Invitation) -> Result<Hello> {
             screens: Screens::from_hello(jpeg, tiles, &video),
             clipboard,
             notices,
+            desktop: notices && desktop,
         })
     } else {
         bail!("Expected session handshake")
@@ -557,6 +588,7 @@ mod tests {
             video: vec![H264.into()],
             clipboard: false,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         assert!(matches!(
@@ -573,6 +605,7 @@ mod tests {
             video: vec![H264.into()],
             clipboard: false,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         assert!(matches!(
@@ -608,6 +641,7 @@ mod tests {
             video: Vec::new(),
             clipboard: false,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         assert_eq!(plain, String::from_utf8(old).unwrap());
@@ -669,6 +703,7 @@ mod tests {
             video: Vec::new(),
             clipboard: true,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         let Message::Hello { clipboard, .. } = serde_json::from_slice(&hello).unwrap() else {
@@ -717,6 +752,7 @@ mod tests {
             video: Vec::new(),
             clipboard: true,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         assert!(matches!(
@@ -861,6 +897,7 @@ mod tests {
             video: Vec::new(),
             clipboard: false,
             notices: true,
+            desktop: false,
         })
         .unwrap();
         assert!(String::from_utf8_lossy(&knock).contains("\"notices\":true"));
@@ -878,6 +915,7 @@ mod tests {
             video: Vec::new(),
             clipboard: false,
             notices: true,
+            desktop: false,
         };
         let invite = Invitation {
             version: 1,
@@ -886,6 +924,43 @@ mod tests {
             expires: now() + 60,
         };
         assert!(validate_hello(hello, &invite).unwrap().notices);
+    }
+
+    #[test]
+    fn desktop_notices_go_only_to_a_helper_that_asked() {
+        let invite = Invitation {
+            version: 1,
+            address: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()),
+            secret: [7; 32],
+            expires: now() + 60,
+        };
+        let hello = |notices, desktop| Message::Hello {
+            version: 1,
+            secret: [7; 32],
+            name: "Helper".into(),
+            tools: false,
+            jpeg: true,
+            tiles: true,
+            video: Vec::new(),
+            clipboard: false,
+            notices,
+            desktop,
+        };
+        assert!(validate_hello(hello(true, true), &invite).unwrap().desktop);
+        assert!(!validate_hello(hello(true, false), &invite).unwrap().desktop);
+        // Not without notices, which is what carries it.
+        assert!(!validate_hello(hello(false, true), &invite).unwrap().desktop);
+        // A helper from before this leaves it out.
+        let old = br#"{"Hello":{"version":1,"secret":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"name":"Helper","notices":true}}"#;
+        let message: Message = serde_json::from_slice(old).unwrap();
+        assert!(!validate_hello(message, &invite).unwrap().desktop);
+        // The notice itself, and a kind from a later host.
+        let notice = HostNotice::Desktop(DesktopKind::Secure);
+        let bytes = serde_json::to_vec(&notice).unwrap();
+        assert_eq!(serde_json::from_slice::<HostNotice>(&bytes).unwrap(), notice);
+        assert_eq!(notice.text(), None);
+        let later: HostNotice = serde_json::from_slice(br#"{"Desktop":"Remote"}"#).unwrap();
+        assert_eq!(later, HostNotice::Desktop(DesktopKind::Other));
     }
 
     #[test]

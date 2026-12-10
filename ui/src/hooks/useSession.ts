@@ -142,6 +142,12 @@ export interface SessionApi {
    * input lands, and for every other protocol.
    */
   boundaryInputTrouble: string | null;
+  /**
+   * A Boundary session only: the Windows computer shows its secure desktop
+   * (a UAC prompt, the lock screen or the Ctrl+Alt+Del screen). `false` on its
+   * own desktop, and for every other protocol.
+   */
+  boundarySecureDesktop: boolean;
   state: SessionState;
   desktopName: string;
   /**
@@ -397,6 +403,7 @@ export function useSession(
   );
   const [boundaryRoute, setBoundaryRoute] = useState<BoundaryRoute | null>(null);
   const [boundaryInputTrouble, setBoundaryInputTrouble] = useState<string | null>(null);
+  const [boundarySecureDesktop, setBoundarySecureDesktop] = useState(false);
   const [screens, setScreens] = useState<RemoteScreen[]>([]);
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [certPrompt, setCertPrompt] = useState<CertPromptState | null>(null);
@@ -547,7 +554,10 @@ export function useSession(
           }
           // A new connection starts with nothing said about input: the
           // computer says again if it still cannot take it.
-          if (next.state !== "connected") setBoundaryInputTrouble(null);
+          if (next.state !== "connected") {
+            setBoundaryInputTrouble(null);
+            setBoundarySecureDesktop(false);
+          }
           break;
         }
         case "desktop-resize":
@@ -564,6 +574,9 @@ export function useSession(
           break;
         case "boundary-input":
           setBoundaryInputTrouble(typeof ev.trouble === "string" ? ev.trouble : null);
+          break;
+        case "boundary-desktop":
+          setBoundarySecureDesktop(ev.secure === true);
           break;
         case "desktop-name":
           // A Boundary computer has no desktop name of its own: the driver
@@ -1170,7 +1183,7 @@ export function useSession(
   }, []);
 
   return {
-    state, desktopName, boundaryControl, boundaryClipboardWrite, boundaryRoute, boundaryInputTrouble, screens, stats, certPrompt, sshHostKeyPrompt, credentialRequest, macSession, lastCredentialAnswer, remoteClipboard, bellTick,
+    state, desktopName, boundaryControl, boundaryClipboardWrite, boundaryRoute, boundaryInputTrouble, boundarySecureDesktop, screens, stats, certPrompt, sshHostKeyPrompt, credentialRequest, macSession, lastCredentialAnswer, remoteClipboard, bellTick,
     sshAttached, sshNotice,
     sendInput, sendTerminalInput, sendTerminalResize, disconnect, reconnectNow, setQuality, setViewOnly, refreshScreen,
     requestResize, sendClipboard, releaseAllKeys, captureThumbnail, trustCertificate, setAlwaysRefresh,
