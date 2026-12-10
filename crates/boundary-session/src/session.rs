@@ -2841,6 +2841,7 @@ fn link_fast(connection: &Connection) -> bool {
 /// is encoded when it goes on, so a slow link gets fewer updates rather than
 /// late ones. Video follows the same rule, and its bit rate follows the
 /// link, so a slow link gets fewer and smaller pictures rather than a queue.
+#[allow(clippy::too_many_arguments)]
 async fn send_updates(
     connection: &Connection,
     mut screens: watch::Receiver<Option<Arc<Frame>>>,

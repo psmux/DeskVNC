@@ -702,6 +702,7 @@ mod tests {
             video: codecs.clone(),
             clipboard: false,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         let Message::Hello {
