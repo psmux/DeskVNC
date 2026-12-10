@@ -81,6 +81,11 @@ pub struct VideoUnit {
     pub keyframe: bool,
     /// The first picture of a new encoder, whose decoder has to start over.
     pub fresh: bool,
+    /// Where on the screen the picture goes, stretched to fill it when it
+    /// is smaller: `width` and `height` above are the picture's own size.
+    /// `None` for a picture of the whole screen at its own size, which is
+    /// all a host sends a helper that did not name [`crate::wire::H264_AREA`].
+    pub area: Option<screen::Rect>,
 }
 
 /// What the helper's window should draw next, in the order it arrived.
@@ -101,6 +106,9 @@ pub enum Update {
 /// Kinds of message on a stream that starts with [`screen::MAGIC_VIDEO`].
 pub(crate) const KIND_TILES: u8 = 0;
 pub(crate) const KIND_VIDEO: u8 = 1;
+/// A picture of video for part of the screen, perhaps smaller than that
+/// part. Only sent to a helper that named [`crate::wire::H264_AREA`].
+pub(crate) const KIND_VIDEO_AREA: u8 = 2;
 const FLAG_KEYFRAME: u8 = 1;
 const FLAG_FRESH: u8 = 2;
 
@@ -148,8 +156,270 @@ pub(crate) fn decode_unit(bytes: &[u8]) -> Result<(u64, VideoUnit)> {
             data,
             keyframe: flags & FLAG_KEYFRAME != 0,
             fresh: flags & FLAG_FRESH != 0,
+            area: None,
         },
     ))
+}
+
+/// A picture of video for part of the screen, after its kind:
+///
+/// ```text
+/// seq u64 | x u16 | y u16 | width u16 | height u16 (the part of the screen)
+///         | picture width u16 | picture height u16 | flags u8 | Annex B
+/// ```
+pub(crate) fn encode_area_unit(
+    seq: u64,
+    area: screen::Rect,
+    width: u32,
+    height: u32,
+    unit: &Encoded,
+    fresh: bool,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(22 + unit.data.len());
+    out.push(KIND_VIDEO_AREA);
+    out.extend_from_slice(&seq.to_be_bytes());
+    for n in [area.x, area.y, area.width, area.height, width, height] {
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+    }
+    out.push(if unit.keyframe { FLAG_KEYFRAME } else { 0 } | if fresh { FLAG_FRESH } else { 0 });
+    out.extend_from_slice(&unit.data);
+    out
+}
+
+/// The sequence number and picture in a message of [`KIND_VIDEO_AREA`],
+/// without its kind byte. The part of the screen has to lie within it, and
+/// the picture be no larger than that part.
+pub(crate) fn decode_area_unit(bytes: &[u8]) -> Result<(u64, VideoUnit)> {
+    ensure!(bytes.len() > 21, "Video update is cut short");
+    let seq = u64::from_be_bytes(bytes[0..8].try_into()?);
+    let n = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]) as u32;
+    let area = screen::Rect {
+        x: n(8),
+        y: n(10),
+        width: n(12),
+        height: n(14),
+    };
+    let (width, height) = (n(16), n(18));
+    crate::dimensions(area.width, area.height)?;
+    crate::dimensions(width, height)?;
+    ensure!(
+        area.x + area.width <= crate::wire::MAX_SIDE
+            && area.y + area.height <= crate::wire::MAX_SIDE
+            && width <= area.width
+            && height <= area.height,
+        "Video update does not fit its part of the screen"
+    );
+    let flags = bytes[20];
+    let data = bytes[21..].to_vec();
+    ensure!(
+        data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1]),
+        "Video update is not Annex B"
+    );
+    Ok((
+        seq,
+        VideoUnit {
+            width,
+            height,
+            data,
+            keyframe: flags & FLAG_KEYFRAME != 0,
+            fresh: flags & FLAG_FRESH != 0,
+            area: Some(area),
+        },
+    ))
+}
+
+/// Pictures of video for part of the screen line up with the 64 pixel tiles,
+/// so what video drew wrong there is told tile by tile as for the whole
+/// screen, and their sides suit any encoder.
+const AREA_GRID: u32 = 64;
+/// A part this share of the screen or more goes as the whole screen: a
+/// little saved is not worth an encoder of its own.
+const AREA_WHOLE: f32 = 0.7;
+
+/// The part of a `width` by `height` screen that video should cover for a
+/// change within `bounds`: the tiles it touches, or `None` for the whole
+/// screen.
+pub(crate) fn video_area(bounds: screen::Rect, width: u32, height: u32) -> Option<screen::Rect> {
+    if bounds.width == 0 || bounds.height == 0 {
+        return None;
+    }
+    let x0 = bounds.x / AREA_GRID * AREA_GRID;
+    let y0 = bounds.y / AREA_GRID * AREA_GRID;
+    let x1 = (bounds.x + bounds.width).div_ceil(AREA_GRID) * AREA_GRID;
+    let y1 = (bounds.y + bounds.height).div_ceil(AREA_GRID) * AREA_GRID;
+    // Even sides, which every encoder takes, at the screen's edge as well.
+    let x1 = x1.min(width) & !1;
+    let y1 = y1.min(height) & !1;
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let area = screen::Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    };
+    let share = (area.width as u64 * area.height as u64) as f32 / (width as u64 * height as u64) as f32;
+    (share < AREA_WHOLE).then_some(area)
+}
+
+/// The smallest rectangle around two.
+pub(crate) fn union(a: screen::Rect, b: screen::Rect) -> screen::Rect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = (a.x + a.width).max(b.x + b.width);
+    let y1 = (a.y + a.height).max(b.y + b.height);
+    screen::Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    }
+}
+
+/// Whether `inner` lies within `outer`.
+pub(crate) fn contains(outer: screen::Rect, inner: screen::Rect) -> bool {
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.x + inner.width <= outer.x + outer.width
+        && inner.y + inner.height <= outer.y + outer.height
+}
+
+/// The box around rectangles a desktop said changed, within the screen.
+pub(crate) fn damage_bounds(rects: &[screen::Rect], width: u32, height: u32) -> Option<screen::Rect> {
+    rects
+        .iter()
+        .filter(|r| r.width > 0 && r.height > 0 && r.x < width && r.y < height)
+        .map(|r| screen::Rect {
+            x: r.x,
+            y: r.y,
+            width: r.width.min(width - r.x),
+            height: r.height.min(height - r.y),
+        })
+        .reduce(union)
+}
+
+/// The size of a picture of `area` made `scale` times smaller: even sides,
+/// two pixels at least.
+pub(crate) fn shrunk(area: screen::Rect, scale: u32) -> (u32, u32) {
+    let scale = scale.max(1);
+    (
+        ((area.width / scale) & !1).max(2),
+        ((area.height / scale) & !1).max(2),
+    )
+}
+
+/// `area` of `frame`, made `scale` times smaller on each side by averaging
+/// each `scale` by `scale` block, with sides rounded down to even numbers.
+/// A scale of one is a plain copy of the part.
+pub(crate) fn shrink(frame: &Frame, area: screen::Rect, scale: u32) -> Frame {
+    let scale = scale.max(1);
+    let (w, h) = shrunk(area, scale);
+    let stride = frame.width as usize * 4;
+    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+    let s = scale as usize;
+    let count = (s * s) as u32;
+    for (y, row) in rgba.chunks_exact_mut(w as usize * 4).enumerate() {
+        let sy = area.y as usize + y * s;
+        for (x, out) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let sx = area.x as usize + x * s;
+            if s == 1 {
+                let at = sy * stride + sx * 4;
+                out.copy_from_slice(&frame.rgba[at..at + 4]);
+                continue;
+            }
+            let mut sum = [0u32; 4];
+            for dy in 0..s {
+                let at = (sy + dy).min(frame.height as usize - 1) * stride;
+                for dx in 0..s {
+                    let p = at + (sx + dx).min(frame.width as usize - 1) * 4;
+                    for c in 0..4 {
+                        sum[c] += frame.rgba[p + c] as u32;
+                    }
+                }
+            }
+            for c in 0..4 {
+                out[c] = ((sum[c] + count / 2) / count) as u8;
+            }
+        }
+    }
+    Frame {
+        width: w,
+        height: h,
+        rgba,
+    }
+}
+
+/// How many times smaller than the screen to encode video, from how long
+/// the encoder takes and what the link carries. Pictures are kept to a
+/// budget of time and of bits each; past either, the sides are halved, and
+/// only well under both are they made whole again, so the choice does not
+/// swing (every change starts the encoder over from a keyframe).
+#[derive(Debug)]
+pub(crate) struct Scale {
+    /// Milliseconds the encoder takes per million pixels, as measured.
+    ms_per_mpix: Option<f64>,
+    scale: u32,
+    /// Set by `BOUNDARY_VIDEO_SCALE` (1 or 2), for measuring.
+    forced: Option<u32>,
+}
+impl Default for Scale {
+    fn default() -> Self {
+        Self {
+            ms_per_mpix: None,
+            scale: 1,
+            forced: std::env::var("BOUNDARY_VIDEO_SCALE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .map(|s: u32| s.clamp(1, MAX_SCALE)),
+        }
+    }
+}
+/// A picture should take the encoder no longer than this. At 30 pictures a
+/// second there are 33 ms for each, and the capture and the send need some.
+pub(crate) const ENCODE_BUDGET: Duration = Duration::from_millis(20);
+/// Fewer bits a pixel than this at the link's rate, and a whole sized
+/// picture of motion turns to mush: fewer, sharper pixels look better.
+const MIN_BITS_PER_PIXEL: f64 = 0.04;
+/// The most video is made smaller on each side.
+pub(crate) const MAX_SCALE: u32 = 2;
+impl Scale {
+    /// An encode of `pixels` (as given to the encoder) took `spent`.
+    pub(crate) fn encoded(&mut self, pixels: u64, spent: Duration) {
+        let per = spent.as_secs_f64() * 1000.0 / (pixels.max(1) as f64 / 1e6);
+        self.ms_per_mpix = Some(match self.ms_per_mpix {
+            Some(old) => old * 0.8 + per * 0.2,
+            None => per,
+        });
+    }
+    /// The scale for an area of `pixels` at `bits` a second and `fps`
+    /// pictures a second.
+    pub(crate) fn choose(&mut self, pixels: u64, bits: u32, fps: u32) -> u32 {
+        if let Some(forced) = self.forced {
+            return forced;
+        }
+        let mpix = pixels as f64 / 1e6;
+        let budget = ENCODE_BUDGET.as_secs_f64() * 1000.0;
+        let time = |scale: u32| {
+            self.ms_per_mpix
+                .map_or(0.0, |per| per * mpix / (scale * scale) as f64)
+        };
+        let bpp = |scale: u32| {
+            bits as f64 / fps.max(1) as f64 / (pixels.max(1) as f64 / (scale * scale) as f64)
+        };
+        let over = |scale: u32, margin: f64| {
+            time(scale) > budget * margin || bpp(scale) < MIN_BITS_PER_PIXEL / margin
+        };
+        self.scale = if self.scale > 1 {
+            // Back to whole only with room to spare at whole size.
+            if over(1, 0.6) { self.scale } else { 1 }
+        } else if over(1, 1.0) {
+            MAX_SCALE
+        } else {
+            1
+        };
+        self.scale
+    }
 }
 
 /// Above this share of the screen changing from one capture to the next,
@@ -271,31 +541,49 @@ impl Policy {
     }
 }
 
-/// The share of 64 pixel tiles that differ between two screens of one size.
-pub(crate) fn changed_share(old: &Frame, new: &Frame) -> f32 {
+/// The share of 64 pixel tiles that differ between two screens of one size,
+/// and the box around them, compared once.
+pub(crate) fn changed_tiles(old: &Frame, new: &Frame) -> (f32, Option<screen::Rect>) {
     const TILE: usize = 64;
     let (w, h) = (new.width as usize, new.height as usize);
     if old.width != new.width || old.height != new.height {
-        return 1.0;
+        let whole = screen::Rect {
+            x: 0,
+            y: 0,
+            width: new.width,
+            height: new.height,
+        };
+        return (1.0, Some(whole));
     }
     let stride = w * 4;
     let (cols, rows) = (w.div_ceil(TILE), h.div_ceil(TILE));
     let mut dirty = 0usize;
+    let mut bounds: Option<screen::Rect> = None;
     for ty in 0..rows {
-        let y0 = ty * TILE;
-        let y1 = (y0 + TILE).min(h);
+        let (y0, y1) = (ty * TILE, ((ty + 1) * TILE).min(h));
         for tx in 0..cols {
-            let x0 = tx * TILE * 4;
-            let x1 = ((tx + 1) * TILE).min(w) * 4;
+            let (x0, x1) = (tx * TILE, ((tx + 1) * TILE).min(w));
             if (y0..y1).any(|y| {
-                old.rgba[y * stride + x0..y * stride + x1]
-                    != new.rgba[y * stride + x0..y * stride + x1]
+                old.rgba[y * stride + x0 * 4..y * stride + x1 * 4]
+                    != new.rgba[y * stride + x0 * 4..y * stride + x1 * 4]
             }) {
                 dirty += 1;
+                let tile = screen::Rect {
+                    x: x0 as u32,
+                    y: y0 as u32,
+                    width: (x1 - x0) as u32,
+                    height: (y1 - y0) as u32,
+                };
+                bounds = Some(bounds.map_or(tile, |b| union(b, tile)));
             }
         }
     }
-    dirty as f32 / (cols * rows) as f32
+    (dirty as f32 / (cols * rows) as f32, bounds)
+}
+
+/// The share of 64 pixel tiles that differ between two screens of one size.
+pub(crate) fn changed_share(old: &Frame, new: &Frame) -> f32 {
+    changed_tiles(old, new).0
 }
 
 /// A tile whose brightness is off by more than this at any pixel, as the
@@ -380,6 +668,44 @@ pub(crate) fn stale_tiles(frame: &Frame, shown: &Shown) -> Vec<bool> {
             });
         }
     });
+    stale
+}
+
+/// [`stale_tiles`] for video that covered only `area` of the screen, which
+/// lines up with the tiles. Outside it video drew nothing, so nothing there
+/// is stale. A picture made smaller than its area is stale all over: the
+/// host's decoded copy is not the screen's size to compare, and it is soft
+/// everywhere anyway.
+pub(crate) fn stale_in_area(
+    frame: &Frame,
+    area: screen::Rect,
+    scale: u32,
+    shown: Option<&Shown>,
+) -> Vec<bool> {
+    const TILE: u32 = 64;
+    let cols = frame.width.div_ceil(TILE);
+    let rows = frame.height.div_ceil(TILE);
+    let mut stale = vec![false; (cols * rows) as usize];
+    let (c0, r0) = (area.x / TILE, area.y / TILE);
+    let (c1, r1) = (
+        (area.x + area.width).div_ceil(TILE).min(cols),
+        (area.y + area.height).div_ceil(TILE).min(rows),
+    );
+    let inner = shown.filter(|_| scale == 1).map(|shown| {
+        let part = shrink(frame, area, 1);
+        (stale_tiles(&part, shown), part.width.div_ceil(TILE))
+    });
+    for r in r0..r1 {
+        for c in c0..c1 {
+            stale[(r * cols + c) as usize] = match &inner {
+                Some((part, part_cols)) => part
+                    .get(((r - r0) * part_cols + (c - c0)) as usize)
+                    .copied()
+                    .unwrap_or(true),
+                None => true,
+            };
+        }
+    }
     stale
 }
 

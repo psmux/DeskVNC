@@ -170,6 +170,11 @@ fn report() {
     );
 }
 
+/// Whether these numbers are being printed.
+pub(crate) fn enabled() -> bool {
+    on()
+}
+
 /// How long into a settle each step finished, printed as it happens.
 pub(crate) fn phase(name: &str, at: Duration) {
     if on() {

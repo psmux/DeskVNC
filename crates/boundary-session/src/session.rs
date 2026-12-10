@@ -166,6 +166,11 @@ pub struct Abilities {
     /// caller that reads updates that way may say so: [`Session::screen`]
     /// has nowhere to put a picture of video.
     pub video: bool,
+    /// With `video`, also take pictures of video that cover only part of the
+    /// screen, or that are smaller than the part they cover and are to be
+    /// stretched to fill it ([`VideoUnit::area`]). Only a caller that draws
+    /// those may say so.
+    pub video_area: bool,
     /// Carry clipboard text both ways: [`Session::send_clipboard`], and
     /// [`Event::ClipboardText`] and [`Event::ClipboardRights`]. Only a
     /// caller that reads those events may say so.
@@ -178,10 +183,10 @@ pub struct Abilities {
 impl Abilities {
     /// The video codecs to name in the first message.
     pub(crate) fn codecs(&self) -> Vec<String> {
-        if self.video {
-            vec![wire::H264.into()]
-        } else {
-            Vec::new()
+        match (self.video, self.video_area) {
+            (true, true) => vec![wire::H264.into(), wire::H264_AREA.into()],
+            (true, false) => vec![wire::H264.into()],
+            (false, _) => Vec::new(),
         }
     }
 }
@@ -536,6 +541,7 @@ pub fn viewer_with_tools(
         Abilities {
             tools: true,
             video: false,
+            video_area: false,
             clipboard: false,
             notices: false,
         },
@@ -1281,7 +1287,7 @@ where
             .await??;
             match message {
                 Message::Ping => {}
-                Message::Refresh if screens == Screens::Video => {
+                Message::Refresh if screens.video() => {
                     refresh_tx.send_modify(|n| *n += 1);
                 }
                 Message::Shown(seq) if screens.acknowledged() => {
@@ -1460,14 +1466,15 @@ where
         result = serve_tools => result,
         result = async {
             match screens {
-                Screens::Tiles => send_updates(connection, screen_rx, shown_rx, &changes, None).await,
-                Screens::Video => {
+                Screens::Tiles => send_updates(connection, screen_rx, shown_rx, &changes, None, false).await,
+                Screens::Video | Screens::VideoArea => {
                     send_updates(
                         connection,
                         screen_rx,
                         shown_rx,
                         &changes,
                         Some((encoders_rx, refresh_rx)),
+                        screens == Screens::VideoArea,
                     )
                     .await
                 }
@@ -2129,8 +2136,13 @@ type VideoSetup = (
 /// One video encoder and the screens it was made for.
 struct Video {
     encoder: Box<dyn VideoEncoder>,
+    /// The size of the screen it encodes from.
     width: u32,
     height: u32,
+    /// The part of that screen it covers, `None` for all of it.
+    area: Option<Rect>,
+    /// How many times smaller than that part each side of its pictures is.
+    scale: u32,
     /// Nothing has been sent from this encoder yet.
     fresh: bool,
     rate: (u32, u32),
@@ -2159,6 +2171,16 @@ struct Coder {
     fast: bool,
     /// The video encoder's name was logged.
     named: bool,
+    /// The helper draws video into part of the screen, stretched
+    /// ([`wire::Screens::VideoArea`]), and this host is willing to send it.
+    areas: bool,
+    /// The part of the screen this run of video covers, `None` for all.
+    area: Option<Rect>,
+    /// How much smaller than the screen video is made.
+    scale: video::Scale,
+    /// The size of the screen the helper last got as tiles: video for part
+    /// of the screen is only sent onto a screen of that size.
+    tiles_size: Option<(u32, u32)>,
 }
 enum Work {
     /// A new capture, and what the desktop said changed since the last one
@@ -2171,11 +2193,14 @@ enum Work {
     Whole(Arc<Frame>),
 }
 impl Coder {
-    fn new(framed: bool) -> Self {
+    fn new(framed: bool, areas: bool) -> Self {
         let mut tiles = screen::Encoder::default();
         if framed {
             tiles.lossless();
         }
+        // `BOUNDARY_VIDEO_AREA=0` sends whole screens of video at full size
+        // to every helper, as before, for measuring against.
+        let areas = areas && std::env::var("BOUNDARY_VIDEO_AREA").map_or(true, |v| v != "0");
         Self {
             tiles,
             framed,
@@ -2187,6 +2212,28 @@ impl Coder {
             held: None,
             fast: false,
             named: false,
+            areas,
+            area: None,
+            scale: video::Scale::default(),
+            tiles_size: None,
+        }
+    }
+    /// Tiles of `frame` went to the helper, so its screen is that size.
+    fn sent_tiles(&mut self, frame: &Frame) {
+        self.tiles_size = Some((frame.width, frame.height));
+    }
+    /// The message that carries a picture of video.
+    fn unit_message(seq: u64, unit: &Unit) -> Vec<u8> {
+        match unit.area {
+            Some(area) => video::encode_area_unit(
+                seq,
+                area,
+                unit.width,
+                unit.height,
+                &unit.encoded,
+                unit.fresh,
+            ),
+            None => video::encode_unit(seq, unit.width, unit.height, &unit.encoded, unit.fresh),
         }
     }
     /// The messages that carry `work` to the helper, numbered from `seq` on,
@@ -2210,19 +2257,35 @@ impl Coder {
                 // it has few colours. Sending both cost 364 KB of video and
                 // then 738 KB of tiles on the shaped 30 ms link.
                 let cut = self.drop_held();
-                let shown = if cut {
-                    None
-                } else {
-                    self.video
-                        .as_mut()
-                        .filter(|v| v.width == frame.width && v.height == frame.height)
-                        .filter(|v| !v.fresh)
-                        .and_then(|v| v.encoder.shown())
+                let video = self
+                    .video
+                    .as_mut()
+                    .filter(|_| !cut)
+                    .filter(|v| v.width == frame.width && v.height == frame.height)
+                    .filter(|v| !v.fresh);
+                let stale = match video {
+                    // Whole screen, full size: compare with what it drew.
+                    Some(v) if v.area.is_none() && v.scale == 1 => v
+                        .encoder
+                        .shown()
+                        .map(|shown| video::stale_tiles(&frame, &shown)),
+                    // Part of the screen, or smaller: only that part.
+                    Some(v) => {
+                        let area = v.area.unwrap_or(Rect {
+                            x: 0,
+                            y: 0,
+                            width: frame.width,
+                            height: frame.height,
+                        });
+                        let shown = if v.scale == 1 { v.encoder.shown() } else { None };
+                        Some(video::stale_in_area(&frame, area, v.scale, shown.as_ref()))
+                    }
+                    None => None,
                 };
                 crate::stats::phase("shadow", now.elapsed());
-                let update = match shown {
-                    Some(shown) => {
-                        let stale = video::stale_tiles(&frame, &shown);
+                self.sent_tiles(&frame);
+                let update = match stale {
+                    Some(stale) => {
                         crate::stats::phase("compare", now.elapsed());
                         self.tiles.refine(frame, &stale, next, SETTLED_QUALITY)?
                     }
@@ -2247,6 +2310,7 @@ impl Coder {
                 self.policy.stop();
                 self.tiles.reset();
                 self.last = Some(frame.clone());
+                self.sent_tiles(&frame);
                 out.extend(
                     self.tiles
                         .update_at(frame, next, SETTLED_QUALITY)?
@@ -2256,34 +2320,43 @@ impl Coder {
             Work::Capture(frame, damage) => {
                 // Motion went on after a cut: send it after all, first.
                 if let Some(held) = self.held.take() {
-                    out.push(video::encode_unit(
-                        next,
-                        held.width,
-                        held.height,
-                        &held.encoded,
-                        held.fresh,
-                    ));
+                    out.push(Self::unit_message(next, &held));
                     next += 1;
                 }
-                let share = match (&self.last, &damage) {
+                let whole = Rect {
+                    x: 0,
+                    y: 0,
+                    width: frame.width,
+                    height: frame.height,
+                };
+                let (share, bounds) = match (&self.last, &damage) {
                     (Some(last), _) if last.width != frame.width || last.height != frame.height => {
-                        1.0
+                        (1.0, Some(whole))
                     }
-                    (Some(_), Some(rects)) => video::damage_share(rects, frame.width, frame.height),
-                    (Some(last), None) => video::changed_share(last, &frame),
-                    (None, _) => 1.0,
+                    (Some(_), Some(rects)) => (
+                        video::damage_share(rects, frame.width, frame.height),
+                        video::damage_bounds(rects, frame.width, frame.height),
+                    ),
+                    (Some(last), None) => video::changed_tiles(last, &frame),
+                    (None, _) => (1.0, Some(whole)),
                 };
                 self.last = Some(frame.clone());
                 let choice = match self.encoders {
                     Some(_) => self.policy.capture(share, now),
                     None => video::Choice::Tiles,
                 };
+                if let video::Choice::Video { start } = choice {
+                    self.follow(start, bounds, &frame);
+                }
                 match choice {
-                    video::Choice::Tiles => out.extend(
-                        self.tiles
-                            .update_with(frame, next, crate::JPEG_QUALITY, damage.as_deref())?
-                            .map(|u| self.kind(u)),
-                    ),
+                    video::Choice::Tiles => {
+                        self.sent_tiles(&frame);
+                        out.extend(
+                            self.tiles
+                                .update_with(frame, next, crate::JPEG_QUALITY, damage.as_deref())?
+                                .map(|u| self.kind(u)),
+                        )
+                    }
                     video::Choice::Video { start } => match self.passed_video(&frame, rate) {
                         Ok(Some(held)) if held.cut && self.fast => {
                             // On a fast link nothing is gained by waiting to
@@ -2297,6 +2370,7 @@ impl Coder {
                             }
                             self.policy.settle(now);
                             self.tiles.reset();
+                            self.sent_tiles(&frame);
                             out.extend(
                                 self.tiles
                                     .update_at(frame, next, SETTLED_QUALITY)?
@@ -2304,13 +2378,7 @@ impl Coder {
                             );
                         }
                         Ok(Some(held)) if held.cut => self.held = Some(held),
-                        Ok(Some(unit)) => out.push(video::encode_unit(
-                            next,
-                            unit.width,
-                            unit.height,
-                            &unit.encoded,
-                            unit.fresh,
-                        )),
+                        Ok(Some(unit)) => out.push(Self::unit_message(next, &unit)),
                         Ok(None) => {}
                         Err(_) => {
                             // An encoder that failed is not tried again in
@@ -2322,6 +2390,7 @@ impl Coder {
                             if !start {
                                 self.tiles.reset();
                             }
+                            self.sent_tiles(&frame);
                             out.extend(
                                 self.tiles
                                     .update_at(frame, next, crate::JPEG_QUALITY)?
@@ -2364,25 +2433,77 @@ impl Coder {
         self.tiles.passed();
         self.video(frame, rate)
     }
+    /// Which part of the screen this run of video covers, now that a capture
+    /// changed within `bounds`. A run starts on the part that moved; a change
+    /// outside it later makes it larger, never smaller, so everything that
+    /// changed while video ran is in it, and the helper's tiles outside it
+    /// stay true.
+    fn follow(&mut self, start: bool, bounds: Option<Rect>, frame: &Frame) {
+        if !self.areas || self.tiles_size != Some((frame.width, frame.height)) {
+            self.area = None;
+            return;
+        }
+        if start {
+            self.area = bounds.and_then(|b| video::video_area(b, frame.width, frame.height));
+        } else if let (Some(area), Some(b)) = (self.area, bounds)
+            && !video::contains(area, b)
+        {
+            self.area = video::video_area(video::union(area, b), frame.width, frame.height);
+        }
+    }
     fn video(&mut self, frame: &Frame, rate: (u32, u32)) -> Result<Option<Unit>> {
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: frame.width,
+            height: frame.height,
+        };
+        // Part of the screen, or smaller, only onto the screen the helper has.
+        let areas = self.areas && self.tiles_size == Some((frame.width, frame.height));
+        let area = self.area.filter(|_| areas);
+        let part = area.unwrap_or(whole);
+        let scale = if areas {
+            self.scale.choose(
+                part.width as u64 * part.height as u64,
+                self.ask.rate(rate.0),
+                rate.1,
+            )
+        } else {
+            1
+        };
         let video = match self.video.take() {
-            Some(v) if v.width == frame.width && v.height == frame.height => v,
+            Some(v)
+                if v.width == frame.width
+                    && v.height == frame.height
+                    && v.area == area
+                    && v.scale == scale =>
+            {
+                v
+            }
             _ => {
                 let make = self.encoders.as_ref().context("No video encoder")?;
-                let encoder = make(frame.width, frame.height)?;
+                let (width, height) = if area.is_none() && scale == 1 {
+                    (frame.width, frame.height)
+                } else {
+                    video::shrunk(part, scale)
+                };
+                let encoder = make(width, height)?;
                 // Once a session, so a measurement says what encoded it.
                 if !std::mem::replace(&mut self.named, true) {
+                    eprintln!("Video encoder: {} at {width}x{height}", encoder.name());
+                }
+                if crate::stats::enabled() {
                     eprintln!(
-                        "Video encoder: {} at {}x{}",
-                        encoder.name(),
-                        frame.width,
-                        frame.height
+                        "VIDEO {width}x{height} for {}x{} at {},{} (scale {scale})",
+                        part.width, part.height, part.x, part.y
                     );
                 }
                 Video {
                     encoder,
                     width: frame.width,
                     height: frame.height,
+                    area,
+                    scale,
                     fresh: true,
                     rate: (0, 0),
                     typical: 0,
@@ -2403,7 +2524,15 @@ impl Coder {
         // picture this encoder last made, so the next one follows on from it:
         // a keyframe there cost a third of a second on a slow link before
         // the first moving picture.
-        let mut encoded = video.encoder.encode(frame, video.fresh)?;
+        let shrunk = (video.area.is_some() || video.scale > 1)
+            .then(|| video::shrink(frame, part, video.scale));
+        let picture = shrunk.as_ref().unwrap_or(frame);
+        let encoding = Instant::now();
+        let mut encoded = video.encoder.encode(picture, video.fresh)?;
+        self.scale.encoded(
+            picture.width as u64 * picture.height as u64,
+            encoding.elapsed(),
+        );
         video::shown_at_once(&mut encoded);
         if encoded.data.is_empty() {
             // The encoder skipped this screen to keep to its rate.
@@ -2433,10 +2562,14 @@ impl Coder {
             self.ask.made(rate.0, size);
         }
         let fresh = std::mem::replace(&mut video.fresh, false);
+        let (width, height) = shrunk
+            .as_ref()
+            .map_or((frame.width, frame.height), |s| (s.width, s.height));
         Ok(Some(Unit {
             encoded,
-            width: frame.width,
-            height: frame.height,
+            width,
+            height,
+            area: shrunk.is_some().then_some(part),
             fresh,
             cut,
         }))
@@ -2453,8 +2586,12 @@ const CUT_BYTES: usize = 160 * 1024;
 /// A picture of video, encoded, not yet numbered.
 struct Unit {
     encoded: video::Encoded,
+    /// The picture's own size.
     width: u32,
     height: u32,
+    /// The part of the screen it is drawn into, `None` for all of it at
+    /// the picture's size.
+    area: Option<Rect>,
     fresh: bool,
     cut: bool,
 }
@@ -2504,6 +2641,7 @@ async fn send_updates(
     mut shown: watch::Receiver<Answered>,
     changes: &Mutex<Option<Vec<Rect>>>,
     video: Option<VideoSetup>,
+    areas: bool,
 ) -> Result<()> {
     let framed = video.is_some();
     let (mut encoders, mut refresh) = match video {
@@ -2518,7 +2656,7 @@ async fn send_updates(
             screen::MAGIC
         })
         .await?;
-    let mut coder = Some(Coder::new(framed));
+    let mut coder = Some(Coder::new(framed, areas));
     let mut seq = 0u64;
     let mut pace = Pace::new(Instant::now());
     let mut next_video = tokio::time::Instant::now();
@@ -3096,6 +3234,13 @@ async fn read_updates(
                 video::KIND_TILES => skip = 1,
                 video::KIND_VIDEO => {
                     let (seq, unit) = video::decode_unit(&bytes[1..])?;
+                    show_video(frames, damage, unit);
+                    shown.send_replace(seq);
+                    continue;
+                }
+                // Only sent to a helper that named it, as this one did.
+                video::KIND_VIDEO_AREA => {
+                    let (seq, unit) = video::decode_area_unit(&bytes[1..])?;
                     show_video(frames, damage, unit);
                     shown.send_replace(seq);
                     continue;

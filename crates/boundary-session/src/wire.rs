@@ -420,6 +420,12 @@ pub async fn read<T: DeserializeOwned>(stream: &mut RecvStream) -> Result<T> {
 }
 /// The one video codec a host sends today.
 pub const H264: &str = "h264";
+/// Named beside [`H264`] by a helper that draws a picture of video into a
+/// part of the screen and stretches it to fill that part
+/// (`crate::video::KIND_VIDEO_AREA`). A host sends such pictures only to a
+/// helper that named it: one from before it ignores what it does not know,
+/// so it would never say it had shown them.
+pub const H264_AREA: &str = "h264-area";
 
 /// How screens go to a helper, from what its first message said it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,11 +436,17 @@ pub enum Screens {
     /// Rectangles, and H.264 while much of the screen moves, on one stream
     /// that starts with [`crate::screen::MAGIC_VIDEO`].
     Video,
+    /// As [`Screens::Video`], and pictures of video may cover only the part
+    /// of the screen that moves, or be made smaller than that part and
+    /// stretched to fill it again.
+    VideoArea,
 }
 impl Screens {
     pub fn from_hello(jpeg: bool, tiles: bool, video: &[String]) -> Self {
+        let named = |codec: &str| video.iter().any(|c| c == codec);
         match (jpeg, tiles) {
-            (_, true) if video.iter().any(|c| c == H264) => Self::Video,
+            (_, true) if named(H264) && named(H264_AREA) => Self::VideoArea,
+            (_, true) if named(H264) => Self::Video,
             (_, true) => Self::Tiles,
             (true, false) => Self::Jpeg,
             (false, false) => Self::Png,
@@ -442,7 +454,11 @@ impl Screens {
     }
     /// Whether the helper says when it has shown each update.
     pub fn acknowledged(self) -> bool {
-        matches!(self, Self::Tiles | Self::Video)
+        matches!(self, Self::Tiles | Self::Video | Self::VideoArea)
+    }
+    /// Whether moving parts of the screen go as video.
+    pub fn video(self) -> bool {
+        matches!(self, Self::Video | Self::VideoArea)
     }
 }
 /// What a helper said in its hello that the host goes on.
@@ -622,6 +638,50 @@ mod tests {
             Screens::from_hello(true, true, &[H264.into()]),
             Screens::Video
         );
+    }
+
+    #[test]
+    fn video_in_part_of_the_screen_is_offered_without_breaking_older_peers() {
+        let codecs = vec![H264.to_string(), H264_AREA.to_string()];
+        // A host from before it reads the hello as one that takes H.264
+        // and sends whole screens of video, which this helper still draws.
+        let hello = serde_json::to_vec(&Message::Hello {
+            version: 1,
+            secret: [7; 32],
+            name: "Helper".into(),
+            tools: false,
+            jpeg: true,
+            tiles: true,
+            video: codecs.clone(),
+            clipboard: false,
+            notices: false,
+        })
+        .unwrap();
+        let Message::Hello {
+            jpeg, tiles, video, ..
+        } = serde_json::from_slice(&hello).unwrap()
+        else {
+            panic!("not a hello");
+        };
+        assert_eq!(video, codecs);
+        // What a host from before reads from that list: H.264 is named.
+        assert!(video.iter().any(|c| c == H264));
+        assert_eq!(
+            Screens::from_hello(jpeg, tiles, &video),
+            Screens::VideoArea
+        );
+        // An older helper names H.264 alone and gets whole screens of video.
+        assert_eq!(
+            Screens::from_hello(true, true, &[H264.into()]),
+            Screens::Video
+        );
+        // Video in part of the screen alone is not video at all.
+        assert_eq!(
+            Screens::from_hello(true, true, &[H264_AREA.into()]),
+            Screens::Tiles
+        );
+        assert!(Screens::VideoArea.acknowledged() && Screens::VideoArea.video());
+        assert!(Screens::Video.video() && !Screens::Tiles.video());
     }
 
     /// The grant as 0.34.1 wrote and read it, before clipboard.
