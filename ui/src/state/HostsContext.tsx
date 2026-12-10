@@ -90,7 +90,12 @@ interface HostsContextValue {
    * them never disturbs a VNC password or an SSH passphrase on the same host.
    */
   saveRdpCredentials: (hostId: string, creds: RdpCredentialInput) => Promise<void>;
-  deletePassword: (hostId: string) => Promise<void>;
+  /**
+   * Forget what a host keeps for itself. `keepUserNames` removes only the
+   * secrets and leaves the user names and domain; without it the whole entry
+   * goes. Throws when the store could not do it.
+   */
+  deletePassword: (hostId: string, opts?: { keepUserNames?: boolean }) => Promise<void>;
   wakeHost: (hostId: string) => Promise<void>;
   /**
    * blob: URL for a thumbnail, or null.
@@ -561,11 +566,13 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
   );
 
   const deletePassword = useCallback(
-    async (hostId: string): Promise<void> => {
+    async (hostId: string, opts?: { keepUserNames?: boolean }): Promise<void> => {
       // mustInvoke, not safeInvoke: the person asked for the password to go,
       // and a store that could not drop it (locked, say) must say so rather
       // than let the key icon go out while the secret stays.
-      if (inTauri()) await mustInvoke("delete_password", { hostId });
+      if (inTauri()) {
+        await mustInvoke("delete_password", { hostId, keepUserNames: Boolean(opts?.keepUserNames) });
+      }
       setHosts((prev) => prev.map((h) => (h.id === hostId ? { ...h, hasPassword: false } : h)));
     },
     [],

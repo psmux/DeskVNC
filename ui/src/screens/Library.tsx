@@ -1689,7 +1689,7 @@ export function Library({
           tags={tags}
           onSave={(d) => void saveDraft(d)}
           onClose={() => setHostDialog(null)}
-          onForgetPassword={deletePassword}
+          onForgetPassword={(id) => deletePassword(id, { keepUserNames: true })}
         />
       ) : null}
       {forgetFor ? (
@@ -1702,7 +1702,7 @@ export function Library({
           onConfirm={() => {
             const h = forgetFor;
             setForgetFor(null);
-            deletePassword(h.id).then(
+            deletePassword(h.id, { keepUserNames: true }).then(
               () => push("info", t("Forgot the saved password for {name}.", { name: h.friendlyName })),
               (err: unknown) =>
                 push("danger", t("Could not forget the saved password for {name}: {error}", { name: h.friendlyName, error: String(err) })),

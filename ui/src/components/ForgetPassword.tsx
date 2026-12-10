@@ -2,13 +2,13 @@
  * Forgetting what a host keeps for itself: the editor's inline control and
  * the confirmation behind the library's right click item.
  *
- * `delete_password` drops the host's whole entry in the keychain (or the
- * encrypted file), which holds every secret the editor writes for it: the
- * VNC or Boundary unattended password, the Remote Desktop password and its
- * gateway password, the SSH password or key passphrase, the SSH tunnel's
- * passphrase, and the user names and domain saved beside them. The wording
- * says all of that, because a button called "password" that also takes the
- * user name would surprise somebody.
+ * Both call `delete_password` with `keepUserNames`, which takes every secret
+ * out of the host's entry in the keychain (or the encrypted file): the VNC
+ * or Boundary unattended password, the VNC account password, the Remote
+ * Desktop password and its gateway password, the SSH password, and the key
+ * passphrase (an SSH key's or the SSH tunnel's). The user names and the
+ * domain stay, so the next connect asks for the password only. The wording
+ * says both halves.
  *
  * A saved credential the host links to lives under its own entry and is
  * never touched by this. Leaving one is a different action, "Stop using".
@@ -21,8 +21,8 @@ import { t, useT } from "../i18n";
  *  DeskVNC's encrypted file rather than the system keychain. */
 export function forgetPasswordSummary(inFile: boolean): string {
   return inFile
-    ? t("This removes everything DeskVNC keeps for this host in its encrypted file: the passwords, any key passphrase, and the user names and domain saved with them. You will be asked again when you next connect.")
-    : t("This removes everything DeskVNC keeps for this host in your system keychain: the passwords, any key passphrase, and the user names and domain saved with them. You will be asked again when you next connect.");
+    ? t("This removes the passwords and any key passphrase DeskVNC keeps for this host in its encrypted file. The user names and domain stay saved. You will be asked for the password when you next connect.")
+    : t("This removes the passwords and any key passphrase DeskVNC keeps for this host in your system keychain. The user names and domain stay saved. You will be asked for the password when you next connect.");
 }
 
 /** The line added when the host signs in with a saved credential. */

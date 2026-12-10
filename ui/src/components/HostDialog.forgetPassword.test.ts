@@ -106,7 +106,8 @@ describe("forgetting a host's saved password in the editor", () => {
       await open(draft(protocol), () => {}, vi.fn(async () => {}));
       await click("Forget saved password…");
       const text = document.body.textContent ?? "";
-      expect(text).toContain("the passwords, any key passphrase, and the user names and domain saved with them");
+      expect(text).toContain("This removes the passwords and any key passphrase");
+      expect(text).toContain("The user names and domain stay saved.");
     },
   );
 
@@ -128,7 +129,7 @@ describe("forgetting a host's saved password in the editor", () => {
     expect(findButton("Forget saved password…")).toBeDefined();
   });
 
-  it("forgets on confirm, says so, and Save does not write the old names back", async () => {
+  it("forgets on confirm, says so, and keeps the user name and domain", async () => {
     names = { rdpUser: "alice", rdpDomain: "CORP" };
     const forget = vi.fn(async () => {});
     const saved: HostDraft[] = [];
@@ -136,16 +137,26 @@ describe("forgetting a host's saved password in the editor", () => {
     const user = document.querySelector<HTMLInputElement>('input[placeholder="(unchanged)"]');
     expect(user?.value).toBe("alice");
 
+    const pass = document.querySelector<HTMLInputElement>('input[type="password"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(pass, "typed-not-saved");
+      pass.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
     await click("Forget saved password…");
     await click("Forget");
     expect(forget).toHaveBeenCalledWith("host-rdp");
     expect(findButton("Forget saved password…")).toBeUndefined();
     expect(document.querySelector('[role="status"]')?.textContent).toContain("Saved password forgotten");
+    expect(user?.value).toBe("alice");
 
     await click("Save Changes");
     expect(saved[0].hasPassword).toBe(false);
-    expect(saved[0].rdpUser).toBe("");
-    expect(saved[0].rdpDomain).toBe("");
+    // A secret typed but never saved goes with the saved ones.
+    expect(saved[0].password).toBe("");
+    expect(saved[0].rdpUser).toBe("alice");
+    expect(saved[0].rdpDomain).toBe("CORP");
   });
 
   it("says why when the store could not forget it, and keeps the password", async () => {

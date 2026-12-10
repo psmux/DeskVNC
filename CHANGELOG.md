@@ -16,11 +16,12 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   host. The host editor now has Forget saved password under the password box
   for a saved host that has one, on VNC, Remote Desktop, SSH and Boundary
   hosts, and the library's right click menu has the same item. Both ask first
-  and say what goes: everything the host keeps itself, meaning its passwords,
-  any key passphrase, and the user names and domain saved with them. The key
-  icon goes out at once, and the next connection asks again. If the store
-  cannot remove it (a locked encrypted file, say) the editor and the library
-  say so instead of pretending it worked.
+  and say what goes: the host's own passwords (VNC, Remote Desktop and its
+  gateway, SSH, Boundary unattended) and any key passphrase. The user names
+  and the domain stay saved, so the next connection asks for the password
+  only. The key icon goes out at once. If the store cannot do it (a locked
+  encrypted file, say) the editor and the library say so instead of
+  pretending it worked.
 * A host that signs in with a saved credential is never changed by this: the
   credential lives on its own and other hosts may use it. Such a host offers
   Stop using the saved credential instead, in the editor and in the right

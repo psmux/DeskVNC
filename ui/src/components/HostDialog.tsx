@@ -451,16 +451,13 @@ export function HostDialog({
     hostId && onForgetPassword
       ? async (): Promise<void> => {
           await onForgetPassword(hostId);
-          // The names in the boxes came from the entry just removed; left
-          // there, Save would write them straight back.
+          // Only the secrets went; the user names and domain stay saved, so
+          // their boxes stay as they are. A secret typed but not yet saved
+          // goes too, or Save would put one straight back.
           setD((prev) => ({
             ...prev,
             hasPassword: false,
             password: "",
-            vncUser: "",
-            rdpUser: "",
-            rdpDomain: "",
-            sshUser: "",
             rdgPassword: "",
             sshPassphrase: "",
             rdpNoPassword: false,
