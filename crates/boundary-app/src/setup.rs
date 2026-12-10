@@ -143,10 +143,10 @@ pub fn integrity_words(level: u32) -> &'static str {
 #[cfg(windows)]
 pub fn apply(owner: &str, plan: &Plan) -> Result<()> {
     let mut failed = Vec::new();
-    if plan.service {
-        if let Err(error) = crate::login::install(owner) {
-            failed.push(format!("{error:#}"));
-        }
+    if plan.service
+        && let Err(error) = crate::login::install(owner)
+    {
+        failed.push(format!("{error:#}"));
     }
     let installed = crate::login::installed_path()?;
     if plan.firewall {
