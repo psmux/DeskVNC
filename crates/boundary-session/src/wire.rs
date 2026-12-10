@@ -666,10 +666,7 @@ mod tests {
         assert_eq!(video, codecs);
         // What a host from before reads from that list: H.264 is named.
         assert!(video.iter().any(|c| c == H264));
-        assert_eq!(
-            Screens::from_hello(jpeg, tiles, &video),
-            Screens::VideoArea
-        );
+        assert_eq!(Screens::from_hello(jpeg, tiles, &video), Screens::VideoArea);
         // An older helper names H.264 alone and gets whole screens of video.
         assert_eq!(
             Screens::from_hello(true, true, &[H264.into()]),

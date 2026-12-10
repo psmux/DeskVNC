@@ -95,8 +95,13 @@ fn ended(runtime: &Runtime, session: &mut Session, wait: Duration) -> Option<Str
     })
 }
 
+/// The tests here hold threads for seconds on purpose: one at a time, so
+/// neither is timed through the other's stall.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn a_host_too_busy_to_run_for_seconds_keeps_its_helper() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (hosts, helpers) = (one_thread(), one_thread());
     let (mut host, mut helper) = connect(&hosts, &helpers);
     std::thread::sleep(Duration::from_millis(1500));
@@ -117,10 +122,11 @@ fn a_host_too_busy_to_run_for_seconds_keeps_its_helper() {
 /// for longer than the host waits, and the host is running all along.
 #[test]
 fn a_helper_that_says_nothing_is_still_let_go() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (hosts, helpers) = (one_thread(), one_thread());
     let (mut host, _helper) = connect(&hosts, &helpers);
-    helpers.spawn(async { std::thread::sleep(Duration::from_secs(9)) });
-    let why = ended(&hosts, &mut host, Duration::from_secs(8));
+    helpers.spawn(async { std::thread::sleep(Duration::from_secs(13)) });
+    let why = ended(&hosts, &mut host, Duration::from_secs(12));
     assert!(
         why.as_deref()
             .is_some_and(|w| w.contains("Helper stopped responding")),
