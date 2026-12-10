@@ -13,7 +13,9 @@ import { useDiscovery } from "../state/DiscoveryContext";
 import { ScanButton } from "../components/ScanButton";
 import { useSettings, MAX_QUICK_CONNECT_HISTORY, type SortKey } from "../state/SettingsContext";
 import { useToasts } from "../state/ToastContext";
-import { saveCredentials } from "../lib/credentialStore";
+import { saveCredentials, useKeptInFile } from "../lib/credentialStore";
+import { linkedCredential } from "../lib/savedCredentials";
+import { ForgetPasswordDialog } from "../components/ForgetPassword";
 import { devSessionId } from "../lib/devSession";
 import type { DiscoveredHost, HostGroup, HostProfile, HostTag, ProtocolKind } from "../lib/types";
 import { serializeRdpSettings } from "../lib/rdp";
@@ -141,7 +143,8 @@ export function Library({
   autoAddDiscoveredId?: string | null;
   onAutoAddHandled?: () => void;
 }): ReactNode {
-  const { hosts, groups, tags, loading, saveHost, deleteHost, saveGroup, saveTag, setHostTags, setHostsGroup, addTagToHosts, removeTagFromHosts, savePassword, saveSshPassphrase, saveRdpCredentials, wakeHost, refresh, refreshThumbnail } = useHosts();
+  const { hosts, groups, tags, loading, saveHost, deleteHost, saveGroup, saveTag, setHostTags, setHostsGroup, addTagToHosts, removeTagFromHosts, savePassword, saveSshPassphrase, saveRdpCredentials, deletePassword, savedCredentials, wakeHost, refresh, refreshThumbnail } = useHosts();
+  const inFile = useKeptInFile();
   const { discovered, scan, startScan, stopScan, listNetworks } = useDiscovery();
   const { settings, update } = useSettings();
   const { livePreviews, setLivePreviews } = useSessions();
@@ -161,6 +164,8 @@ export function Library({
   const [search, setSearch] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [hostDialog, setHostDialog] = useState<HostDraft | null>(null);
+  // The host whose own saved password the right click menu asked to forget.
+  const [forgetFor, setForgetFor] = useState<HostProfile | null>(null);
   const [ctxMenu, setCtxMenu] = useState<CtxMenuState | null>(null);
   const [groupMenu, setGroupMenu] = useState<GroupMenuState | null>(null);
   const [activeTagIds, setActiveTagIds] = useState<Set<string>>(new Set());
@@ -1289,6 +1294,30 @@ export function Library({
           );
         },
       },
+      // Only what the host keeps itself. A saved credential it links to is
+      // shared with other hosts and is not touched; the dialog says so.
+      ...(host.hasPassword
+        ? [{ label: t("Forget saved password…"), onSelect: () => setForgetFor(host) }]
+        : []),
+      ...(host.credentialId
+        ? [
+            {
+              label: t("Stop using saved credential"),
+              onSelect: () => {
+                const name = linkedCredential(host, savedCredentials)?.name ?? null;
+                void saveHost({ ...host, credentialId: null }).then(() =>
+                  push(
+                    "info",
+                    name
+                      ? t("{host} no longer uses {name}. {name} is still saved.", { host: host.friendlyName, name })
+                      : t("{host} no longer uses a saved credential.", { host: host.friendlyName }),
+                    { label: t("Undo"), run: () => void saveHost({ ...host }) },
+                  ),
+                );
+              },
+            },
+          ]
+        : []),
       {
         label: t("Delete…"),
         danger: true,
@@ -1302,7 +1331,7 @@ export function Library({
         },
       },
     ],
-    [allowMultiple, tabbed, connectHost, editHost, saveHost, deleteHost, wakeHost, refreshThumbnail, push, t],
+    [allowMultiple, tabbed, connectHost, editHost, saveHost, deleteHost, wakeHost, refreshThumbnail, savedCredentials, push, t],
   );
 
   // ------------------------------------------------------------ render
@@ -1665,6 +1694,25 @@ export function Library({
           tags={tags}
           onSave={(d) => void saveDraft(d)}
           onClose={() => setHostDialog(null)}
+          onForgetPassword={(id) => deletePassword(id, { keepUserNames: true })}
+        />
+      ) : null}
+      {forgetFor ? (
+        <ForgetPasswordDialog
+          hostName={forgetFor.friendlyName}
+          inFile={inFile}
+          usesCredential={Boolean(forgetFor.credentialId)}
+          credentialName={linkedCredential(forgetFor, savedCredentials)?.name ?? null}
+          onClose={() => setForgetFor(null)}
+          onConfirm={() => {
+            const h = forgetFor;
+            setForgetFor(null);
+            deletePassword(h.id, { keepUserNames: true }).then(
+              () => push("info", t("Forgot the saved password for {name}.", { name: h.friendlyName })),
+              (err: unknown) =>
+                push("danger", t("Could not forget the saved password for {name}: {error}", { name: h.friendlyName, error: String(err) })),
+            );
+          }}
         />
       ) : null}
       {namePrompt ? (

@@ -249,7 +249,7 @@ direction, but it still fails.
 | `save_password` | `invoke("save_password", { hostId, creds })` | `void` |
 | `has_password` | `invoke("has_password", { hostId, protocol? })` | `boolean` |
 | `saved_user_names` | `invoke("saved_user_names", { hostId })` | `{ vncUser, rdpUser, rdpDomain, sshUser }`, each `string \| null` |
-| `delete_password` | `invoke("delete_password", { hostId })` | `void` |
+| `delete_password` | `invoke("delete_password", { hostId, keepUserNames? })` | `void` |
 | `credential_backend` | `invoke("credential_backend")` | `"OsKeychain" \| "EncryptedFile" \| "Locked"` |
 | `unlock_credentials` | `invoke("unlock_credentials", { masterPassword })` | `string[]`: host ids whose saves waited for the unlock and are now written. Creates the encrypted file the first time. |
 | `credential_status` | `invoke("credential_status")` | `{ backend, vaultExists, parkedSaves }` |
@@ -262,6 +262,14 @@ rdpPassword? }`.
 holds a password of any kind (an SSH key passphrase alone does not count), and
 `delete_password` clears it. `saved_user_names` returns account names only, so
 the editor can show them; no password ever comes back.
+
+`delete_password` without `keepUserNames` (or with `false`) drops the host's
+whole entry, as it always has. With `keepUserNames: true` it removes only the
+secrets: `vncPassword`, `vencryptPass`, `sshPassphrase`, `rdpPassword`,
+`rdgPassword` and `sshPassword`. `vencryptUser`, `rdpUser`, `rdpDomain` and
+`sshUser` stay. When no user name or domain is left the entry is dropped. A
+store that cannot be read (locked) is an error, not a whole delete. The
+host editor's and the library's "Forget saved password" send `true`.
 
 `has_password`'s `protocol` narrows the question to "a credential this
 protocol could use": `"rdp"` asks for `rdpPassword`, `"vnc"` for

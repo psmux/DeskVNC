@@ -414,6 +414,42 @@ impl StoredCredentials {
             _ => false,
         }
     }
+
+    /// This blob with every secret taken out and the account names kept,
+    /// for "Forget saved password": the next connect asks for the password
+    /// and not for the user name too.
+    ///
+    /// Secrets are the VNC password, the VNC account password, the SSH key
+    /// passphrase, the RDP and RD Gateway passwords, the SSH password and a
+    /// saved credential's `secret`. Kept are the VNC account name, the RDP
+    /// user and domain and the SSH user. The literal is exhaustive on
+    /// purpose, the same as the dialog merge's: a field added to the store
+    /// breaks this line until somebody decides which side it is on.
+    ///
+    /// `None` when no account name is left either, so the caller drops the
+    /// entry rather than keep an empty one. The secrets taken out are wiped.
+    pub fn without_secrets(mut self) -> Option<Self> {
+        let named = |v: Option<String>| v.filter(|s| !s.is_empty());
+        let kept = StoredCredentials {
+            vnc_password: None,
+            vencrypt_user: named(self.vencrypt_user.take()),
+            vencrypt_pass: None,
+            ssh_passphrase: None,
+            rdp_user: named(self.rdp_user.take()),
+            rdp_domain: named(self.rdp_domain.take()),
+            rdp_password: None,
+            ssh_user: named(self.ssh_user.take()),
+            ssh_password: None,
+            rdg_password: None,
+            secret: None,
+        };
+        zeroize::Zeroize::zeroize(&mut self);
+        let any_name = kept.vencrypt_user.is_some()
+            || kept.rdp_user.is_some()
+            || kept.rdp_domain.is_some()
+            || kept.ssh_user.is_some();
+        any_name.then_some(kept)
+    }
 }
 
 /// `Some(trimmed)` for a value with content, `None` for empty or absent.
@@ -811,5 +847,76 @@ mod tests {
         let p: HostProfile = serde_json::from_str(json).unwrap();
         assert_eq!(p.protocol, "vnc");
         assert!(p.rdp_settings.is_none());
+    }
+
+    fn every_field() -> StoredCredentials {
+        StoredCredentials {
+            vnc_password: Some("vnc".into()),
+            vencrypt_user: Some("alex".into()),
+            vencrypt_pass: Some("vpass".into()),
+            ssh_passphrase: Some("phrase".into()),
+            rdp_user: Some("bob".into()),
+            rdp_domain: Some("CORP".into()),
+            rdp_password: Some("rpass".into()),
+            ssh_user: Some("ops".into()),
+            ssh_password: Some("spass".into()),
+            rdg_password: Some("gw".into()),
+            secret: Some("stray".into()),
+        }
+    }
+
+    #[test]
+    fn without_secrets_keeps_the_names_and_drops_every_secret() {
+        let kept = every_field().without_secrets().expect("names are left");
+        assert_eq!(kept.vencrypt_user.as_deref(), Some("alex"));
+        assert_eq!(kept.rdp_user.as_deref(), Some("bob"));
+        assert_eq!(kept.rdp_domain.as_deref(), Some("CORP"));
+        assert_eq!(kept.ssh_user.as_deref(), Some("ops"));
+        assert_eq!(kept.vnc_password, None);
+        assert_eq!(kept.vencrypt_pass, None);
+        assert_eq!(kept.ssh_passphrase, None);
+        assert_eq!(kept.rdp_password, None);
+        assert_eq!(kept.rdg_password, None);
+        assert_eq!(kept.ssh_password, None);
+        assert_eq!(kept.secret, None);
+        // Nothing secret survives in the serialized form either.
+        let json = serde_json::to_string(&kept).unwrap();
+        for secret in ["vnc", "vpass", "phrase", "rpass", "spass", "gw", "stray"] {
+            assert!(
+                !json.contains(&format!("\"{secret}\"")),
+                "{secret} left in {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_secrets_is_none_when_no_name_is_left() {
+        let only_secrets = StoredCredentials {
+            vnc_password: Some("vnc".into()),
+            ssh_passphrase: Some("phrase".into()),
+            ..Default::default()
+        };
+        assert!(only_secrets.without_secrets().is_none());
+        assert!(StoredCredentials::default().without_secrets().is_none());
+        // An empty name is not a name worth keeping an entry for.
+        let blank_name = StoredCredentials {
+            rdp_user: Some(String::new()),
+            rdp_password: Some(String::new()),
+            ..Default::default()
+        };
+        assert!(blank_name.without_secrets().is_none());
+    }
+
+    #[test]
+    fn without_secrets_keeps_a_lone_domain_or_name() {
+        let domain = StoredCredentials {
+            rdp_domain: Some("CORP".into()),
+            rdp_password: Some("p".into()),
+            ..Default::default()
+        };
+        let kept = domain.without_secrets().expect("the domain is kept");
+        assert_eq!(kept.rdp_domain.as_deref(), Some("CORP"));
+        assert_eq!(kept.rdp_password, None);
+        assert!(!kept.has_for(ProtocolKind::Rdp));
     }
 }

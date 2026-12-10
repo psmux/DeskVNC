@@ -61,6 +61,22 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 * The Files panel says plainly when it cannot reach SSH on the computer (or
   when the tunnel's server cannot), and what to check, in place of a bare
   connection error.
+### Fixed
+
+* There was no way to remove a host's saved password short of deleting the
+  host. The host editor now has Forget saved password under the password box
+  for a saved host that has one, on VNC, Remote Desktop, SSH and Boundary
+  hosts, and the library's right click menu has the same item. Both ask first
+  and say what goes: the host's own passwords (VNC, Remote Desktop and its
+  gateway, SSH, Boundary unattended) and any key passphrase. The user names
+  and the domain stay saved, so the next connection asks for the password
+  only. The key icon goes out at once. If the store cannot do it (a locked
+  encrypted file, say) the editor and the library say so instead of
+  pretending it worked.
+* A host that signs in with a saved credential is never changed by this: the
+  credential lives on its own and other hosts may use it. Such a host offers
+  Stop using the saved credential instead, in the editor and in the right
+  click menu, and the credential stays saved.
 
 ## [0.36.16] (2026-12-09)
 
