@@ -110,7 +110,22 @@ async fn main() -> Result<()> {
             let config = measure::Config::from_args(&args, "boundary", ticket)?;
             measure::run(config, async { Ok(stage::Stage::Local(offscreen)) }).await
         }
+        #[cfg(windows)]
+        Some("system-spawn") => {
+            // Prototype: as the DeskVNC service does, start a copy of this
+            // program as SYSTEM in a session (needs to run as SYSTEM).
+            let session: u32 = arg(&args, "--session").context("--session")?.parse()?;
+            let rest = arg(&args, "--args").context("--args")?;
+            let exe = std::env::current_exe()?;
+            let child = boundary_platform::system::spawn_in_session(session, &exe, &rest, &[])?;
+            std::mem::forget(child);
+            Ok(())
+        }
         Some("host") => {
+            #[cfg(windows)]
+            if flag(&args, "--follow") {
+                boundary_platform::system::follow_input_desktop();
+            }
             let synthetic = flag(&args, "--synthetic");
             let (w, h) = size(&args);
             let _ticket = if synthetic {
