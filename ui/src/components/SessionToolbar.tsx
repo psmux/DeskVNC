@@ -41,7 +41,6 @@ import {
   useChromeHidden,
   useWindowFullscreen,
 } from "../lib/fullscreen";
-import { t } from "../i18n";
 
 type Edge = "top" | "bottom" | "left" | "right";
 
