@@ -253,7 +253,10 @@ fn forget(
     if !keep_user_names {
         return credentials.delete(host_id);
     }
-    match credentials.load(host_id)?.and_then(StoredCredentials::without_secrets) {
+    match credentials
+        .load(host_id)?
+        .and_then(StoredCredentials::without_secrets)
+    {
         Some(names) => credentials.save(host_id, &names),
         None => credentials.delete(host_id),
     }
@@ -516,7 +519,9 @@ mod tests {
     fn forgetting_drops_an_entry_with_no_name_left() {
         let (_dir, store) = open_store();
         let host = "host-a";
-        store.save(host, &sent(r#"{"vncPassword":"v","sshPassphrase":"k"}"#)).unwrap();
+        store
+            .save(host, &sent(r#"{"vncPassword":"v","sshPassphrase":"k"}"#))
+            .unwrap();
         forget(&store, host, true).unwrap();
         assert!(store.load(host).unwrap().is_none());
         // Nothing saved at all is not an error.
@@ -527,7 +532,9 @@ mod tests {
     fn forgetting_without_the_option_still_drops_everything() {
         let (_dir, store) = open_store();
         let host = "host-b";
-        store.save(host, &sent(r#"{"rdpUser":"bob","rdpPassword":"rp"}"#)).unwrap();
+        store
+            .save(host, &sent(r#"{"rdpUser":"bob","rdpPassword":"rp"}"#))
+            .unwrap();
         forget(&store, host, false).unwrap();
         assert!(store.load(host).unwrap().is_none());
     }
