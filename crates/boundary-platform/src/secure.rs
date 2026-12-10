@@ -43,15 +43,16 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, IsWellKnownSid, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER, TokenUser, WinLocalSystemSid,
+    GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerSessionId,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
@@ -114,25 +115,61 @@ fn process_image(pid: u32) -> Option<PathBuf> {
     (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize])))
 }
 
-/// Whether the process at the other end of a pipe can be trusted as the
-/// SYSTEM copy: in this session, and not a program of the person's own
-/// account. Its token is out of the person's reach unless it is theirs; if
-/// it can be read, it must be SYSTEM's.
-fn trusted_server(pid: u32) -> bool {
-    if process_session(pid) != system::own_session() {
+/// Whether the other end of a pipe can be trusted as the SYSTEM copy: it is
+/// served from this session, and the pipe belongs to the system account.
+///
+/// The app in the tray usually runs without administrator rights, and then
+/// Windows lets it neither open the SYSTEM copy's process nor ask which
+/// session that process is in, so the pipe itself is asked. Its owner is set
+/// by whoever makes it, and only a program running as the system account
+/// can make the system account the owner (see [`pipe_security`]): a program
+/// of the person's own account that made a pipe of this name first would
+/// own it itself.
+fn trusted_pipe(pipe: HANDLE) -> bool {
+    let mut session = 0u32;
+    // SAFETY: an open pipe and a valid out pointer.
+    if unsafe { GetNamedPipeServerSessionId(pipe, &mut session) } == 0
+        || Some(session) != system::own_session()
+    {
         return false;
     }
-    let Some(process) = open_process(pid) else {
-        return false;
+    owned_by_system(pipe)
+}
+
+/// Whether a kernel object's owner is the system account.
+fn owned_by_system(handle: HANDLE) -> bool {
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: valid out pointers; the descriptor is freed below.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
     };
-    let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: a valid out pointer; closed below.
-    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
-        // Refused: a process of another account, here SYSTEM's.
-        return true;
+    if status != 0 {
+        return false;
     }
-    let token = Owned(token);
-    is_system_token(token.0)
+    // SAFETY: `owner` points into `descriptor`, which is still allocated.
+    let system = !owner.is_null() && unsafe { IsWellKnownSid(owner, WinLocalSystemSid) } != 0;
+    // SAFETY: allocated by GetSecurityInfo.
+    unsafe {
+        LocalFree(descriptor);
+    }
+    system
+}
+
+/// The security descriptor of the SYSTEM copy's pipe, in SDDL: owned by the
+/// system account, which is what the app in the tray checks; SYSTEM and the
+/// person signed in (`sid`) may read and write; nobody else may open it.
+fn pipe_security(sid: &str) -> String {
+    format!("O:SYD:P(A;;GA;;;SY)(A;;GRGW;;;{sid})")
 }
 
 /// The integrity level of a token, as the last part of its label: 0x2000
@@ -223,34 +260,6 @@ fn foreground_above(level: u32) -> bool {
 /// because an elevated window has the foreground.
 pub(crate) fn input_blocked() -> bool {
     foreground_above(own_integrity())
-}
-
-/// Whether a token is LocalSystem's.
-fn is_system_token(token: HANDLE) -> bool {
-    let mut needed = 0u32;
-    // SAFETY: asking for the size only.
-    unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed) };
-    if needed == 0 {
-        return false;
-    }
-    let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
-    // SAFETY: the buffer holds `needed` bytes, aligned for TOKEN_USER.
-    let ok = unsafe {
-        GetTokenInformation(
-            token,
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            needed,
-            &mut needed,
-        )
-    };
-    if ok == 0 {
-        return false;
-    }
-    // SAFETY: filled in above; the SID it points to is inside `buffer`.
-    let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
-    // SAFETY: a valid SID from the token.
-    unsafe { IsWellKnownSid(user.User.Sid, WinLocalSystemSid) != 0 }
 }
 
 /// The SID of the person signed in to `session`, as text. Only SYSTEM may
@@ -344,8 +353,7 @@ pub fn serve() -> Result<()> {
     system::follow_input_desktop();
     let session = system::own_session().context("Cannot tell which session this is")?;
     let sid = session_user_sid(session)?;
-    // SYSTEM and the person signed in: read and write. Nobody else.
-    let sddl = wide(&format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})"));
+    let sddl = wide(&pipe_security(&sid));
     let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     // SAFETY: a NUL terminated string; the descriptor is freed at the end.
     ensure!(
@@ -693,18 +701,107 @@ fn connect() -> Result<Link> {
         .write(true)
         .open(pipe_name(session))
         .context("DeskVNC Support's service is not serving the secure desktop")?;
-    let mut pid = 0u32;
-    // SAFETY: an open pipe and a valid out pointer.
     ensure!(
-        unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle() as HANDLE, &mut pid) } != 0,
-        "Cannot tell who serves the secure desktop"
-    );
-    ensure!(
-        trusted_server(pid),
+        trusted_pipe(pipe.as_raw_handle() as HANDLE),
         "The secure desktop pipe is not served by DeskVNC Support's service"
     );
     Ok(Link {
         reader: BufReader::with_capacity(PIPE_BUFFER as usize, pipe.try_clone()?),
         writer: BufWriter::with_capacity(64 * 1024, pipe),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::ERROR_INVALID_OWNER;
+
+    fn pipe(name: &str, sddl: Option<&str>) -> std::io::Result<File> {
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        if let Some(sddl) = sddl {
+            let sddl = wide(sddl);
+            // SAFETY: a NUL terminated string; freed below.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+        }
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let name = wide(name);
+        // SAFETY: the name and attributes outlive the call.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                4096,
+                4096,
+                0,
+                &attributes,
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        if !descriptor.is_null() {
+            // SAFETY: allocated above.
+            unsafe {
+                LocalFree(descriptor);
+            }
+        }
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(error);
+        }
+        Ok(file(handle))
+    }
+
+    fn name(what: &str) -> String {
+        format!(r"\\.\pipe\boundary-test-{what}-{}", std::process::id())
+    }
+
+    #[test]
+    fn a_pipe_made_by_this_account_is_not_taken_for_the_system_copy() {
+        let name = name("posing");
+        let _server = pipe(&name, None).unwrap();
+        let client = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+            .unwrap();
+        let handle = client.as_raw_handle() as HANDLE;
+        let mut session = u32::MAX;
+        // SAFETY: an open pipe and a valid out pointer.
+        assert_ne!(
+            unsafe { GetNamedPipeServerSessionId(handle, &mut session) },
+            0,
+            "the server's session can be read from the pipe at any integrity level"
+        );
+        assert_eq!(Some(session), system::own_session());
+        if own_integrity() < 0x4000 {
+            assert!(!owned_by_system(handle));
+            assert!(!trusted_pipe(handle));
+        }
+    }
+
+    #[test]
+    fn only_the_system_account_can_make_the_pipe_its_own() {
+        let name = name("owner");
+        let made = pipe(&name, Some(&pipe_security("WD")));
+        if own_integrity() >= 0x4000 {
+            assert!(made.is_ok());
+        } else {
+            assert_eq!(
+                made.err().and_then(|e| e.raw_os_error()),
+                Some(ERROR_INVALID_OWNER as i32)
+            );
+        }
+    }
 }

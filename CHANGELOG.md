@@ -154,6 +154,12 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ### Fixed
 
+* A UAC prompt reached a Boundary helper only when the app in the tray ran
+  as administrator. Without administrator rights the app could not open the
+  service's SYSTEM copy to check it, took it for an impostor, held the last
+  picture and refused every key. It now checks the pipe instead: served from
+  this session and owned by the system account, which only the SYSTEM copy
+  can make it.
 * A still Boundary screen kept sending video. With Task Manager open on an
   idle Windows desktop the host sent a picture and dozens of settle tiles
   every two seconds, and the helper saw the screen flicker. Only cells whose
