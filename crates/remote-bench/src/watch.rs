@@ -4,7 +4,7 @@
 //! picture's mean brightness, a coarse hash, and the stage's frame code when
 //! one shows. It also sends keys and saves pictures asked for through a file.
 //!
-//! remote-bench watch --target <ticket>|@file [--secs 60] [--cmd path]
+//! remote-bench watch --target <ticket>|<12 digit code>|@file [--secs 60] [--cmd path]
 //! remote-bench genvideo --size 1920x1080 --frames 1800 > frames.rgba
 //!
 //! A line per update reads
@@ -84,6 +84,10 @@ pub async fn watch(args: &[String]) -> Result<()> {
             .context("no INVITATION line")?
             .trim()
             .to_owned();
+    }
+    // A short code, as DeskVNC Support shows, from the shared code service.
+    if let Ok(code) = boundary_codes::normalize_code(&target) {
+        target = boundary_codes::Client::new("")?.resolve(&code).await?;
     }
     let secs: u64 = arg(args, "--secs")
         .and_then(|s| s.parse().ok())
