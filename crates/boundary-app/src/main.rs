@@ -406,6 +406,9 @@ struct App {
     focused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The copy buttons, and what the last press of one did.
     copier: copy::Copier,
+    /// Whether the lock screen is to be watched, for handing unattended
+    /// access over to the copy there (see [`wake::watch_checks`]).
+    lock_checks: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -448,7 +451,21 @@ impl App {
             .and_then(|dir| std::fs::read_to_string(dir.join("helper-name.txt")).ok())
             .map(|n| n.trim().to_owned())
             .unwrap_or_default();
+        // macOS has no event for a permission granted in System Settings,
+        // and the lock screen has none for handing back the ID. They are
+        // asked here once a second, and the window draws only when an answer
+        // changes, rather than drawing every second to ask itself.
+        let lock_checks = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wanted = lock_checks.clone();
+        wake::watch_checks(cc.egui_ctx.clone(), Duration::from_secs(1), move || {
+            (
+                boundary_platform::screen_permission(),
+                boundary_platform::input_permission(),
+                wanted.load(std::sync::atomic::Ordering::Relaxed) && unattended::screen_locked(),
+            )
+        });
         Self {
+            lock_checks,
             codes: codes::Codes::default(),
             session: None,
             hosting: false,
@@ -631,17 +648,18 @@ impl App {
     }
     /// What the window has going on, for how often it draws.
     fn load(&self) -> wake::Load {
+        // A shared screen, here or through unattended access, needs no timer:
+        // its sessions' events wake the window as they come. The checks with
+        // no event of their own are watched off this thread (see `new`).
         let session = self.session.is_some() && !self.connected;
         wake::Load {
-            connected: self.connected,
+            viewing: self.connected && !self.hosting,
             connecting: session && !self.hosting,
-            waiting: session && self.hosting,
             codes: self.codes.busy(),
-            helpers: !self.unattended.active.is_empty(),
-            // macOS has no event for a permission being granted in System
-            // Settings, and the lock screen has none for handing back the ID.
-            checks: !(self.screen_permission && self.input_permission)
-                || self.unattended.needs_checks(),
+            expires_in: self
+                .expires
+                .filter(|_| session && self.hosting)
+                .map(|at| at.saturating_duration_since(Instant::now())),
         }
     }
     fn poll(&mut self, ctx: &egui::Context) {
@@ -1469,6 +1487,10 @@ impl eframe::App for App {
         if self.hide_frames > 0 {
             ctx.request_repaint();
         }
+        self.lock_checks.store(
+            self.unattended.needs_checks(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         wake::schedule(ctx, self.load());
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

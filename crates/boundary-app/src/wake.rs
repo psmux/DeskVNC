@@ -5,8 +5,17 @@
 //! so a window that redraws ten times a second with nothing on it keeps a
 //! quarter of a core busy. The window therefore draws when something happens
 //! (input, an event from a session or the listener, a new remote frame), and
-//! keeps a timer only while a session or a request is under way, or while a
-//! check that has no event behind it is due.
+//! keeps a timer only while it shows something that changes with no event
+//! behind it: another computer's screen, a connection or a code request
+//! under way, or the minutes left on a code.
+//!
+//! A redraw is not free for a helper watching this computer either. Windows
+//! reports the whole window as drawn each time it is presented, changed or
+//! not. On a laptop where this window covered half the screen it redrew once
+//! a second while idle and ten times a second while a helper was connected,
+//! and the host sent each as motion. Checks with no event of their own (the
+//! lock screen, a macOS permission) therefore run off the window's thread
+//! and wake it only when their answer changes ([`watch_checks`]).
 
 use eframe::egui;
 use std::time::Duration;
@@ -15,31 +24,61 @@ use tokio::sync::{mpsc, watch};
 /// What the app is doing, for how often it has to look again.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Load {
-    /// Connected to a helper, or helping, so pictures and timings change.
-    pub connected: bool,
+    /// Showing another computer's screen, as its helper.
+    pub viewing: bool,
     /// Connecting to another computer as its helper.
     pub connecting: bool,
-    /// Showing a code and waiting for a helper to use it.
-    pub waiting: bool,
     /// A code being registered or looked up.
     pub codes: bool,
-    /// Helpers connected through unattended access.
-    pub helpers: bool,
-    /// A check with nothing to wake the window when its answer changes,
-    /// such as a macOS permission or the lock screen handing back the ID.
-    pub checks: bool,
+    /// How long the code or invitation on show is good for, while one is.
+    pub expires_in: Option<Duration>,
 }
 
 /// How long the window may wait before drawing again when nothing wakes
 /// it, or `None` to wait for the next event however long that is.
 pub fn interval(load: Load) -> Option<Duration> {
-    if load.connected || load.connecting || load.codes || load.helpers {
+    if load.viewing || load.connecting || load.codes {
         Some(Duration::from_millis(100))
-    } else if load.waiting || load.checks {
-        Some(Duration::from_secs(1))
     } else {
-        None
+        load.expires_in.and_then(next_minute)
     }
+}
+
+/// How long until the minutes left, rounded up as the window shows them,
+/// go down by one, or `None` once they are gone.
+fn next_minute(left: Duration) -> Option<Duration> {
+    if left.is_zero() {
+        return None;
+    }
+    let minute = Duration::from_secs(60);
+    let shown = left.as_secs().div_ceil(60).max(1) as u32;
+    // Just past the change, so the frame then shows the new number.
+    let change = left.saturating_sub(minute * (shown - 1));
+    Some((change + Duration::from_millis(50)).min(minute))
+}
+
+/// Ask `probe` every `every` on a thread of its own, and wake the window
+/// when its answer changes, and once more a little later for the checks in
+/// the window that run at most once a second.
+pub fn watch_checks<T: PartialEq + Send + 'static>(
+    ctx: egui::Context,
+    every: Duration,
+    probe: impl Fn() -> T + Send + 'static,
+) {
+    let _ = std::thread::Builder::new()
+        .name("window-checks".into())
+        .spawn(move || {
+            let mut last = probe();
+            loop {
+                std::thread::sleep(every);
+                let now = probe();
+                if now != last {
+                    last = now;
+                    ctx.request_repaint();
+                    ctx.request_repaint_after(every + Duration::from_millis(100));
+                }
+            }
+        });
 }
 
 /// Ask for the next frame by what `load` needs. Called once per pass.
@@ -112,10 +151,10 @@ mod tests {
     }
 
     #[test]
-    fn sessions_and_requests_keep_the_window_current() {
+    fn a_screen_or_a_request_keeps_the_window_current() {
         for load in [
             Load {
-                connected: true,
+                viewing: true,
                 ..Load::default()
             },
             Load {
@@ -126,27 +165,47 @@ mod tests {
                 codes: true,
                 ..Load::default()
             },
-            Load {
-                helpers: true,
-                ..Load::default()
-            },
         ] {
             assert!(near(delay(load), Duration::from_millis(100)), "{load:?}");
         }
     }
 
+    /// A code on show draws again when its minutes go down, not every
+    /// second.
     #[test]
-    fn waiting_and_checks_look_once_a_second() {
+    fn a_code_draws_again_when_its_minutes_go_down() {
+        let secs = Duration::from_secs;
         let waiting = Load {
-            waiting: true,
+            expires_in: Some(secs(570)),
             ..Load::default()
         };
-        let checks = Load {
-            checks: true,
-            ..Load::default()
-        };
-        assert!(near(delay(waiting), Duration::from_secs(1)));
-        assert!(near(delay(checks), Duration::from_secs(1)));
+        // Nine and a half minutes shows "10 minutes" for 30 seconds more.
+        assert!(near(delay(waiting), secs(30) + Duration::from_millis(50)));
+        assert_eq!(next_minute(secs(600)), Some(secs(60)));
+        assert_eq!(next_minute(secs(61)), Some(Duration::from_millis(1050)));
+        assert_eq!(
+            next_minute(Duration::from_millis(500)),
+            Some(Duration::from_millis(550))
+        );
+        assert_eq!(next_minute(Duration::ZERO), None);
+    }
+
+    #[test]
+    fn a_check_wakes_the_window_only_when_its_answer_changes() {
+        let (ctx, wakes) = counted();
+        let answer = Arc::new(AtomicUsize::new(0));
+        let probe = answer.clone();
+        watch_checks(ctx, Duration::from_millis(10), move || {
+            probe.load(Ordering::Relaxed)
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        answer.store(1, Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        while wakes.load(Ordering::Relaxed) == 0 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(wakes.load(Ordering::Relaxed) >= 1);
     }
 
     fn counted() -> (egui::Context, Arc<AtomicUsize>) {
