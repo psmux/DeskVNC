@@ -889,7 +889,9 @@ mod tests {
         assert_eq!(kept.secret, None);
         // Nothing secret survives in the serialized form either.
         let json = serde_json::to_string(&kept).unwrap();
-        for secret in ["vnc", "vpass", "phrase", "rpass", "spass", "gw", "fpass", "stray"] {
+        for secret in [
+            "vnc", "vpass", "phrase", "rpass", "spass", "gw", "fpass", "stray",
+        ] {
             assert!(
                 !json.contains(&format!("\"{secret}\"")),
                 "{secret} left in {json}"

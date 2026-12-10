@@ -3869,6 +3869,10 @@ mod capture_thread_tests {
                     encoders_tx,
                     opened_tx,
                     Arc::new(Mutex::new(Some(Vec::new()))),
+                    Switch::new(
+                        watch::channel(DesktopKind::Normal).0,
+                        Arc::new(AtomicBool::new(false)),
+                    ),
                     None,
                     InputWatch::new(watch::channel(None).0),
                     cancel,
@@ -3947,6 +3951,10 @@ mod capture_thread_tests {
             encoders_tx,
             opened_tx,
             Arc::new(Mutex::new(Some(Vec::new()))),
+            Switch::new(
+                watch::channel(DesktopKind::Normal).0,
+                Arc::new(AtomicBool::new(false)),
+            ),
             None,
             InputWatch::new(watch::channel(None).0),
             CancellationToken::new(),
