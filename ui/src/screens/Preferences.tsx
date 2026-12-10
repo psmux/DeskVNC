@@ -23,6 +23,7 @@ import {
   PREF_COMPACT_AGENT_ROW,
   PREF_HIDE_AGENT_STATUS,
   PREF_HIDE_TOOLBAR,
+  PREF_BOUNDARY_SOUND,
   PREF_MATCH_LOCAL_LAYOUT,
   PREF_NATURAL_SCROLL,
   PREF_ZOOM_LOCKED,
@@ -250,6 +251,7 @@ export function Preferences({
   const [strictTofu, setStrictTofu] = usePref("strictTofu", true);
   const [mdnsEnabled, setMdnsEnabled] = usePref("mdnsEnabled", true);
   const [hideToolbar, setHideToolbar] = usePref(PREF_HIDE_TOOLBAR, false);
+  const [boundarySoundDefault, setBoundarySoundDefault] = usePref(PREF_BOUNDARY_SOUND, false);
   const [zoomLocked, setZoomLocked] = usePref(PREF_ZOOM_LOCKED, false);
   const [edgePan, setEdgePan] = usePref(PREF_EDGE_PAN, true);
   const [hideAgentStatus, setHideAgentStatus] = usePref(PREF_HIDE_AGENT_STATUS, false);
@@ -521,6 +523,12 @@ export function Preferences({
                   description={t("Leave nothing on top of the remote desktop. Everything the toolbar does stays available from the View and Session menus, which show what each session is set to.")}
                   value={hideToolbar}
                   onChange={setHideToolbar}
+                />
+                <Toggle
+                  label={t("Play sound from support sessions")}
+                  description={t("Every support session starts muted, and while it is muted the other computer sends no sound at all. With this on, sound starts as soon as that computer offers it. Mute or unmute any session from its toolbar.")}
+                  value={boundarySoundDefault}
+                  onChange={setBoundarySoundDefault}
                 />
                 <Toggle
                   label={t("Lock zoom")}

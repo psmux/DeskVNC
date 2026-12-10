@@ -264,6 +264,11 @@ pub enum Message {
         /// An older host leaves it out, and an older helper ignores it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         computer: Option<String>,
+        /// Present only from a host that can send sound: whether the person
+        /// there lets the helper hear it right now. An older host leaves it
+        /// out, and an older helper ignores it and never asks for sound.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<bool>,
     },
     Denied,
     Control(bool),
@@ -336,6 +341,14 @@ pub enum Message {
     /// its input is not reaching the computer. Sent only to a helper that
     /// declared `notices`.
     Notice(HostNotice),
+    /// The helper starts or stops listening to the computer's sound. Sent
+    /// only to a host whose grant said it sends sound. A host that reads it
+    /// also stamps its video with the clock sound is stamped with
+    /// (`crate::video`), which only a helper that sends this can read.
+    Listen(bool),
+    /// The person changed whether the helper may hear the computer. Sent
+    /// only to a helper that has sent [`Message::Listen`].
+    Sound(bool),
 }
 pub async fn write<T: Serialize>(stream: &mut SendStream, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
@@ -653,6 +666,7 @@ mod tests {
                     read: true,
                 }),
                 computer: Some("Front Desk".into()),
+                audio: Some(true),
             },
         ] {
             let bytes = serde_json::to_vec(&message).unwrap();
@@ -734,13 +748,14 @@ mod tests {
             tools,
             clipboard,
             computer,
+            audio,
         } = serde_json::from_slice(&old).unwrap()
         else {
             panic!("not a grant");
         };
         assert_eq!(
-            (control, tools, clipboard, computer),
-            (true, Some(false), None, None)
+            (control, tools, clipboard, computer, audio),
+            (true, Some(false), None, None, None)
         );
         // A grant to a helper that did not ask about clipboard is written
         // exactly as an older host wrote it, and one with rights is still
@@ -750,6 +765,7 @@ mod tests {
             tools: Some(false),
             clipboard: None,
             computer: None,
+            audio: None,
         })
         .unwrap();
         assert_eq!(plain, old);
@@ -761,6 +777,7 @@ mod tests {
                 read: true,
             }),
             computer: Some("Front Desk".into()),
+            audio: Some(false),
         })
         .unwrap();
         assert!(matches!(
@@ -886,6 +903,39 @@ mod tests {
             expires: now() + 60,
         };
         assert!(validate_hello(hello, &invite).unwrap().notices);
+    }
+
+    #[test]
+    fn sound_is_offered_without_breaking_older_peers() {
+        for message in [Message::Listen(true), Message::Sound(false)] {
+            let bytes = serde_json::to_vec(&message).unwrap();
+            let back: Message = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(serde_json::to_vec(&back).unwrap(), bytes);
+        }
+        // A grant that offers sound is still read by an older helper, which
+        // never asks for it.
+        let grant = serde_json::to_vec(&Message::Granted {
+            control: true,
+            tools: None,
+            clipboard: None,
+            computer: None,
+            audio: Some(true),
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice(&grant).unwrap(),
+            before_clipboard::Message::Granted { control: true, .. }
+        ));
+        // A host with no sound writes exactly what it did before.
+        let plain = serde_json::to_string(&Message::Granted {
+            control: false,
+            tools: None,
+            clipboard: None,
+            computer: None,
+            audio: None,
+        })
+        .unwrap();
+        assert!(!plain.contains("audio"), "{plain}");
     }
 
     #[test]

@@ -41,6 +41,9 @@ fn main() -> eframe::Result {
     }
     let background = flag("--background");
     boundary_platform::set_app_id(APP_ID);
+    // Sessions this app hosts can send sound, once a helper unmutes it.
+    #[cfg(any(windows, target_os = "macos"))]
+    boundary_audio::install_capture();
     // A copy started at sign in steps aside for one already running. Two
     // copies would listen as the same machine ID and keep pushing each other
     // off the relay, so neither could be reached. A copy that is quitting
@@ -1217,6 +1220,9 @@ impl App {
                     .on_hover_text(SHARE_AGAIN_HOVER)
                     .clicked();
             }
+            if let Some(session) = &self.session {
+                sound(ui, session);
+            }
             if self.tools_offered || self.clipboard_offered {
                 activity(ui, &self.activity);
             }
@@ -1816,6 +1822,27 @@ fn status_line(
 }
 /// What a helper's tools did, and the clipboard text that went either way
 /// (its length only), newest last, so the person at the computer can see it.
+/// What the person reads while the helper hears this computer.
+pub(crate) const HEARING: &str = "The helper hears the sound this computer plays.";
+/// The button that stops it for the rest of the session.
+pub(crate) const STOP_SOUND: &str = "Stop sound";
+/// The tick that lets the helper hear this computer. On, since the screen
+/// is already shared; sound goes only while the helper also unmutes it,
+/// and every helper starts muted.
+const LET_HEAR: &str = "Let the helper hear this computer's sound when they unmute it";
+
+/// Sound in the sharing panel: whether the helper may hear this computer,
+/// and a plain line while they do.
+fn sound(ui: &mut egui::Ui, session: &boundary_session::Session) {
+    let mut allowed = session.sound_allowed();
+    if ui.checkbox(&mut allowed, LET_HEAR).changed() {
+        session.set_sound_allowed(allowed);
+    }
+    if *session.sound_sending().borrow() {
+        theme::small(ui, HEARING);
+    }
+}
+
 pub(crate) fn activity(ui: &mut egui::Ui, lines: &[String]) {
     if lines.is_empty() {
         return;

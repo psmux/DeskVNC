@@ -2128,6 +2128,8 @@ function SessionView({
           state={st}
           stats={session.stats}
           boundaryRoute={session.boundaryRoute}
+          boundarySound={session.boundarySound}
+          onBoundarySound={session.setBoundarySound}
           scalingMode={scalingMode}
           zoom={zoom}
           quality={quality}
