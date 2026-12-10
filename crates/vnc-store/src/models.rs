@@ -420,9 +420,10 @@ impl StoredCredentials {
     /// and not for the user name too.
     ///
     /// Secrets are the VNC password, the VNC account password, the SSH key
-    /// passphrase, the RDP and RD Gateway passwords, the SSH password and a
-    /// saved credential's `secret`. Kept are the VNC account name, the RDP
-    /// user and domain and the SSH user. The literal is exhaustive on
+    /// passphrase, the RDP and RD Gateway passwords, the SSH password, the
+    /// file transfer (SFTP) password and a saved credential's `secret`. Kept
+    /// are the VNC account name, the RDP user and domain, the SSH user and
+    /// the file transfer user. The literal is exhaustive on
     /// purpose, the same as the dialog merge's: a field added to the store
     /// breaks this line until somebody decides which side it is on.
     ///
@@ -441,13 +442,16 @@ impl StoredCredentials {
             ssh_user: named(self.ssh_user.take()),
             ssh_password: None,
             rdg_password: None,
+            sftp_user: named(self.sftp_user.take()),
+            sftp_password: None,
             secret: None,
         };
         zeroize::Zeroize::zeroize(&mut self);
         let any_name = kept.vencrypt_user.is_some()
             || kept.rdp_user.is_some()
             || kept.rdp_domain.is_some()
-            || kept.ssh_user.is_some();
+            || kept.ssh_user.is_some()
+            || kept.sftp_user.is_some();
         any_name.then_some(kept)
     }
 }
@@ -861,6 +865,8 @@ mod tests {
             ssh_user: Some("ops".into()),
             ssh_password: Some("spass".into()),
             rdg_password: Some("gw".into()),
+            sftp_user: Some("files".into()),
+            sftp_password: Some("fpass".into()),
             secret: Some("stray".into()),
         }
     }
@@ -872,6 +878,8 @@ mod tests {
         assert_eq!(kept.rdp_user.as_deref(), Some("bob"));
         assert_eq!(kept.rdp_domain.as_deref(), Some("CORP"));
         assert_eq!(kept.ssh_user.as_deref(), Some("ops"));
+        assert_eq!(kept.sftp_user.as_deref(), Some("files"));
+        assert_eq!(kept.sftp_password, None);
         assert_eq!(kept.vnc_password, None);
         assert_eq!(kept.vencrypt_pass, None);
         assert_eq!(kept.ssh_passphrase, None);
@@ -881,7 +889,7 @@ mod tests {
         assert_eq!(kept.secret, None);
         // Nothing secret survives in the serialized form either.
         let json = serde_json::to_string(&kept).unwrap();
-        for secret in ["vnc", "vpass", "phrase", "rpass", "spass", "gw", "stray"] {
+        for secret in ["vnc", "vpass", "phrase", "rpass", "spass", "gw", "fpass", "stray"] {
             assert!(
                 !json.contains(&format!("\"{secret}\"")),
                 "{secret} left in {json}"

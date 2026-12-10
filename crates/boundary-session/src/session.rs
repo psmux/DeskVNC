@@ -1853,7 +1853,7 @@ fn desktop_loop<F>(
     encoders: oneshot::Sender<Option<VideoEncoders>>,
     opened: oneshot::Sender<(bool, bool)>,
     changes: Changes,
-    mut switch: Switch,
+    switch: Switch,
     clipboard: Option<ClipboardLink>,
     mut input_watch: InputWatch,
     cancel: CancellationToken,
