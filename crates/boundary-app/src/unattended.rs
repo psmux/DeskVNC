@@ -1683,10 +1683,8 @@ mod tests {
         let id = boundary_session::unattended::SecretKey::generate()
             .public()
             .to_string();
-        let mut access = Access {
-            enabled: true,
-            ..Access::default()
-        };
+        let mut access = Access::default();
+        access.enabled = true;
         // Paired while tools were still off.
         access.trust(&id, "Sam", true).unwrap();
         access.save(&path).unwrap();

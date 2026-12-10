@@ -81,10 +81,8 @@ async fn a_helper_with_the_password_is_paired_with_the_list_and_comes_back_witho
         let helper = SecretKey::generate();
         let id = helper.public().to_string();
         let access_path = dir.join("access.json");
-        let mut access = Access {
-            enabled: true,
-            ..Access::default()
-        };
+        let mut access = Access::default();
+        access.enabled = true;
         access.set_password(Some("correct horse battery")).unwrap();
         let mut list = Permissions::password_default();
         list.sound = false;
@@ -175,10 +173,8 @@ async fn the_system_account_runs_tools_at_the_sign_in_screen_only_with_the_admin
         let id = friend.public().to_string();
         let barred = SecretKey::generate();
         let access_path = dir.join("access.json");
-        let mut access = Access {
-            enabled: true,
-            ..Access::default()
-        };
+        let mut access = Access::default();
+        access.enabled = true;
         access.computer.system_tools = true;
         let mut all = Permissions::select_all();
         all.system_tools = true;
