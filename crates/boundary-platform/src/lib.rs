@@ -77,15 +77,6 @@ pub mod video;
 #[cfg(target_os = "macos")]
 mod vt;
 
-/// Attach this thread to the desktop with the input, where that matters.
-/// True when it moved to another one just now.
-fn on_input_desktop() -> bool {
-    #[cfg(windows)]
-    return system::on_input_desktop();
-    #[cfg(not(windows))]
-    false
-}
-
 #[derive(Clone)]
 pub struct Display {
     pub id: u32,
@@ -500,10 +491,6 @@ impl Capturer {
                 }]
             } else {
                 damage
-            };
-            let Some((frame, damage)) = changed else {
-                self.damage = Some(Vec::new());
-                return Ok(None);
             };
             if frame.width > self.max.0 || frame.height > self.max.1 {
                 // The GPU could not shrink it.
@@ -1024,8 +1011,8 @@ impl NativeDesktop {
     /// Follow the input desktop where this copy does, and start capturing
     /// the one it moved to afresh.
     fn follow(&mut self) {
-        if on_input_desktop() {
-            #[cfg(windows)]
+        #[cfg(windows)]
+        if system::on_input_desktop() {
             self.screen.desktop_moved();
         }
     }
