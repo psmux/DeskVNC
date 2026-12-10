@@ -1129,7 +1129,7 @@ where
     let input_permission = worker.control.clone();
     let (input_tx, input_rx) = mpsc::channel(128);
     let (screen_tx, screen_rx) = watch::channel(None::<Arc<Frame>>);
-    let (shown_tx, shown_rx) = watch::channel(0u64);
+    let (shown_tx, shown_rx) = watch::channel((0u64, Instant::now()));
     let (refresh_tx, refresh_rx) = watch::channel(0u64);
     let (encoders_tx, encoders_rx) = oneshot::channel();
     let (opened_tx, opened_rx) = oneshot::channel();
@@ -1285,9 +1285,12 @@ where
                     refresh_tx.send_modify(|n| *n += 1);
                 }
                 Message::Shown(seq) if screens.acknowledged() => {
-                    shown_tx.send_if_modified(|shown| {
+                    shown_tx.send_if_modified(|(shown, at)| {
                         let newer = seq > *shown;
-                        *shown = (*shown).max(seq);
+                        if newer {
+                            *shown = seq;
+                            *at = Instant::now();
+                        }
                         newer
                     });
                 }
@@ -2061,12 +2064,18 @@ const MIN_BYTES_IN_FLIGHT: u64 = 128 * 1024;
 /// answered in that time was not going to be.
 const ACK_DEADLINE: Duration = SCREEN_DEADLINE;
 
+/// The last update the helper said it had shown, and when that came in.
+/// The time is taken as the answer is read: the sender looks at answers
+/// only when it next has a screen, and timing them then made a 1 ms round
+/// trip over loopback read as 500 ms on a screen changing twice a second.
+type Answered = (u64, Instant);
+
 /// Wait for the helper to say it has shown more. `since` is when it last
 /// said anything about what is on its way ([`Pace::unanswered_since`]).
 /// False when the session is ending; an error once it has been silent for
 /// [`ACK_DEADLINE`], which ends the session as a lost link, so the helper
 /// connects again and starts from a whole screen.
-async fn answer(shown: &mut watch::Receiver<u64>, since: Option<Instant>) -> Result<bool> {
+async fn answer(shown: &mut watch::Receiver<Answered>, since: Option<Instant>) -> Result<bool> {
     let deadline = since.map_or_else(
         || tokio::time::Instant::now() + ACK_DEADLINE,
         |since| tokio::time::Instant::from_std(since + ACK_DEADLINE),
@@ -2492,7 +2501,7 @@ fn link_fast(connection: &Connection) -> bool {
 async fn send_updates(
     connection: &Connection,
     mut screens: watch::Receiver<Option<Arc<Frame>>>,
-    mut shown: watch::Receiver<u64>,
+    mut shown: watch::Receiver<Answered>,
     changes: &Mutex<Option<Vec<Rect>>>,
     video: Option<VideoSetup>,
 ) -> Result<()> {
@@ -2515,7 +2524,8 @@ async fn send_updates(
     let mut next_video = tokio::time::Instant::now();
     loop {
         loop {
-            pace.on_ack(*shown.borrow_and_update(), Instant::now());
+            let (acked, at) = *shown.borrow_and_update();
+            pace.on_ack(acked, at);
             let most = if coder.as_ref().is_some_and(|c| c.policy.on_video()) {
                 MAX_VIDEO_IN_FLIGHT
             } else {
@@ -3491,17 +3501,17 @@ mod answer_tests {
     /// in time is waited for.
     #[tokio::test(start_paused = true)]
     async fn a_helper_that_stops_answering_is_given_up_on() {
-        let (tx, mut rx) = watch::channel(0u64);
+        let (tx, mut rx) = watch::channel((0u64, Instant::now()));
         let since = tokio::time::Instant::now().into_std();
         let answered = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            tx.send_replace(5);
+            tx.send_replace((5, Instant::now()));
             // Kept open, so only the silence can end the next wait.
             tokio::time::sleep(Duration::from_secs(3600)).await;
             drop(tx);
         });
         assert!(answer(&mut rx, Some(since)).await.unwrap());
-        assert_eq!(*rx.borrow_and_update(), 5);
+        assert_eq!(rx.borrow_and_update().0, 5);
         let from = tokio::time::Instant::now();
         let error = answer(&mut rx, Some(tokio::time::Instant::now().into_std()))
             .await
@@ -3520,7 +3530,7 @@ mod answer_tests {
     /// already does not wait a whole one more.
     #[tokio::test(start_paused = true)]
     async fn the_deadline_counts_from_the_last_answer() {
-        let (_tx, mut rx) = watch::channel(0u64);
+        let (_tx, mut rx) = watch::channel((0u64, Instant::now()));
         let since = tokio::time::Instant::now().into_std();
         tokio::time::sleep(ACK_DEADLINE - Duration::from_secs(2)).await;
         let from = tokio::time::Instant::now();
@@ -3531,7 +3541,7 @@ mod answer_tests {
     /// A session that is ending is not an error here.
     #[tokio::test(start_paused = true)]
     async fn a_closed_channel_is_the_session_ending() {
-        let (tx, mut rx) = watch::channel(0u64);
+        let (tx, mut rx) = watch::channel((0u64, Instant::now()));
         drop(tx);
         assert!(
             !answer(&mut rx, Some(tokio::time::Instant::now().into_std()))
