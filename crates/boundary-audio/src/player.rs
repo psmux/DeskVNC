@@ -362,7 +362,7 @@ where
     let mut buffer: Vec<f32> = Vec::new();
     device
         .build_output_stream::<T, _, _>(
-            config.clone(),
+            *config,
             move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let stamp = info.timestamp();
                 let device_us = stamp

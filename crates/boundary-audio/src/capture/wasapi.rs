@@ -158,7 +158,7 @@ where
     let (rate, channels) = (config.sample_rate, config.channels as usize);
     device
         .build_input_stream::<T, _, _>(
-            config.clone(),
+            *config,
             move |data: &[T], info: &cpal::InputCallbackInfo| {
                 let stamp = info.timestamp();
                 // How long ago the first sample was captured.
