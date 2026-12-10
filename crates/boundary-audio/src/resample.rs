@@ -25,9 +25,9 @@ pub fn from_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>) {
     match channels {
         2 => out.extend_from_slice(input),
         0 => {}
-        1 => out.extend(input.chunks_exact(2).map(|p| (p[0] + p[1]) * 0.5)),
+        1 => out.extend(input.as_chunks::<2>().0.iter().map(|p| (p[0] + p[1]) * 0.5)),
         n => {
-            for pair in input.chunks_exact(2) {
+            for pair in input.as_chunks::<2>().0 {
                 out.push(pair[0]);
                 out.push(pair[1]);
                 out.extend(std::iter::repeat_n(0.0, n - 2));
@@ -142,7 +142,7 @@ mod tests {
             );
             // No jump bigger than a 440 Hz sine can make between samples.
             let most = 440.0 * std::f32::consts::TAU / to as f32 * 1.05;
-            for pair in out.chunks_exact(2).collect::<Vec<_>>().windows(2) {
+            for pair in out.as_chunks::<2>().0.windows(2) {
                 assert!((pair[1][0] - pair[0][0]).abs() <= most, "{from} to {to}");
             }
         }

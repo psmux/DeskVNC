@@ -42,7 +42,7 @@ impl Framer {
         }
     }
 
-    /// Add a chunk; whole frames come out of [`Framer::next`].
+    /// Add a chunk; whole frames come out of [`Framer::frame`].
     pub fn push(&mut self, chunk: Chunk) {
         let stereo = resample::to_stereo(&chunk.samples, chunk.channels);
         if self
@@ -72,7 +72,7 @@ impl Framer {
     }
 
     /// The next whole frame, if one is ready.
-    pub fn next(&mut self) -> Option<Frame> {
+    pub fn frame(&mut self) -> Option<Frame> {
         if self.pending.len() < FRAME * CHANNELS {
             return None;
         }
@@ -110,10 +110,10 @@ mod tests {
             channels: 1,
             samples: vec![0.25; 720],
         });
-        let frame = framer.next().unwrap();
+        let frame = framer.frame().unwrap();
         assert_eq!(frame.samples.len(), FRAME * CHANNELS);
         assert_eq!(frame.at, t0);
-        assert!(framer.next().is_none());
+        assert!(framer.frame().is_none());
         // The next chunk, captured 15 ms later, completes it.
         framer.push(Chunk {
             at: t0 + Duration::from_millis(15),
@@ -121,7 +121,7 @@ mod tests {
             channels: 1,
             samples: vec![0.25; 240],
         });
-        let frame = framer.next().unwrap();
+        let frame = framer.frame().unwrap();
         assert_eq!(frame.at, t0 + Duration::from_millis(10));
         assert!(!silent(&frame.samples));
         assert!(silent(&[0.0, 0.00001, -0.00002]));
@@ -140,7 +140,7 @@ mod tests {
             });
         }
         let mut count = 0;
-        while framer.next().is_some() {
+        while framer.frame().is_some() {
             count += 1;
         }
         assert!((99..=100).contains(&count), "{count}");

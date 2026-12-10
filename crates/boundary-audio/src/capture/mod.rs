@@ -78,7 +78,7 @@ impl Capture {
         }
         self.until = Some(chunk.at + length);
         self.framer.push(chunk);
-        while let Some(frame) = self.framer.next() {
+        while let Some(frame) = self.framer.frame() {
             let seq = self.seq;
             self.seq = self.seq.wrapping_add(1);
             if frames::silent(&frame.samples) {
