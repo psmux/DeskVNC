@@ -90,6 +90,20 @@ pub(crate) fn copy_changed(
     width: usize,
     damage: &[Rect],
 ) -> Vec<Rect> {
+    copy_changed_from(src, pitch, (0, 0), dst, width, damage)
+}
+
+/// [`copy_changed`] from a picture of only part of the screen, whose top
+/// left pixel is the screen's pixel at `origin`, as X11 reads the box
+/// around what was damaged.
+pub(crate) fn copy_changed_from(
+    src: &[u8],
+    pitch: usize,
+    origin: (u32, u32),
+    dst: &mut [u8],
+    width: usize,
+    damage: &[Rect],
+) -> Vec<Rect> {
     let mut out: Vec<Rect> = Vec::new();
     let mut row = [0u8; CELL as usize * 4];
     for r in damage.iter().filter(|r| r.width > 0 && r.height > 0) {
@@ -104,13 +118,14 @@ pub(crate) fn copy_changed(
             let end = ((band / CELL + 1) * CELL).min(bottom);
             marks.fill(false);
             for y in band..end {
-                let line = y as usize * pitch;
+                let line = (y - origin.1) as usize * pitch;
                 let out_line = y as usize * width * 4;
                 for (i, c) in (c0..=c1).enumerate() {
                     let xa = (c * CELL).max(r.x) as usize;
                     let xb = ((c + 1) * CELL).min(right) as usize;
                     let n = (xb - xa) * 4;
-                    let from = &src[line + xa * 4..line + xa * 4 + n];
+                    let at = line + (xa - origin.0 as usize) * 4;
+                    let from = &src[at..at + n];
                     let to = &mut dst[out_line + xa * 4..out_line + xa * 4 + n];
                     bgra_to_rgba(from, &mut row[..n]);
                     if row[..n] != *to {
@@ -287,6 +302,28 @@ mod tests {
             copy_changed(&again, pitch, &mut base, w, &[rect(130, 70, 5, 5)]),
             vec![rect(130, 70, 5, 5)]
         );
+    }
+
+    /// X11 reads only the box around what was damaged; the cells found are
+    /// still in the screen's own coordinates.
+    #[test]
+    fn a_part_read_on_its_own_lands_where_it_belongs() {
+        let (w, h) = (300, 200);
+        let mut dst = vec![0; w * h * 4];
+        let screen = |x: usize, y: usize| if (x, y) == (150, 90) { 9 } else { 1 };
+        let full = bgra(w, h, w * 4, screen);
+        copy_changed(&full, w * 4, &mut dst, w, &[rect(0, 0, 300, 200)]);
+        // The box from 100,50 that is 80 by 60, as the X server sends it,
+        // after the pixel at 150,90 changed again.
+        let part = bgra(80, 60, 80 * 4, |x, y| {
+            if (x + 100, y + 50) == (150, 90) { 7 } else { 1 }
+        });
+        let damaged = [rect(100, 50, 80, 60)];
+        let changed = copy_changed_from(&part, 80 * 4, (100, 50), &mut dst, w, &damaged);
+        assert_eq!(changed, vec![rect(128, 64, 52, 46)]);
+        assert_eq!(dst[(90 * w + 150) * 4], 7 / 3);
+        // Damaged again with the same pixels: nothing.
+        assert!(copy_changed_from(&part, 80 * 4, (100, 50), &mut dst, w, &damaged).is_empty());
     }
 
     #[test]
