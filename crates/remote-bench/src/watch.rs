@@ -105,6 +105,7 @@ pub async fn watch(args: &[String]) -> Result<()> {
     let end = Instant::now() + Duration::from_secs(secs);
     let mut fb = Framebuffer::new();
     let mut map = None;
+    let mut looked = Instant::now() - Duration::from_secs(2);
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
         tokio::select! {
@@ -168,7 +169,12 @@ pub async fn watch(args: &[String]) -> Result<()> {
                         let t = now_ms();
                         let (luma, hash) = sample(&fb);
                         let mut code = map.and_then(|m| fb.view().code(&m));
-                        if code.is_none() {
+                        // Looking for the stage searches the whole picture:
+                        // on a desktop with no stage, done for every update
+                        // it held the client back, and its late
+                        // acknowledgements stalled the host it measured.
+                        if code.is_none() && looked.elapsed() >= Duration::from_secs(1) {
+                            looked = Instant::now();
                             map = fb.view().locate();
                             code = map.and_then(|m| fb.view().code(&m));
                         }
