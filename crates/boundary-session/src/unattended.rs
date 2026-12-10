@@ -1618,7 +1618,10 @@ mod tests {
         // Saved again by this version, nothing is lost or newly chosen.
         let back: Access = serde_json::from_slice(&serde_json::to_vec(&access).unwrap()).unwrap();
         assert_eq!(back.helpers.len(), 1);
-        assert_eq!(back.helpers[0].permissions(), access.helpers[0].permissions());
+        assert_eq!(
+            back.helpers[0].permissions(),
+            access.helpers[0].permissions()
+        );
         assert!(back.has_password() && !back.password_chosen());
     }
 
