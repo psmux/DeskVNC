@@ -82,7 +82,8 @@ impl MediaFoundation {
             if !list.is_null() {
                 CoTaskMemFree(Some(list as *const _));
             }
-            let mut last = anyhow::anyhow!("No hardware H.264 encoder");
+            // Every encoder that would not start says why, not only the last.
+            let mut refused = Vec::new();
             for activate in activates {
                 let opened = Self::open(&activate, w, h).and_then(|mut encoder| {
                     encoder.width = width;
@@ -94,11 +95,14 @@ impl MediaFoundation {
                     Ok(encoder) => return Ok(encoder),
                     Err(error) => {
                         let _ = activate.ShutdownObject();
-                        last = error;
+                        refused.push(format!("{error:#}"));
                     }
                 }
             }
-            Err(last)
+            if refused.is_empty() {
+                bail!("No hardware H.264 encoder is registered");
+            }
+            bail!("{}", refused.join("; "))
         }
     }
 
@@ -161,7 +165,9 @@ impl MediaFoundation {
             )?;
             if transform.SetOutputType(0, &out, 0).is_err() {
                 out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32)?;
-                transform.SetOutputType(0, &out, 0)?;
+                transform
+                    .SetOutputType(0, &out, 0)
+                    .with_context(|| format!("{name}: the H.264 output type"))?;
             }
             let input = MFCreateMediaType()?;
             input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -170,7 +176,9 @@ impl MediaFoundation {
             input.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
             input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
             input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            transform.SetInputType(0, &input, 0)?;
+            transform
+                .SetInputType(0, &input, 0)
+                .with_context(|| format!("{name}: the NV12 input type"))?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             let events = if asynchronous {
