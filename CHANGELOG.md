@@ -41,6 +41,20 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   application firewall, ufw or firewalld where one is on), so no firewall
   prompt blocks direct connections.
 
+### Fixed
+
+* "Allow the helper's tools" ticked on DeskVNC Support's sharing screen after
+  the helper was paired changed that session only, so after a restart the
+  helper's agent was told the tools had been taken back. The tick (and the
+  clipboard one) is now kept in the paired helper's entry. A helper whose
+  tools are allowed but who connected at the sign in screen, where tools
+  would run as the system account, is handed to the app in the tray once the
+  person signs in, so its tools work without anyone allowing them again.
+* A window that runs as administrator in front on Windows swallowed every
+  click and key from a helper without a word. The helper is now told why and
+  how the person there can allow it, in DeskVNC and DeskVNC Support, and an
+  agent gets `INPUT_BLOCKED` with that reason instead of its input vanishing.
+
 ### Changed
 
 * The copy at the sign in screen no longer steps aside the moment somebody
