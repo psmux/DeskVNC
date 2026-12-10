@@ -985,11 +985,14 @@ async fn remember_files_login(
         })
         .await;
         match made {
-            Ok(cred) => tracing::info!(
-                host = %profile.id,
-                credential = %cred.id,
-                "saved the file transfer login as a saved credential"
-            ),
+            Ok(cred) => {
+                tracing::info!(
+                    host = %profile.id,
+                    credential = %cred.id,
+                    "saved the file transfer login as a saved credential"
+                );
+                announce_hosts_changed(app);
+            }
             Err(e) => tracing::warn!(
                 host = %profile.id,
                 "could not save the file transfer login as a saved credential: {e}"
@@ -1017,8 +1020,22 @@ async fn remember_files_login(
     })
     .await;
     match saved {
-        Ok(()) => tracing::info!(host = %profile.id, "saved the file transfer login"),
+        Ok(()) => {
+            tracing::info!(host = %profile.id, "saved the file transfer login");
+            announce_hosts_changed(app);
+        }
         Err(e) => tracing::warn!(host = %profile.id, "could not save the file transfer login: {e}"),
+    }
+}
+
+/// Every window re-reads its hosts and saved credentials. The library keeps
+/// its own copy of each host, and a host saved from that copy after the
+/// Files panel linked a login would otherwise drop the link.
+pub const HOSTS_CHANGED_EVENT: &str = "deskvnc://hosts-changed";
+
+fn announce_hosts_changed(app: &AppHandle) {
+    if let Err(e) = app.emit(HOSTS_CHANGED_EVENT, ()) {
+        tracing::debug!("could not announce the host change: {e}");
     }
 }
 
