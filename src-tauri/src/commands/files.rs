@@ -1043,8 +1043,7 @@ fn save_login_as_credential(
         username: user,
         ..Default::default()
     };
-    let saved = match vnc_store::save_credential_profile(store, creds, &profile, Some(password))
-    {
+    let saved = match vnc_store::save_credential_profile(store, creds, &profile, Some(password)) {
         Ok(saved) => saved,
         Err(vnc_store::Error::Locked) => store
             .get_credential(&profile.id)?
