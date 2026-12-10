@@ -206,23 +206,20 @@ async fn the_system_account_runs_tools_at_the_sign_in_screen_only_with_the_admin
         let tools_with = |granted: bool| {
             let address = address.clone();
             let friend = friend.clone();
-            let admin_file = admin_file.clone();
-            async move {
-                let mut file = SystemTools::default();
-                file.set(Some(&friend.public().to_string()), granted);
-                std::fs::write(&admin_file, serde_json::to_vec(&file).unwrap()).unwrap();
-                tokio::spawn(outcome(unattended::connect_to_with_tools(
-                    Ok(address),
-                    "Friend".into(),
-                    None,
-                    friend,
-                    local(),
-                )))
-            }
+            let mut file = SystemTools::default();
+            file.set(Some(&friend.public().to_string()), granted);
+            std::fs::write(&admin_file, serde_json::to_vec(&file).unwrap()).unwrap();
+            tokio::spawn(outcome(unattended::connect_to_with_tools(
+                Ok(address),
+                "Friend".into(),
+                None,
+                friend,
+                local(),
+            )))
         };
 
         // No administrator's grant: tools wait for somebody to sign in.
-        let visit = tools_with(false).await;
+        let visit = tools_with(false);
         let held = loop {
             if let Some(Notice::Connected { session, .. }) = listener.notices.recv().await {
                 break session;
@@ -233,7 +230,7 @@ async fn the_system_account_runs_tools_at_the_sign_in_screen_only_with_the_admin
         drop(held);
 
         // With it: tools run, as the system account would.
-        let visit = tools_with(true).await;
+        let visit = tools_with(true);
         let held = loop {
             if let Some(Notice::Connected {
                 session,
