@@ -1,11 +1,13 @@
 // Denied everywhere but the Windows side of `owned`, which needs NtCreateFile.
 #![deny(unsafe_code)]
 
+pub mod audio;
 pub mod direct;
 mod dns;
 pub mod nearby;
 pub mod owned;
 mod pace;
+pub mod permissions;
 mod screen;
 mod session;
 mod shared;
@@ -29,7 +31,8 @@ const JPEG_QUALITY: u8 = 70;
 pub use screen::Rect;
 pub use video::{Update, VideoUnit};
 pub use wire::{
-    Button, ClipboardRights, HostNotice, Input, InputTrouble, Invitation, Key, MAX_CLIPBOARD,
+    Button, ClipboardRights, DesktopKind, HostNotice, Input, InputTrouble, Invitation, Key,
+    MAX_CLIPBOARD,
 };
 
 /// Why [`Desktop::input`] could not deliver an event, for a backend that
@@ -47,6 +50,25 @@ impl std::fmt::Display for InputUnavailable {
     }
 }
 impl std::error::Error for InputUnavailable {}
+
+/// A screen capture that runs on a thread of its own, made there by a
+/// [`CaptureMaker`], so input never waits behind a capture.
+pub trait Capture {
+    /// As [`Desktop::capture_changed`].
+    fn capture_changed(&mut self) -> Result<Option<Frame>>;
+    /// As [`Desktop::capture_damage`].
+    fn capture_damage(&self) -> Option<Vec<Rect>> {
+        None
+    }
+    /// As [`Desktop::desktop_kind`], for the screen this captures.
+    fn desktop_kind(&self) -> DesktopKind {
+        DesktopKind::Normal
+    }
+}
+/// Makes a [`Capture`] on the thread that will use it, which is how a
+/// capture that may not move between threads, such as Desktop Duplication,
+/// gets one of its own.
+pub type CaptureMaker = Box<dyn FnOnce() -> Result<Box<dyn Capture>> + Send>;
 
 /// Implemented by a local platform backend, created only after consent.
 pub trait Desktop {
@@ -80,6 +102,21 @@ pub trait Desktop {
         std::time::Duration::ZERO
     }
     fn release(&mut self);
+    /// Hold this desktop to what one helper may do: whether it sees and
+    /// types on the secure desktop (the lock screen, the sign in screen and
+    /// UAC prompts) while somebody is signed in, and whether it types into
+    /// windows that run as administrator. Both are allowed until this is
+    /// called. A backend with no such desktops ignores it.
+    fn limit(&mut self, secure_desktop: bool, elevated: bool) {
+        let _ = (secure_desktop, elevated);
+    }
+    /// Capture on a thread of its own from now on. A Windows capture took
+    /// 25 to 50 ms for each changed screen, and input waited behind it on
+    /// the one thread. `None`, the default, keeps capture on the desktop's
+    /// own thread through [`Desktop::capture_changed`].
+    fn capture_thread(&mut self) -> Option<CaptureMaker> {
+        None
+    }
     /// How to make an H.264 encoder for this desktop's screens, for a helper
     /// that decodes video. `None`, the default, sends rectangles only.
     fn video(&self) -> Option<video::VideoEncoders> {
@@ -96,6 +133,13 @@ pub trait Desktop {
     /// Whether this desktop can read and write the person's clipboard at all.
     fn has_clipboard(&self) -> bool {
         false
+    }
+    /// Which desktop the screen is on right now, looked at after every
+    /// capture. A switch is told to a helper that reads it, and the first
+    /// screen after one is sent sharp at once. Normal, the default, for a
+    /// backend that has only one.
+    fn desktop_kind(&self) -> DesktopKind {
+        DesktopKind::Normal
     }
     /// Text the person copied since the last call, or None if nothing changed.
     /// The first call only records where the clipboard stands and returns None,

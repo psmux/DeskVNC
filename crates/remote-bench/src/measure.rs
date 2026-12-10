@@ -87,11 +87,7 @@ impl Config {
             secs: arg(args, "--secs")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(10),
-            scenes: arg(args, "--scenes")
-                .unwrap_or_else(|| "pointer,typing,scroll,motion,still".into())
-                .split(',')
-                .map(str::to_owned)
-                .collect(),
+            scenes: scenes(args)?,
             quality,
             watch: arg(args, "--watch-procs")
                 .map(|s| s.split(',').map(str::to_owned).collect())
@@ -100,6 +96,33 @@ impl Config {
             quit_stage: flag(args, "--quit-stage"),
         })
     }
+}
+
+/// The scenes to run, from `--scenes`. Every word up to the next option
+/// counts, split at commas too: PowerShell hands `-Scenes typing,scroll` on
+/// to a script's string parameter as "typing scroll", and taking only the
+/// first word ran the typing scene alone and then ended the session as if
+/// the whole run were done. A name the bench does not know is refused here,
+/// before anything connects.
+fn scenes(args: &[String]) -> Result<Vec<String>> {
+    const KNOWN: [&str; 5] = ["pointer", "typing", "scroll", "motion", "still"];
+    let Some(at) = args.iter().position(|a| a == "--scenes") else {
+        return Ok(KNOWN.iter().map(|s| (*s).to_owned()).collect());
+    };
+    let scenes: Vec<String> = args[at + 1..]
+        .iter()
+        .take_while(|a| !a.starts_with("--"))
+        .flat_map(|a| a.split([',', ' ']))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if scenes.is_empty() {
+        bail!("--scenes names no scene");
+    }
+    if let Some(other) = scenes.iter().find(|s| !KNOWN.contains(&s.as_str())) {
+        bail!("unknown scene {other}");
+    }
+    Ok(scenes)
 }
 
 #[derive(Clone)]
@@ -826,6 +849,9 @@ fn connect(
             // A fresh helper identity: never the viewer's own key, which
             // would knock a running DeskVNC off the relay.
             let driver = boundary_driver::BoundaryDriver::default();
+            // The framebuffer here stretches video into its part of the
+            // screen, as the window does.
+            driver.set_video_area(true);
             let token = driver.prepare(config.target.clone(), "Bench".into())?;
             options.host = token.clone();
             let handle = driver
@@ -1086,5 +1112,37 @@ fn summary(r: &Report) {
             s.detail_first.map(|v| v.round()),
             s.detail_final.map(|v| v.round())
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scenes;
+
+    fn args(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn scenes_are_read_whether_commas_or_spaces_split_them() {
+        let want = ["typing", "scroll", "motion", "still"];
+        let commas = scenes(&args("run --scenes typing,scroll,motion,still --secs 10"));
+        assert_eq!(commas.unwrap(), want);
+        // What PowerShell passes on for `-Scenes typing,scroll,motion,still`.
+        let spaces = scenes(&args("run --scenes typing scroll motion still --secs 10"));
+        assert_eq!(spaces.unwrap(), want);
+        let last = scenes(&args("run --label x --scenes typing scroll motion still"));
+        assert_eq!(last.unwrap(), want);
+    }
+
+    #[test]
+    fn no_scenes_option_runs_them_all() {
+        assert_eq!(scenes(&args("run --secs 10")).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn unknown_or_missing_scenes_are_refused() {
+        assert!(scenes(&args("run --scenes typing scrol")).is_err());
+        assert!(scenes(&args("run --scenes --secs 10")).is_err());
     }
 }

@@ -147,7 +147,8 @@ impl Framebuffer {
             }
         } {
             if let Some(planes) = decoder.decode(data)? {
-                let rgba = bt709(&planes, w, h);
+                let (dw, dh) = (planes.width as u32, planes.height as u32);
+                let rgba = boundary_session::video::stretch(bt709(&planes, dw, dh), dw, dh, w, h);
                 self.blit(x, y, w, h, &rgba, w);
             }
             return Ok(());
@@ -159,10 +160,18 @@ impl Framebuffer {
         let Some(yuv) = decoder.decode(data)? else {
             return Ok(());
         };
-        let (dw, dh) = yuv.dimensions();
-        let mut rgba = vec![0u8; dw * dh * 4];
+        let (dw, dh) = (yuv.dimensions().0 as u32, yuv.dimensions().1 as u32);
+        let mut rgba = vec![0u8; (dw * dh * 4) as usize];
         yuv.write_rgba8(&mut rgba);
-        self.blit(x, y, w.min(dw as u32), h.min(dh as u32), &rgba, dw as u32);
+        if dw >= w && dh >= h {
+            // Padded past the rect, or its size: cropped, as before.
+            self.blit(x, y, w, h, &rgba, dw);
+            return Ok(());
+        }
+        // A picture for part of the screen may be smaller than that part,
+        // and is stretched to fill it, as the window does.
+        let rgba = boundary_session::video::stretch(rgba, dw, dh, w, h);
+        self.blit(x, y, w, h, &rgba, w);
         Ok(())
     }
 

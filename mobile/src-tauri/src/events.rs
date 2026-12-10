@@ -90,6 +90,9 @@ pub fn event_json(session_id: &str, event: &SessionEvent) -> Option<Value> {
         SessionEvent::Protocol(ProtocolEvent::BoundaryInput { trouble }) => {
             json!({ "type": "boundary-input", "trouble": trouble })
         }
+        SessionEvent::Protocol(ProtocolEvent::BoundaryDesktop { secure }) => {
+            json!({ "type": "boundary-desktop", "secure": secure })
+        }
         // A Mac's choice of session, with the desktop's keys.
         SessionEvent::Protocol(ProtocolEvent::MacSession(MacSessionEvent::Choose {
             console_user,

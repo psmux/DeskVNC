@@ -260,15 +260,18 @@ impl Screen {
         }
         let damage = match rects {
             Some(rects) if !self.first && !recheck && !rects.is_empty() => {
+                // Only the cells whose pixels changed: a program that draws
+                // its window again unchanged damages all of it, and that
+                // was taken for motion.
                 let bounds = bounding(&rects);
-                let changed = self.read(bounds)?;
-                if !changed {
+                let changed = self.read(bounds, Some(&rects))?;
+                if changed.is_empty() {
                     return Ok(None);
                 }
-                Some(rects)
+                Some(changed)
             }
             _ => {
-                let changed = self.read(whole)?;
+                let changed = !self.read(whole, None)?.is_empty();
                 if !changed && !self.first {
                     return Ok(None);
                 }
@@ -307,11 +310,13 @@ impl Screen {
         Ok(())
     }
 
-    /// Read `rect` of the screen into `rgba`, saying whether any of it
-    /// differed from what was there.
-    fn read(&mut self, rect: Rect) -> Result<bool> {
+    /// Read `rect` of the screen into `rgba` and return what of it differed
+    /// from what was there: the cells of `within` that changed (see
+    /// [`crate::damage::copy_changed`]) when it is given, otherwise `rect`
+    /// itself if anything in it did.
+    fn read(&mut self, rect: Rect, within: Option<&[Rect]>) -> Result<Vec<Rect>> {
         if rect.width == 0 || rect.height == 0 {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let (x, y) = (
             (self.area.x + rect.x as i32) as i16,
@@ -349,6 +354,16 @@ impl Screen {
         ensure!(src.len() >= len, "The X server sent a short image");
         let stride = self.area.width as usize * 4;
         let row = rect.width as usize * 4;
+        if let Some(within) = within {
+            return Ok(crate::damage::copy_changed_from(
+                src,
+                row,
+                (rect.x, rect.y),
+                &mut self.rgba,
+                self.area.width as usize,
+                within,
+            ));
+        }
         let mut changed = false;
         let mut line = vec![0u8; row];
         for (i, s) in src.chunks_exact(row).take(rect.height as usize).enumerate() {
@@ -360,7 +375,7 @@ impl Screen {
                 changed = true;
             }
         }
-        Ok(changed)
+        Ok(if changed { vec![rect] } else { Vec::new() })
     }
 }
 impl Drop for Screen {

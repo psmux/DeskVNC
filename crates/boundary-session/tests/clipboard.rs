@@ -97,8 +97,10 @@ fn abilities(clipboard: bool) -> Abilities {
     Abilities {
         tools: false,
         video: false,
+        video_area: false,
         clipboard,
         notices: false,
+        desktop: false,
     }
 }
 

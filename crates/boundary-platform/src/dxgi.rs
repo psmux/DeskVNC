@@ -28,6 +28,19 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
+/// Shrunk pixels a part reaches past the change it is drawn for, so the
+/// filter at its edges, which has nothing beyond to read, never touches
+/// what is kept.
+const REGION_MARGIN: u32 = 8;
+
+/// Whether a small change shrinks only its own part.
+/// `BOUNDARY_REGION_SCALE=0` shrinks the whole screen every time, as
+/// before, to measure one against the other.
+fn region_scaling() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BOUNDARY_REGION_SCALE").is_none_or(|v| v != "0"))
+}
+
 /// The video processor that shrinks a large screen on the GPU.
 struct Scaler {
     video: ID3D11VideoContext,
@@ -170,6 +183,10 @@ impl Duplication {
     pub fn fresh(&self) -> bool {
         self.fresh
     }
+    /// Read the next picture whole, as after one that was thrown away.
+    pub fn refresh(&mut self) {
+        self.fresh = true;
+    }
 
     /// The next picture and the parts of it that changed, waiting up to
     /// `wait_ms` for the desktop to be drawn, or `None` if it was not.
@@ -236,7 +253,13 @@ impl Duplication {
                         Some(&boxed(r)),
                     );
                 }
-                scaler.blt()?;
+                // A small change shrinks only its own part, on the same
+                // grid as the whole screen: shrinking all of a 2880 by
+                // 1800 screen for a typed character took most of the 50 ms
+                // a changed screen cost on the GT 750M.
+                let part = damage::scaled_region(&changed, self.size, self.out, REGION_MARGIN)
+                    .filter(|_| region_scaling());
+                scaler.blt(part)?;
                 let scaled = changed
                     .iter()
                     .map(|r| damage::scale(*r, self.size, self.out));
@@ -269,8 +292,12 @@ impl Duplication {
                 }
                 changed
             };
-            self.copy_out(&damage)?;
+            let damage = self.copy_out(&damage)?;
             self.fresh = false;
+            // Drawn again with nothing in it changed.
+            if damage.is_empty() {
+                return Ok(None);
+            }
             Ok(Some(damage))
         }
     }
@@ -310,8 +337,9 @@ impl Duplication {
             .collect())
     }
 
-    /// Read the changed parts of the staging texture into the picture.
-    fn copy_out(&mut self, damage: &[Rect]) -> Result<(), Lost> {
+    /// Read the parts of the staging texture said to have changed into the
+    /// picture, and return those that really did.
+    fn copy_out(&mut self, damage: &[Rect]) -> Result<Vec<Rect>, Lost> {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: the staging texture was made for CPU reads; it is unmapped
         // below before anything else touches it.
@@ -325,17 +353,10 @@ impl Duplication {
         let src = unsafe {
             std::slice::from_raw_parts(mapped.pData as *const u8, pitch * self.out.1 as usize)
         };
-        for r in damage {
-            let (x, w) = (r.x as usize * 4, r.width as usize * 4);
-            for y in r.y as usize..(r.y + r.height) as usize {
-                let from = &src[y * pitch + x..y * pitch + x + w];
-                let start = y * width * 4 + x;
-                damage::bgra_to_rgba(from, &mut self.frame.rgba[start..start + w]);
-            }
-        }
+        let changed = damage::copy_changed(src, pitch, &mut self.frame.rgba, width, damage);
         // SAFETY: mapped above.
         unsafe { self.context.Unmap(&self.staging, 0) };
-        Ok(())
+        Ok(changed)
     }
 }
 
@@ -459,7 +480,50 @@ impl Scaler {
     /// Shrink the whole desktop. A shrunk pixel blends several, so doing it
     /// all keeps the edges of changed parts right; the GPU takes well under a
     /// millisecond for it.
-    unsafe fn blt(&self) -> windows::core::Result<()> {
+    /// Shrink the whole picture, or with `part` (the source's part and
+    /// where it goes) only that part. What lies outside the part in the
+    /// output may be left as it was or cleared; only the changes inside it
+    /// are copied out.
+    unsafe fn blt(&self, part: Option<(Rect, Rect)>) -> windows::core::Result<()> {
+        let win = |r: &Rect| RECT {
+            left: r.x as i32,
+            top: r.y as i32,
+            right: (r.x + r.width) as i32,
+            bottom: (r.y + r.height) as i32,
+        };
+        // SAFETY: the processor is this one's own; the rectangles are locals.
+        unsafe {
+            match &part {
+                Some((source, dest)) => {
+                    let (source, dest) = (win(source), win(dest));
+                    self.video.VideoProcessorSetStreamSourceRect(
+                        &self.processor,
+                        0,
+                        true,
+                        Some(&source),
+                    );
+                    self.video.VideoProcessorSetStreamDestRect(
+                        &self.processor,
+                        0,
+                        true,
+                        Some(&dest),
+                    );
+                    self.video.VideoProcessorSetOutputTargetRect(
+                        &self.processor,
+                        true,
+                        Some(&dest),
+                    );
+                }
+                None => {
+                    self.video
+                        .VideoProcessorSetStreamSourceRect(&self.processor, 0, false, None);
+                    self.video
+                        .VideoProcessorSetStreamDestRect(&self.processor, 0, false, None);
+                    self.video
+                        .VideoProcessorSetOutputTargetRect(&self.processor, false, None);
+                }
+            }
+        }
         let stream = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: true.into(),
             pInputSurface: std::mem::ManuallyDrop::new(Some(self.input.clone())),

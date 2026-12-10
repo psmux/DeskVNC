@@ -182,8 +182,10 @@ pub struct Link {
 }
 
 impl Link {
-    pub async fn listen(port: u16) -> Result<TcpListener> {
-        TcpListener::bind(("0.0.0.0", port))
+    /// `bind` is 0.0.0.0 for a stage on another machine; 127.0.0.1 for one
+    /// on this machine, which a firewall does not ask about.
+    pub async fn listen(bind: &str, port: u16) -> Result<TcpListener> {
+        TcpListener::bind((bind, port))
             .await
             .with_context(|| format!("listen for the stage on port {port}"))
     }

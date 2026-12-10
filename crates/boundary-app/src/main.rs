@@ -2,9 +2,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod access_ui;
 mod attention;
 mod codes;
 mod copy;
+mod handover;
 mod install;
 mod journal;
 mod launcher;
@@ -14,6 +16,7 @@ mod network;
 mod seat;
 #[cfg(target_os = "linux")]
 mod service;
+mod setup;
 mod theme;
 mod tray;
 mod unattended;
@@ -41,6 +44,9 @@ fn main() -> eframe::Result {
     }
     let background = flag("--background");
     boundary_platform::set_app_id(APP_ID);
+    // Sessions this app hosts can send sound, once a helper unmutes it.
+    #[cfg(any(windows, target_os = "macos"))]
+    boundary_audio::install_capture();
     // A copy started at sign in steps aside for one already running. Two
     // copies would listen as the same machine ID and keep pushing each other
     // off the relay, so neither could be reached. A copy that is quitting
@@ -155,6 +161,14 @@ fn other_mode(args: &[String]) -> Option<i32> {
     };
     let result = if args.iter().any(|a| a == "--login-screen") {
         login::host()
+    } else if cfg!(windows) && args.iter().any(|a| a == "--secure-desktop") {
+        // The SYSTEM copy the service runs beside a signed in person, which
+        // shows the app in the tray the secure desktop.
+        #[cfg(windows)]
+        let result = boundary_platform::secure::serve();
+        #[cfg(not(windows))]
+        let result = Ok(());
+        result
     } else if cfg!(target_os = "macos")
         && let Some(at) = args.iter().position(|a| {
             matches!(
@@ -205,6 +219,24 @@ fn other_mode(args: &[String]) -> Option<i32> {
         let result = login::service();
         #[cfg(not(windows))]
         let result = Ok(());
+        result
+    } else if cfg!(windows)
+        && let Some(at) = args.iter().position(|a| a == "--setup")
+    {
+        // The one elevated step of setting up unattended access: the
+        // person's data folder, then the plan, hex encoded.
+        #[cfg(windows)]
+        let result = match (args.get(at + 1), args.get(at + 2)) {
+            (Some(owner), Some(plan)) => {
+                setup::Plan::decode(plan).and_then(|plan| setup::apply(owner, &plan))
+            }
+            _ => Err(anyhow::anyhow!("Usage: --setup <local app data> <plan>")),
+        };
+        #[cfg(not(windows))]
+        let result = {
+            let _ = at;
+            Ok(())
+        };
         result
     } else if let Some(owner) = after("--install-service") {
         #[cfg(windows)]
@@ -406,6 +438,14 @@ struct App {
     focused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The copy buttons, and what the last press of one did.
     copier: copy::Copier,
+    /// Whether the lock screen is to be watched, for handing unattended
+    /// access over to the copy there (see [`wake::watch_checks`]).
+    lock_checks: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The session's link state, and what the status bar shows of it.
+    link: Option<(
+        tokio::sync::watch::Receiver<boundary_session::Connectivity>,
+        tokio::sync::watch::Receiver<LinkShown>,
+    )>,
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -448,7 +488,22 @@ impl App {
             .and_then(|dir| std::fs::read_to_string(dir.join("helper-name.txt")).ok())
             .map(|n| n.trim().to_owned())
             .unwrap_or_default();
+        // macOS has no event for a permission granted in System Settings,
+        // and the lock screen has none for handing back the ID. They are
+        // asked here once a second, and the window draws only when an answer
+        // changes, rather than drawing every second to ask itself.
+        let lock_checks = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wanted = lock_checks.clone();
+        wake::watch_checks(cc.egui_ctx.clone(), Duration::from_secs(1), move || {
+            (
+                boundary_platform::screen_permission(),
+                boundary_platform::input_permission(),
+                wanted.load(std::sync::atomic::Ordering::Relaxed) && unattended::screen_locked(),
+            )
+        });
         Self {
+            lock_checks,
+            link: None,
             codes: codes::Codes::default(),
             session: None,
             hosting: false,
@@ -588,7 +643,6 @@ impl App {
         let events = std::mem::replace(&mut session.events, stand_in);
         session.events =
             attention::forward(events, ctx.clone(), self.focused.clone(), attention::notify);
-        wake::on_change(session.connectivity.clone(), ctx.clone());
         self.session = Some(session);
     }
     /// Connect to whatever is in the partner field: a short code, a full
@@ -631,17 +685,18 @@ impl App {
     }
     /// What the window has going on, for how often it draws.
     fn load(&self) -> wake::Load {
+        // A shared screen, here or through unattended access, needs no timer:
+        // its sessions' events wake the window as they come. The checks with
+        // no event of their own are watched off this thread (see `new`).
         let session = self.session.is_some() && !self.connected;
         wake::Load {
-            connected: self.connected,
+            viewing: self.connected && !self.hosting,
             connecting: session && !self.hosting,
-            waiting: session && self.hosting,
             codes: self.codes.busy(),
-            helpers: !self.unattended.active.is_empty(),
-            // macOS has no event for a permission being granted in System
-            // Settings, and the lock screen has none for handing back the ID.
-            checks: !(self.screen_permission && self.input_permission)
-                || self.unattended.needs_checks(),
+            expires_in: self
+                .expires
+                .filter(|_| session && self.hosting)
+                .map(|at| at.saturating_duration_since(Instant::now())),
         }
     }
     fn poll(&mut self, ctx: &egui::Context) {
@@ -739,6 +794,12 @@ impl App {
                     // On the helper's side: why what is typed and clicked
                     // here is not reaching that computer, and when it does
                     // again.
+                    // Which desktop that computer shows, such as a UAC
+                    // prompt on Windows.
+                    Event::Notice(boundary_session::HostNotice::Desktop(kind)) => {
+                        self.status = desktop_status(kind).into();
+                        self.error = false;
+                    }
                     Event::Notice(notice) => {
                         self.status = notice.text().unwrap_or_else(|| INPUT_BACK.into());
                         self.error = false;
@@ -1196,6 +1257,10 @@ impl App {
                     && let Some(session) = &self.session
                 {
                     session.set_tools(self.tools);
+                    // Kept for a paired helper, so it holds after a restart.
+                    if let Some((_, peer)) = &self.helper {
+                        self.unattended.remember(peer, Some(self.tools), None);
+                    }
                 }
             }
             if self.clipboard_offered {
@@ -1205,6 +1270,9 @@ impl App {
                     && let Some(session) = &self.session
                 {
                     session.set_clipboard_read(self.clipboard);
+                    if let Some((_, peer)) = &self.helper {
+                        self.unattended.remember(peer, None, Some(self.clipboard));
+                    }
                 }
             }
             if let Some(note) = clipboard_note(
@@ -1216,6 +1284,9 @@ impl App {
                     .button("Share again")
                     .on_hover_text(SHARE_AGAIN_HOVER)
                     .clicked();
+            }
+            if let Some(session) = &self.session {
+                sound(ui, session);
             }
             if self.tools_offered || self.clipboard_offered {
                 activity(ui, &self.activity);
@@ -1469,6 +1540,10 @@ impl eframe::App for App {
         if self.hide_frames > 0 {
             ctx.request_repaint();
         }
+        self.lock_checks.store(
+            self.unattended.needs_checks(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         wake::schedule(ctx, self.load());
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -1499,28 +1574,40 @@ impl App {
         } else {
             theme::pal(ui.ctx()).warning
         };
-        let session = self.session.as_ref();
+        // What is shown of the link, made once per session: the link's state
+        // comes every second, and only a change in what is shown draws.
+        self.link = self.session.as_ref().map(|session| match self.link.take() {
+            Some((of, shown)) if of.same_channel(&session.connectivity) => (of, shown),
+            _ => (
+                session.connectivity.clone(),
+                wake::shown(
+                    session.connectivity.clone(),
+                    ui.ctx().clone(),
+                    LinkShown::next,
+                ),
+            ),
+        });
+        let link = self.link.as_ref().map(|(_, shown)| shown.borrow().clone());
         let connected = self.connected;
         status_line(ui, color, &self.status, &self.network.label(), |ui| {
-            let Some(session) = session else {
+            let Some(link) = link else {
                 return;
             };
-            let connectivity = session.connectivity.borrow();
-            if let Some(warning) = &connectivity.warning {
+            if let Some(warning) = &link.warning {
                 ui.add(
                     egui::Label::new(RichText::new(warning).color(theme::pal(ui.ctx()).warning))
                         .wrap(),
                 );
             }
-            if connected && let Some(route) = connectivity.route {
+            if connected && let Some(route) = link.route {
                 let label = match route {
                     boundary_session::Route::Direct => "Direct connection",
                     boundary_session::Route::Relay => "Relayed connection",
                     boundary_session::Route::Unknown => "Checking connection path",
                 };
-                let timing = connectivity
+                let timing = link
                     .rtt
-                    .map(|rtt| format!(", round trip {} ms", rtt.as_millis()))
+                    .map(|ms| format!(", round trip {ms} ms"))
                     .unwrap_or_default();
                 theme::small(ui, format!("{label}{timing}"));
             }
@@ -1561,6 +1648,7 @@ impl App {
         self.move_banner(ui);
         self.unattended.login_notice(ui);
         self.unattended.banner(ui);
+        self.unattended.sign_in_screen_banner(ui);
         self.unattended.prompt(ui.ctx(), self.input_permission);
         if self.connected && self.hosting {
             self.sharing(ui);
@@ -1661,6 +1749,15 @@ const SHARE_AGAIN_HOVER: &str = "Ends this session and forgets the permission yo
 const SHARE_AGAIN_STATUS: &str = "Sharing again. Give your helper the new code. When your desktop asks which screen to share, leave Allow Clipboard Access on";
 /// Said to a helper once its input reaches the other computer again.
 const INPUT_BACK: &str = "That computer is taking your typing and clicks again";
+/// Said to a helper when the other computer switches desktop.
+fn desktop_status(kind: boundary_session::DesktopKind) -> &'static str {
+    match kind {
+        boundary_session::DesktopKind::Secure => {
+            "That computer is showing its secure desktop: a permission prompt, the lock screen or the Ctrl+Alt+Del screen"
+        }
+        _ => "That computer is back on its own desktop",
+    }
+}
 /// What this copy of Support says it can do when it connects as a helper:
 /// take and give clipboard text, which the person there still has to allow,
 /// and hear why its input is not reaching that computer.
@@ -1668,6 +1765,7 @@ fn abilities() -> Abilities {
     Abilities {
         clipboard: true,
         notices: true,
+        desktop: true,
         ..Abilities::default()
     }
 }
@@ -1765,6 +1863,33 @@ fn waiting(code: bool, left: Duration) -> String {
         minutes => format!("Waiting for your helper. The {what} expires in {minutes} minutes"),
     }
 }
+/// What the status bar shows of the link.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct LinkShown {
+    route: Option<boundary_session::Route>,
+    warning: Option<String>,
+    /// The round trip in milliseconds, as last shown.
+    rtt: Option<u128>,
+}
+impl LinkShown {
+    /// What to show now that the link says `now`, after `before`. The round
+    /// trip is measured every second and wanders by a millisecond or two;
+    /// redrawn for each, the window changed under a helper watching it,
+    /// and under an agent waiting for the screen to be still, every second.
+    /// It is shown again only once it moved by a quarter, or 5 ms.
+    fn next(now: &boundary_session::Connectivity, before: &LinkShown) -> LinkShown {
+        let rtt = now.rtt.map(|rtt| rtt.as_millis());
+        let rtt = match (before.rtt, rtt) {
+            (Some(old), Some(new)) if old.abs_diff(new) <= (old / 4).max(5) => Some(old),
+            _ => rtt,
+        };
+        LinkShown {
+            route: now.route,
+            warning: now.warning.clone(),
+            rtt,
+        }
+    }
+}
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1816,6 +1941,27 @@ fn status_line(
 }
 /// What a helper's tools did, and the clipboard text that went either way
 /// (its length only), newest last, so the person at the computer can see it.
+/// What the person reads while the helper hears this computer.
+pub(crate) const HEARING: &str = "The helper hears the sound this computer plays.";
+/// The button that stops it for the rest of the session.
+pub(crate) const STOP_SOUND: &str = "Stop sound";
+/// The tick that lets the helper hear this computer. On, since the screen
+/// is already shared; sound goes only while the helper also unmutes it,
+/// and every helper starts muted.
+const LET_HEAR: &str = "Let the helper hear this computer's sound when they unmute it";
+
+/// Sound in the sharing panel: whether the helper may hear this computer,
+/// and a plain line while they do.
+fn sound(ui: &mut egui::Ui, session: &boundary_session::Session) {
+    let mut allowed = session.sound_allowed();
+    if ui.checkbox(&mut allowed, LET_HEAR).changed() {
+        session.set_sound_allowed(allowed);
+    }
+    if *session.sound_sending().borrow() {
+        theme::small(ui, HEARING);
+    }
+}
+
 pub(crate) fn activity(ui: &mut egui::Ui, lines: &[String]) {
     if lines.is_empty() {
         return;
@@ -1871,6 +2017,28 @@ fn ended_status(shared: bool, result: &anyhow::Result<()>) -> Option<(String, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The round trip on show stays put while it wanders a little, so a
+    /// still window stays still, and follows a real change.
+    #[test]
+    fn the_round_trip_shown_ignores_jitter() {
+        let link = |ms: u64| boundary_session::Connectivity {
+            route: Some(boundary_session::Route::Direct),
+            rtt: Some(Duration::from_millis(ms)),
+            ..Default::default()
+        };
+        let first = LinkShown::next(&link(24), &LinkShown::default());
+        assert_eq!(first.rtt, Some(24));
+        for ms in [22, 27, 29, 20] {
+            assert_eq!(LinkShown::next(&link(ms), &first), first);
+        }
+        assert_eq!(LinkShown::next(&link(31), &first).rtt, Some(31));
+        let far = LinkShown::next(&link(200), &first);
+        assert_eq!(far.rtt, Some(200));
+        // A quarter of 200 is 50.
+        assert_eq!(LinkShown::next(&link(240), &far), far);
+        assert_eq!(LinkShown::next(&link(260), &far).rtt, Some(260));
+    }
 
     /// A helper ending the session is said plainly and not in red; only a
     /// session that failed is an error.

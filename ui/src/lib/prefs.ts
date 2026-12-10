@@ -12,6 +12,8 @@
  * means a toggle applies to the very next action with no plumbing at all.
  */
 
+import { useEffect, useState } from "react";
+
 const PREFIX = "deskvnc.pref.";
 
 /** Send the local clipboard to the remote automatically (master switch). */
@@ -73,6 +75,13 @@ export const PREF_EDGE_PAN = "edgePan";
  */
 export const PREF_HIDE_TOOLBAR = "hideToolbar";
 /**
+ * Unmute a Boundary support session's sound as soon as its computer offers
+ * it. Off by default: every session starts muted, and while muted the
+ * computer captures and sends no sound at all. The toolbar mutes or unmutes
+ * one session either way, and that is not remembered for the computer.
+ */
+export const PREF_BOUNDARY_SOUND = "boundarySound";
+/**
  * Take the agent counts out of the activity strip.
  *
  * Off by default, so the counts show wherever there is a plane to count: a
@@ -84,6 +93,14 @@ export const PREF_HIDE_TOOLBAR = "hideToolbar";
  * is where it stays reachable after the counts are gone.
  */
 export const PREF_HIDE_AGENT_STATUS = "hideAgentStatus";
+
+/**
+ * Keep the tab strip and the agent activity strip while a session is in full
+ * screen (issue #104). Off by default: full screen shows the remote desktop
+ * and the floating toolbar, and the tabs come back at the top edge. See
+ * `lib/fullscreen`.
+ */
+export const PREF_FULLSCREEN_SHOW_CHROME = "fullscreenShowChrome";
 
 /**
  * Keep the agent activity strip to a single line, with a small chip per driven
@@ -102,6 +119,27 @@ export const PREF_HIDE_AGENT_STATUS = "hideAgentStatus";
  * value somebody already stored keeps meaning what they chose.
  */
 export const PREF_COMPACT_AGENT_ROW = "compactAgentRow";
+
+/**
+ * Listen for computers advertising VNC or Boundary over mDNS (Bonjour) while
+ * the library is open. On by default, read with a fallback of `true`.
+ *
+ * This one stays on because it is not a scan: it sends the same small
+ * multicast questions every Mac and printer on a network already sends, to
+ * the local multicast group only, and opens no connection to anyone. The
+ * Preferences switch existed before anything read it; the library now does.
+ */
+export const PREF_MDNS = "mdnsEnabled";
+
+/**
+ * Show what a network scan sends, and ask, before a scan starts (#134).
+ *
+ * On by default, read with a fallback of `true`. A scan touches every address
+ * on the network and network monitoring reports it as a port scan, so the
+ * person sees that once before the first one. Ticking "Don't ask again" in
+ * that dialog stores false here; Preferences turns it back on.
+ */
+export const PREF_ASK_BEFORE_SCAN = "askBeforeScan";
 
 /**
  * Fired on `window` when a boolean preference is written in THIS window.
@@ -153,4 +191,25 @@ export function writeBoolPref(key: string, value: boolean): void {
   } catch {
     /* no DOM (a unit test); nothing is listening in that case either */
   }
+}
+
+/**
+ * A preference read on mount and then followed.
+ *
+ * Most of this file is read on use. This is for chrome that is already on
+ * screen when the switch is flipped: Preferences shares the window with it, so
+ * it has to change under the person who changed it. `PREF_CHANGED_EVENT` is
+ * that push and it is window local, which is all this needs.
+ */
+export function useLivePref(key: string, fallback: boolean): boolean {
+  const [value, setValue] = useState(() => readBoolPref(key, fallback));
+  useEffect(() => {
+    const onChange = (e: Event): void => {
+      const detail = (e as CustomEvent<PrefChanged>).detail;
+      if (detail?.key === key) setValue(detail.value);
+    };
+    window.addEventListener(PREF_CHANGED_EVENT, onChange);
+    return () => window.removeEventListener(PREF_CHANGED_EVENT, onChange);
+  }, [key]);
+  return value;
 }

@@ -25,6 +25,7 @@ remote-core = { path = "../remote-core" }
 vnc-core = { path = "../vnc-core" }
 rdp-core = { path = "../rdp-core" }
 boundary-driver = { path = "../boundary-driver" }
+boundary-codes = { path = "../boundary-codes" }
 boundary-session.workspace = true
 boundary-platform.workspace = true
 bench-stage = { path = "../bench-stage", default-features = false }

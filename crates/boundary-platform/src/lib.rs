@@ -68,16 +68,14 @@ mod mf;
 #[cfg(target_os = "macos")]
 mod sck;
 #[cfg(windows)]
+pub mod secure;
+#[cfg(any(windows, test))]
+mod secure_wire;
+#[cfg(windows)]
 pub mod system;
 pub mod video;
 #[cfg(target_os = "macos")]
 mod vt;
-
-/// Attach this thread to the desktop with the input, where that matters.
-fn on_input_desktop() {
-    #[cfg(windows)]
-    system::on_input_desktop();
-}
 
 #[derive(Clone)]
 pub struct Display {
@@ -171,6 +169,8 @@ pub fn open(id: u32) -> Result<Box<dyn Desktop>> {
         buttons: Vec::new(),
         keys: Vec::new(),
         clipboard: clipboard::Clipboard::new(),
+        #[cfg(windows)]
+        threaded: None,
         _awake: awake,
     }))
 }
@@ -228,11 +228,23 @@ fn capture_pixels(monitor: &Monitor) -> Result<(u32, u32, Vec<u8>)> {
 }
 #[cfg(windows)]
 fn capture_pixels(monitor: &Monitor) -> Result<(u32, u32, Vec<u8>)> {
-    let pixels = monitor
-        .capture_image()
-        .context("Screen capture failed. Check Screen Recording permission")?;
+    // Windows has no Screen Recording permission. This fails on a desktop
+    // the program cannot see, such as the secure desktop of a UAC prompt,
+    // and for a moment while the input desktop switches.
+    let pixels = monitor.capture_image().context("Screen capture failed")?;
     let (width, height) = pixels.dimensions();
     Ok((width, height, pixels.into_raw()))
+}
+
+/// The whole of a screen as a rectangle.
+#[cfg(windows)]
+fn whole_rect(frame: &Frame) -> Rect {
+    Rect {
+        x: 0,
+        y: 0,
+        width: frame.width,
+        height: frame.height,
+    }
 }
 
 /// Screens larger than this are shrunk to fit before they are sent.
@@ -264,6 +276,16 @@ const DUPLICATION_FIRST_MS: u32 = 100;
 /// desktop, where it will once the desktop switches back.
 #[cfg(windows)]
 const DUPLICATION_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+/// For this long after the input desktop switched, as to and from a UAC
+/// prompt, a duplication that cannot be had yet is tried again every
+/// [`SWITCH_RETRY`], no picture is taken the slow way, which comes out black
+/// or fails while the new desktop is being drawn, and a black picture is
+/// held back. Waiting the whole [`DUPLICATION_RETRY`] made a prompt take a
+/// second to show.
+#[cfg(windows)]
+const SWITCH_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
+#[cfg(windows)]
+const SWITCH_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// One display's screen, captured and shrunk to the size it is sent at.
 ///
@@ -289,6 +311,31 @@ pub struct Capturer {
     /// Why Desktop Duplication last stopped or would not start.
     #[cfg(windows)]
     trouble: Option<String>,
+    /// The way to the SYSTEM copy the service runs, which shows the secure
+    /// desktop. Only in the app the person runs: a copy that follows the
+    /// input desktop itself needs none.
+    #[cfg(windows)]
+    link: Option<secure::Linker>,
+    /// The secure desktop has the input, and screens come over the link.
+    #[cfg(windows)]
+    away: bool,
+    /// The next screen asked over the link must be all of it.
+    #[cfg(windows)]
+    away_whole: bool,
+    /// When the input desktop last switched.
+    #[cfg(windows)]
+    switched: Option<std::time::Instant>,
+    /// A black screen was held back after a switch: the next one handed
+    /// over is new all over.
+    #[cfg(windows)]
+    withheld: bool,
+    /// The helper may see and use the secure desktop through the SYSTEM
+    /// copy. When not, the last picture stays up while it shows.
+    #[cfg(windows)]
+    secure_allowed: bool,
+    /// The helper may type past an elevated window through the SYSTEM copy.
+    #[cfg(windows)]
+    elevated_allowed: bool,
     /// Whether to try a stream or a duplication at all.
     #[cfg_attr(not(windows), allow(dead_code))]
     accelerated: bool,
@@ -332,6 +379,24 @@ impl Capturer {
             retry: None,
             #[cfg(windows)]
             trouble: None,
+            #[cfg(windows)]
+            link: (accelerated && !system::following() && !system::remote_session()).then(|| {
+                let mut link = secure::Linker::default();
+                link.warm();
+                link
+            }),
+            #[cfg(windows)]
+            away: false,
+            #[cfg(windows)]
+            away_whole: false,
+            #[cfg(windows)]
+            switched: None,
+            #[cfg(windows)]
+            withheld: false,
+            #[cfg(windows)]
+            secure_allowed: true,
+            #[cfg(windows)]
+            elevated_allowed: true,
             accelerated,
             #[cfg(not(target_os = "linux"))]
             monitor,
@@ -395,10 +460,50 @@ impl Capturer {
     pub fn capture_changed(&mut self) -> Result<Option<Frame>> {
         self.damage = None;
         #[cfg(windows)]
+        return self.capture_windows();
+        #[cfg(not(windows))]
+        self.capture_other()
+    }
+    /// The screen if it changed, on Windows, where the input desktop can
+    /// switch under the capture: to a UAC prompt, the lock screen or the
+    /// Ctrl+Alt+Del screen and back. A switch never ends the session: the
+    /// last screen stays up until there is a picture of the new desktop.
+    #[cfg(windows)]
+    fn capture_windows(&mut self) -> Result<Option<Frame>> {
+        if self.away {
+            match system::on_person_desktop() {
+                Some(true) => self.come_back(),
+                _ => return Ok(self.secure_frame()),
+            }
+        }
+        // Held back a black screen and nothing better came: take the
+        // screen the slow way, which is drawn by now.
+        if self.withheld && !self.switching() {
+            self.withheld = false;
+            if let Ok(frame) = self.grab() {
+                self.last = Some(frame.clone());
+                return Ok(Some(frame));
+            }
+        }
         if let Some(changed) = self.duplicated() {
             let Some((frame, damage)) = changed else {
                 self.damage = Some(Vec::new());
                 return Ok(None);
+            };
+            if self.switching() && secure_wire::black(&frame) {
+                // Captured before the desktop switched to was drawn.
+                self.hold_black();
+                return Ok(None);
+            }
+            let damage = if std::mem::take(&mut self.withheld) {
+                vec![Rect {
+                    x: 0,
+                    y: 0,
+                    width: frame.width,
+                    height: frame.height,
+                }]
+            } else {
+                damage
             };
             if frame.width > self.max.0 || frame.height > self.max.1 {
                 // The GPU could not shrink it.
@@ -420,6 +525,30 @@ impl Capturer {
             self.last = None;
             return Ok(Some(frame));
         }
+        // No duplication: lost at a switch, or none to be had here.
+        if self.link.is_some() && system::on_person_desktop() == Some(false) {
+            self.go_away();
+            return Ok(self.secure_frame());
+        }
+        if self.switching() {
+            self.damage = Some(Vec::new());
+            return Ok(None);
+        }
+        match self.grab() {
+            Ok(frame) => {
+                self.last = Some(frame.clone());
+                Ok(Some(frame))
+            }
+            Err(_) if self.link.is_some() && system::on_person_desktop() == Some(false) => {
+                self.go_away();
+                Ok(self.secure_frame())
+            }
+            Err(error) => Err(error),
+        }
+    }
+    /// The screen if it changed, everywhere but Windows.
+    #[cfg(not(windows))]
+    fn capture_other(&mut self) -> Result<Option<Frame>> {
         #[cfg(target_os = "macos")]
         if let Some(stream) = &self.stream {
             match stream.next() {
@@ -456,11 +585,190 @@ impl Capturer {
             self.last = Some(frame.clone());
             Ok(Some(frame))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
             let frame = self.grab()?;
             self.last = Some(frame.clone());
             Ok(Some(frame))
+        }
+    }
+    /// Whether the input desktop switched a moment ago.
+    #[cfg(windows)]
+    fn switching(&self) -> bool {
+        self.switched.is_some_and(|t| t.elapsed() < SWITCH_GRACE)
+    }
+    /// The input desktop just switched, as the thread capturing found when
+    /// it followed it: whatever was duplicated showed the old one.
+    #[cfg(windows)]
+    fn desktop_moved(&mut self) {
+        self.duplication = None;
+        self.retry = None;
+        self.switched = Some(std::time::Instant::now());
+    }
+    /// A black screen came after a switch. It is not handed over, and the
+    /// next screen is read whole.
+    #[cfg(windows)]
+    fn hold_black(&mut self) {
+        self.withheld = true;
+        self.damage = Some(Vec::new());
+        if let Some(duplication) = self.duplication.as_mut() {
+            duplication.refresh();
+        }
+    }
+    /// The secure desktop took the input: its screens come from the SYSTEM
+    /// copy from now on.
+    #[cfg(windows)]
+    fn go_away(&mut self) {
+        eprintln!("The secure desktop has the input");
+        self.away = true;
+        self.away_whole = true;
+        self.duplication = None;
+        self.retry = None;
+        self.switched = Some(std::time::Instant::now());
+    }
+    /// The person's own desktop is back: capture it here again, at once.
+    #[cfg(windows)]
+    fn come_back(&mut self) {
+        eprintln!("The person's own desktop has the input again");
+        self.away = false;
+        self.duplication = None;
+        self.retry = None;
+        self.switched = Some(std::time::Instant::now());
+        if let Some(link) = self.link.as_mut() {
+            link.leave();
+        }
+    }
+    /// The secure desktop's screen from the SYSTEM copy, if it changed. With
+    /// no SYSTEM copy to ask, the last screen stays up.
+    #[cfg(windows)]
+    fn secure_frame(&mut self) -> Option<Frame> {
+        self.damage = Some(Vec::new());
+        if !self.secure_allowed {
+            // Not this helper's to see: the last picture stays up, and only
+            // the person's own desktop coming back is looked for.
+            if system::on_person_desktop() == Some(true) {
+                self.come_back();
+            }
+            return None;
+        }
+        let link = self.link.as_mut()?;
+        let whole = std::mem::take(&mut self.away_whole);
+        match link.capture(whole) {
+            Ok(secure::Got::Picture(frame, rects)) => {
+                if self.switching() && secure_wire::black(&frame) {
+                    self.away_whole = true;
+                    self.withheld = true;
+                    return None;
+                }
+                let first = std::mem::take(&mut self.withheld) || whole;
+                let (frame, rects) = if frame.width > self.max.0 || frame.height > self.max.1 {
+                    let frame = self.shrink(frame).ok()?;
+                    let all = whole_rect(&frame);
+                    (frame, vec![all])
+                } else if first {
+                    let all = whole_rect(&frame);
+                    (frame, vec![all])
+                } else {
+                    (frame, rects)
+                };
+                self.damage = Some(rects);
+                self.last = Some(frame.clone());
+                Some(frame)
+            }
+            Ok(secure::Got::Nothing) => None,
+            Ok(secure::Got::Normal) => {
+                self.come_back();
+                None
+            }
+            Err(error) => {
+                self.trouble = Some(format!("{error:#}"));
+                self.away_whole = true;
+                None
+            }
+        }
+    }
+    /// Whether the screen shows a secure desktop.
+    pub fn secure_desktop(&self) -> bool {
+        #[cfg(windows)]
+        return self.away || (system::following() && system::attached_secure());
+        #[cfg(not(windows))]
+        false
+    }
+    /// Deliver input through the SYSTEM copy where this process's own would
+    /// be dropped: on the secure desktop, and on the person's own desktop
+    /// while an elevated window has the foreground, which blocks input from
+    /// below for every window. `None` to deliver it here.
+    #[cfg(windows)]
+    fn secure_input(&mut self, input: &Input) -> Option<Result<()>> {
+        let refused = |reason: &str| {
+            Some(Err(InputUnavailable {
+                trouble: InputTrouble::Other,
+                reason: reason.into(),
+            }
+            .into()))
+        };
+        if self.away && !self.secure_allowed {
+            return refused(
+                "That computer is showing its lock screen or a permission prompt, and its owner has not allowed you to work there",
+            );
+        }
+        if !self.away {
+            // Windows drops input from a program for every window while one
+            // that runs above it, such as one opened with Run as
+            // administrator, has the foreground. Silently, so a helper saw
+            // nothing happen at all. The helper is told why instead, and how
+            // the person there can change it, whenever the input cannot go
+            // through the service's SYSTEM copy.
+            if !secure::input_blocked() {
+                return None;
+            }
+            if !self.elevated_allowed {
+                return refused(ELEVATED_NOT_ALLOWED);
+            }
+            let Some(link) = self.link.as_mut() else {
+                return refused(ELEVATED_NO_SERVICE);
+            };
+            return Some(link.input(input.clone()).map_err(|error| {
+                InputUnavailable {
+                    trouble: InputTrouble::Other,
+                    reason: format!(
+                        "An elevated window has the foreground, which only DeskVNC Support's service can type past: {error:#}"
+                    ),
+                }
+                .into()
+            }));
+        }
+        let reason = match self.link.as_mut() {
+            Some(link) => match link.input(input.clone()) {
+                Ok(()) => return Some(Ok(())),
+                Err(error) => format!(
+                    "Windows is showing its secure desktop, and DeskVNC Support's service could not type there: {error:#}"
+                ),
+            },
+            None => "Windows is showing its secure desktop, such as a UAC prompt or the lock screen, which only DeskVNC Support's service can type on".into(),
+        };
+        Some(Err(InputUnavailable {
+            trouble: InputTrouble::Other,
+            reason,
+        }
+        .into()))
+    }
+    /// Hold this capturer to what one helper may do on the secure desktop
+    /// and in elevated windows.
+    pub fn limit(&mut self, secure_desktop: bool, elevated: bool) {
+        #[cfg(windows)]
+        {
+            self.secure_allowed = secure_desktop;
+            self.elevated_allowed = elevated;
+        }
+        #[cfg(not(windows))]
+        let _ = (secure_desktop, elevated);
+    }
+    /// Let go of whatever the helper held down on the secure desktop.
+    #[cfg(windows)]
+    fn secure_release(&mut self) {
+        if let Some(link) = self.link.as_mut() {
+            link.release();
         }
     }
     /// A new screen from Desktop Duplication: `None` to capture another
@@ -472,7 +780,12 @@ impl Capturer {
             return None;
         }
         if self.duplication.is_none() {
-            if self.retry.is_some_and(|t| t.elapsed() < DUPLICATION_RETRY) {
+            let every = if self.switching() {
+                SWITCH_RETRY
+            } else {
+                DUPLICATION_RETRY
+            };
+            if self.retry.is_some_and(|t| t.elapsed() < every) {
                 return None;
             }
             self.retry = Some(std::time::Instant::now());
@@ -508,6 +821,7 @@ impl Capturer {
             Err(dxgi::Lost::Access) => {
                 self.duplication = None;
                 self.retry = None;
+                self.switched = Some(std::time::Instant::now());
                 self.trouble = Some("The desktop changed".into());
                 None
             }
@@ -563,6 +877,53 @@ impl Capturer {
     }
 }
 
+/// What the desktop's own capturer and the one on the capture thread share.
+/// The helper's limits are set on the desktop and must hold where the
+/// screen is captured, and input has to know whether the capture thread
+/// found the secure desktop, to send it through the SYSTEM copy.
+#[cfg(windows)]
+struct Shared {
+    secure_allowed: std::sync::atomic::AtomicBool,
+    elevated_allowed: std::sync::atomic::AtomicBool,
+    away: std::sync::atomic::AtomicBool,
+}
+
+/// A capturer on a thread of its own, which follows the input desktop as
+/// the desktop's own capture does.
+#[cfg(windows)]
+struct Threaded {
+    capturer: Capturer,
+    shared: std::sync::Arc<Shared>,
+}
+#[cfg(windows)]
+impl boundary_session::Capture for Threaded {
+    fn capture_changed(&mut self) -> Result<Option<Frame>> {
+        use std::sync::atomic::Ordering;
+        if system::on_input_desktop() {
+            self.capturer.desktop_moved();
+        }
+        self.capturer.limit(
+            self.shared.secure_allowed.load(Ordering::Acquire),
+            self.shared.elevated_allowed.load(Ordering::Acquire),
+        );
+        let captured = self.capturer.capture_changed();
+        self.shared
+            .away
+            .store(self.capturer.away, Ordering::Release);
+        captured
+    }
+    fn capture_damage(&self) -> Option<Vec<Rect>> {
+        self.capturer.capture_damage()
+    }
+    fn desktop_kind(&self) -> boundary_session::DesktopKind {
+        if self.capturer.secure_desktop() {
+            boundary_session::DesktopKind::Secure
+        } else {
+            boundary_session::DesktopKind::Normal
+        }
+    }
+}
+
 struct NativeDesktop {
     screen: Capturer,
     /// Made when the first event needs it, and tried again now and then
@@ -577,6 +938,9 @@ struct NativeDesktop {
     /// The person's clipboard on Windows, macOS and X11. Wayland goes
     /// through the portal instead.
     clipboard: clipboard::Clipboard,
+    /// Shared with the capturer on the capture thread, once there is one.
+    #[cfg(windows)]
+    threaded: Option<std::sync::Arc<Shared>>,
     _awake: Awake,
 }
 
@@ -760,21 +1124,81 @@ fn linux_keysym(key: Key) -> u32 {
         Key::Letter(c) => linux::keysym(c),
     }
 }
+impl NativeDesktop {
+    /// Follow the input desktop where this copy does, and start capturing
+    /// the one it moved to afresh.
+    fn follow(&mut self) {
+        #[cfg(windows)]
+        if system::on_input_desktop() {
+            self.screen.desktop_moved();
+        }
+    }
+    /// Where capture runs on a thread of its own, take over whether it found
+    /// the secure desktop, so input goes where the screen is. Coming back
+    /// lets go of whatever was held down there, as the capturer itself does.
+    #[cfg(windows)]
+    fn sync_away(&mut self) {
+        let Some(shared) = self.threaded.as_ref() else {
+            return;
+        };
+        let away = shared.away.load(std::sync::atomic::Ordering::Acquire);
+        if self.screen.away
+            && !away
+            && let Some(link) = self.screen.link.as_mut()
+        {
+            link.leave();
+        }
+        self.screen.away = away;
+    }
+}
 impl Desktop for NativeDesktop {
     fn capture(&mut self) -> Result<Frame> {
-        on_input_desktop();
+        self.follow();
         self.screen.capture()
     }
     fn capture_changed(&mut self) -> Result<Option<Frame>> {
-        on_input_desktop();
+        self.follow();
         self.screen.capture_changed()
+    }
+    fn desktop_kind(&self) -> boundary_session::DesktopKind {
+        if self.screen.secure_desktop() {
+            boundary_session::DesktopKind::Secure
+        } else {
+            boundary_session::DesktopKind::Normal
+        }
     }
     fn capture_damage(&self) -> Option<Vec<Rect>> {
         self.screen.capture_damage()
     }
+    /// On Windows, a capturer of the same display made on the capture
+    /// thread, where its Desktop Duplication starts and stays. This one is
+    /// kept for where the display is, which pointer moves need.
+    #[cfg(windows)]
+    fn capture_thread(&mut self) -> Option<boundary_session::CaptureMaker> {
+        use std::sync::atomic::AtomicBool;
+        let id = self.screen.monitor.id().ok()?;
+        let shared = std::sync::Arc::new(Shared {
+            secure_allowed: AtomicBool::new(self.screen.secure_allowed),
+            elevated_allowed: AtomicBool::new(self.screen.elevated_allowed),
+            away: AtomicBool::new(self.screen.away),
+        });
+        self.threaded = Some(shared.clone());
+        Some(Box::new(move || {
+            Ok(Box::new(Threaded {
+                capturer: Capturer::new(id)?,
+                shared,
+            }) as Box<dyn boundary_session::Capture>)
+        }))
+    }
     fn input(&mut self, input: Input) -> Result<()> {
         input.validate()?;
-        on_input_desktop();
+        #[cfg(windows)]
+        self.sync_away();
+        #[cfg(windows)]
+        if let Some(done) = self.screen.secure_input(&input) {
+            return done;
+        }
+        self.follow();
         match &input {
             Input::Button { button, down } => {
                 self.buttons.retain(|b| b != button);
@@ -858,7 +1282,22 @@ impl Desktop for NativeDesktop {
         );
         self.clipboard.set(text)
     }
+    fn limit(&mut self, secure_desktop: bool, elevated: bool) {
+        self.screen.limit(secure_desktop, elevated);
+        #[cfg(windows)]
+        if let Some(shared) = self.threaded.as_ref() {
+            use std::sync::atomic::Ordering;
+            shared
+                .secure_allowed
+                .store(secure_desktop, Ordering::Release);
+            shared.elevated_allowed.store(elevated, Ordering::Release);
+        }
+    }
     fn release(&mut self) {
+        #[cfg(windows)]
+        self.sync_away();
+        #[cfg(windows)]
+        self.screen.secure_release();
         #[cfg(target_os = "linux")]
         if let Some(remote) = self.remote.clone() {
             for button in self.buttons.drain(..) {
@@ -1036,6 +1475,13 @@ mod permissions {
         unsafe { AXIsProcessTrusted() }
     }
 }
+/// Told to a helper whose input meets a window that runs as administrator
+/// it is not allowed to control.
+pub const ELEVATED_NOT_ALLOWED: &str = "A window that runs as administrator is in front on that computer, and its owner has not allowed you to control those. They can allow it in DeskVNC Support, Settings, Unattended access: Control windows that run as administrator";
+/// Told to a helper whose input meets a window that runs as administrator
+/// with no service to type past it.
+pub const ELEVATED_NO_SERVICE: &str = "A window that runs as administrator is in front on that computer, and Windows keeps DeskVNC Support's typing and clicks away from it. The person there can close or answer that window, or allow Control windows that run as administrator in DeskVNC Support's settings, which sets up its service once";
+
 pub fn screen_permission() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -1059,6 +1505,16 @@ pub fn input_permission() -> bool {
 pub fn request_screen_permission() {
     #[cfg(target_os = "macos")]
     permissions::request();
+}
+/// Open System Settings at Screen Recording, where the app is switched on.
+pub fn open_screen_settings() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .spawn()?;
+    }
+    Ok(())
 }
 pub fn open_input_settings() -> Result<()> {
     #[cfg(target_os = "macos")]

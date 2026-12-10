@@ -17,6 +17,15 @@ import type {
 } from "../lib/types";
 import { inTauri, mustInvoke, safeInvoke, safeListen } from "../lib/tauri";
 import { MOCK_DISCOVERED, useMockData } from "../lib/mock";
+import {
+  PREF_ASK_BEFORE_SCAN,
+  PREF_CHANGED_EVENT,
+  PREF_MDNS,
+  readBoolPref,
+  writeBoolPref,
+  type PrefChanged,
+} from "../lib/prefs";
+import { ScanNotice } from "../components/ScanNotice";
 
 interface DiscoveryContextValue {
   discovered: DiscoveredHost[];
@@ -25,6 +34,10 @@ interface DiscoveryContextValue {
    * No target: scan the local subnets the shell deems safe, as the button
    * always did. A target: scan just those ranges; a refusal (too large, not
    * private, a scan already running) rejects, so the caller can say why.
+   *
+   * Until the person has ticked "Don't ask again", the scan first waits on
+   * {@link ScanNotice}, which says what a scan sends (#134). Cancelling there
+   * resolves without scanning: nothing went wrong, so there is nothing to say.
    */
   startScan: (target?: ScanTarget) => Promise<void>;
   /**
@@ -88,16 +101,58 @@ export function DiscoveryProvider({ children }: { children: ReactNode }): ReactN
     }).then((fn) => {
       unlisten = fn;
     });
-    void safeInvoke("start_discovery", undefined, null);
+    // The mDNS browse follows its Preferences switch, read now and again
+    // whenever it is flipped in this window. Before #134 nothing read it, so
+    // turning it off changed nothing.
+    let browsing = false;
+    const follow = (on: boolean): void => {
+      if (on === browsing) return;
+      browsing = on;
+      void safeInvoke(on ? "start_discovery" : "stop_discovery", undefined, null);
+    };
+    const onPref = (e: Event): void => {
+      const detail = (e as CustomEvent<PrefChanged>).detail;
+      if (detail?.key === PREF_MDNS) follow(detail.value);
+    };
+    window.addEventListener(PREF_CHANGED_EVENT, onPref);
+    follow(readBoolPref(PREF_MDNS, true));
     return () => {
       unlisten?.();
-      void safeInvoke("stop_discovery", undefined, null);
+      window.removeEventListener(PREF_CHANGED_EVENT, onPref);
+      follow(false);
     };
   }, [mock]);
+
+  /**
+   * The person's answer to {@link ScanNotice}, while it is on screen. One at
+   * a time: a second start while it is up is dropped, not queued behind it.
+   */
+  const answer = useRef<((go: boolean) => void) | null>(null);
+  const [asking, setAsking] = useState(false);
+
+  const mayScan = useCallback((): Promise<boolean> => {
+    if (!readBoolPref(PREF_ASK_BEFORE_SCAN, true)) return Promise.resolve(true);
+    if (answer.current) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      answer.current = resolve;
+      setAsking(true);
+    });
+  }, []);
+
+  const onAnswer = useCallback((go: boolean, dontAsk: boolean): void => {
+    if (go && dontAsk) writeBoolPref(PREF_ASK_BEFORE_SCAN, false);
+    const resolve = answer.current;
+    answer.current = null;
+    setAsking(false);
+    resolve?.(go);
+  }, []);
 
   const startScan = useCallback(async (target?: ScanTarget): Promise<void> => {
     // One scan at a time. The shell refuses a second one too; refusing here
     // keeps the running scan's progress on screen instead of resetting it.
+    if (running.current) return;
+    if (!(await mayScan())) return;
+    // Another window or the palette may have started one while we asked.
     if (running.current) return;
     running.current = true;
     if (mock) {
@@ -123,7 +178,7 @@ export function DiscoveryProvider({ children }: { children: ReactNode }): ReactN
       setScan((s) => ({ ...s, running: false }));
       throw err;
     }
-  }, [mock]);
+  }, [mock, mayScan]);
 
   const stopScan = useCallback(async (): Promise<void> => {
     if (!running.current) return;
@@ -152,7 +207,12 @@ export function DiscoveryProvider({ children }: { children: ReactNode }): ReactN
     () => ({ discovered, scan, startScan, stopScan, listNetworks }),
     [discovered, scan, startScan, stopScan, listNetworks],
   );
-  return <DiscoveryContext.Provider value={value}>{children}</DiscoveryContext.Provider>;
+  return (
+    <DiscoveryContext.Provider value={value}>
+      {children}
+      {asking ? <ScanNotice onAnswer={onAnswer} /> : null}
+    </DiscoveryContext.Provider>
+  );
 }
 
 export function useDiscovery(): DiscoveryContextValue {

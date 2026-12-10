@@ -25,6 +25,8 @@ boundary-codes = { path = "../boundary-codes" }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = "0.26"
+# Sound for sessions this app hosts.
+boundary-audio.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = "0.30"

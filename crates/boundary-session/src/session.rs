@@ -1,6 +1,7 @@
 use crate::pace::Pace;
 use crate::{
-    ClipboardRights, Desktop, Frame, HostNotice, Input, InputTrouble, InputUnavailable, Invitation,
+    ClipboardRights, Desktop, DesktopKind, Frame, HostNotice, Input, InputTrouble,
+    InputUnavailable, Invitation, audio,
     screen::{self, Rect},
     tools,
     video::{self, Update, VideoEncoder, VideoEncoders, VideoUnit},
@@ -12,7 +13,10 @@ use iroh::{
     endpoint::{Connection, presets},
 };
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, watch};
@@ -146,6 +150,8 @@ pub struct Session {
     /// Why the session ended, once it has with an error.
     ended: Ended,
     cancel: CancellationToken,
+    /// Sound, on either side (`crate::audio`).
+    audio: Arc<audio::Link>,
 }
 /// Why a session ended, kept where [`Session::input`] can say it.
 type Ended = Arc<Mutex<Option<String>>>;
@@ -163,6 +169,11 @@ pub struct Abilities {
     /// caller that reads updates that way may say so: [`Session::screen`]
     /// has nowhere to put a picture of video.
     pub video: bool,
+    /// With `video`, also take pictures of video that cover only part of the
+    /// screen, or that are smaller than the part they cover and are to be
+    /// stretched to fill it ([`VideoUnit::area`]). Only a caller that draws
+    /// those may say so.
+    pub video_area: bool,
     /// Carry clipboard text both ways: [`Session::send_clipboard`], and
     /// [`Event::ClipboardText`] and [`Event::ClipboardRights`]. Only a
     /// caller that reads those events may say so.
@@ -171,14 +182,17 @@ pub struct Abilities {
     /// as why input is not reaching the computer. A host that says nothing
     /// sends none.
     pub notices: bool,
+    /// Hear which desktop the screen is on as [`HostNotice::Desktop`], such
+    /// as a Windows UAC prompt. Only with `notices`.
+    pub desktop: bool,
 }
 impl Abilities {
     /// The video codecs to name in the first message.
     pub(crate) fn codecs(&self) -> Vec<String> {
-        if self.video {
-            vec![wire::H264.into()]
-        } else {
-            Vec::new()
+        match (self.video, self.video_area) {
+            (true, true) => vec![wire::H264.into(), wire::H264_AREA.into()],
+            (true, false) => vec![wire::H264.into()],
+            (false, _) => Vec::new(),
         }
     }
 }
@@ -344,6 +358,46 @@ impl Session {
             .try_send((machine, name))
             .map_err(|_| anyhow!("The session has ended"))
     }
+    /// On the host's side: let the helper hear this computer, or stop it.
+    /// On unless the person turns it off or, for an unattended helper, its
+    /// permissions say no; sound goes only while the helper also listens,
+    /// which it starts muted.
+    pub fn set_sound_allowed(&self, allowed: bool) {
+        self.audio.allowed.send_replace(allowed);
+    }
+    /// On the host's side, whether the person lets the helper hear sound.
+    pub fn sound_allowed(&self) -> bool {
+        *self.audio.allowed.borrow()
+    }
+    /// On the host's side, whether sound is going to the helper right now,
+    /// for the person to see.
+    pub fn sound_sending(&self) -> watch::Receiver<bool> {
+        self.audio.sending.subscribe()
+    }
+    /// On the helper's side: listen to the computer's sound, or stop. While
+    /// not listening the computer sends none and captures none. Packets go
+    /// to the sink set with [`Session::set_audio_sink`], which should be set
+    /// first.
+    pub fn set_listening(&self, listen: bool) {
+        self.audio.listen.send_replace(listen);
+    }
+    /// On the helper's side, what the computer said about sound: `None` for
+    /// a computer that sends none, else whether the person there allows it.
+    pub fn sound_offered(&self) -> watch::Receiver<Option<bool>> {
+        self.audio.offered.subscribe()
+    }
+    /// On the helper's side: what plays the sound that arrives, or `None`.
+    pub fn set_audio_sink(&self, sink: Option<Arc<dyn audio::AudioSink>>) {
+        *self.audio.sink.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+    }
+    /// Sound packets and bytes sent (host) or received (helper) so far.
+    pub fn sound_counts(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (
+            self.audio.packets.load(Relaxed),
+            self.audio.bytes.load(Relaxed),
+        )
+    }
     pub fn stop(&self) {
         self.set_control(false);
         self.cancel.cancel();
@@ -405,6 +459,7 @@ pub(crate) struct Worker {
     clipboard_out: mpsc::Receiver<String>,
     ended: Ended,
     cancel: CancellationToken,
+    pub(crate) audio: Arc<audio::Link>,
 }
 pub(crate) fn channels() -> (Session, Worker) {
     let (connectivity_tx, connectivity) = watch::channel(Connectivity::default());
@@ -427,6 +482,7 @@ pub(crate) fn channels() -> (Session, Worker) {
     let damage = Arc::new(Mutex::new(Damage::default()));
     let received = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let ended = Ended::default();
+    let audio = audio::Link::new();
     (
         Session {
             connectivity,
@@ -445,6 +501,7 @@ pub(crate) fn channels() -> (Session, Worker) {
             clipboard_out,
             ended: ended.clone(),
             cancel: cancel.clone(),
+            audio: audio.clone(),
         },
         Worker {
             connectivity: connectivity_tx,
@@ -464,6 +521,7 @@ pub(crate) fn channels() -> (Session, Worker) {
             clipboard_out: clipboard_out_rx,
             ended,
             cancel,
+            audio,
         },
     )
 }
@@ -533,8 +591,10 @@ pub fn viewer_with_tools(
         Abilities {
             tools: true,
             video: false,
+            video_area: false,
             clipboard: false,
             notices: false,
+            desktop: false,
         },
     )
 }
@@ -633,6 +693,9 @@ fn transport_config() -> Result<iroh::endpoint::QuicTransportConfig> {
                 .map_err(|e| anyhow!("Invalid idle timeout: {e}"))?,
         ))
         .congestion_controller_factory(Arc::new(congestion))
+        // Sound that waits more than a couple of tenths of a second is worth
+        // less than the sound after it: past this the oldest is dropped.
+        .datagram_send_buffer_size(crate::audio::SEND_BUFFER)
         .build())
 }
 
@@ -800,6 +863,13 @@ impl Drop for ForgetRights<'_> {
     }
 }
 /// Takes the tools client away when a helper's session ends, however it ends.
+/// The host's word on sound lasts as long as its session.
+struct ForgetSound<'a>(&'a audio::Link);
+impl Drop for ForgetSound<'_> {
+    fn drop(&mut self) {
+        self.0.offered.send_replace(None);
+    }
+}
 struct ForgetClient<'a>(&'a watch::Sender<Option<tools::Client>>);
 impl Drop for ForgetClient<'_> {
     fn drop(&mut self) {
@@ -930,6 +1000,7 @@ where
         screens,
         clipboard,
         notices,
+        desktop_notices,
         ..
     } = knock;
     let connection = &guard.0;
@@ -944,6 +1015,7 @@ where
             tools,
             clipboard,
             notices,
+            desktop_notices,
         },
         screens,
         desktop,
@@ -970,6 +1042,40 @@ async fn within<T>(limit: Duration, future: impl Future<Output = T>, why: &str) 
         .await
         .map_err(|_| anyhow!("{why}"))
 }
+/// How long a helper may say nothing before the host takes it as gone. It
+/// pings every second.
+const HELPER_SILENCE: Duration = Duration::from_secs(5);
+/// How often [`awake_within`] looks at the clock.
+const AWAKE_TICK: Duration = Duration::from_millis(250);
+/// [`within`], counting only the time this side was running to see an
+/// answer. A machine short of processor time can leave a whole process
+/// unscheduled for seconds: on a busy four core laptop the host's own
+/// encodes of a few typed keys took 1 to 2.5 s and its input waited 3 s.
+/// The helper's pings arrived meanwhile and sat unread. When the host ran
+/// again, the five second timer had run out and was seen before the network
+/// task had read them, and a session over a healthy link ended with "Helper
+/// stopped responding". Here each look at the clock counts at most two
+/// ticks, however long this side was away, so the pings that came while it
+/// was are read before silence is called.
+async fn awake_within<T>(limit: Duration, future: impl Future<Output = T>, why: &str) -> Result<T> {
+    tokio::pin!(future);
+    let mut silent = Duration::ZERO;
+    let mut last = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            biased;
+            value = &mut future => return Ok(value),
+            _ = tokio::time::sleep(AWAKE_TICK) => {
+                let now = tokio::time::Instant::now();
+                silent += (now - last).min(AWAKE_TICK * 2);
+                last = now;
+                if silent >= limit {
+                    bail!("{why}");
+                }
+            }
+        }
+    }
+}
 /// How long the person has to answer a helper before it is told nobody did.
 const APPROVAL_WAIT: Duration = Duration::from_secs(60);
 /// How long a new connection has to say hello before it is dropped.
@@ -985,6 +1091,8 @@ struct Knock {
     clipboard: bool,
     /// It reads [`Message::Notice`].
     notices: bool,
+    /// It reads [`HostNotice::Desktop`].
+    desktop_notices: bool,
 }
 /// A knock the person is being asked about.
 struct Asking {
@@ -1031,6 +1139,7 @@ async fn front_door(endpoint: Endpoint, invite: Arc<Invitation>, knocks: mpsc::S
                     screens,
                     clipboard,
                     notices,
+                    desktop,
                 } = wire::validate_hello(wire::read(&mut recv).await?, &invite)?;
                 Ok::<_, anyhow::Error>(Knock {
                     guard,
@@ -1041,6 +1150,7 @@ async fn front_door(endpoint: Endpoint, invite: Arc<Invitation>, knocks: mpsc::S
                     screens,
                     clipboard,
                     notices,
+                    desktop_notices: desktop,
                 })
             };
             if let Ok(Ok(knock)) = tokio::time::timeout(HELLO_WAIT, handshake).await {
@@ -1099,6 +1209,7 @@ where
         tools,
         clipboard,
         notices,
+        desktop_notices,
     } = offer;
     let mut tools_rx = worker.tools_tx.subscribe();
     if !tools {
@@ -1126,7 +1237,7 @@ where
     let input_permission = worker.control.clone();
     let (input_tx, input_rx) = mpsc::channel(128);
     let (screen_tx, screen_rx) = watch::channel(None::<Arc<Frame>>);
-    let (shown_tx, shown_rx) = watch::channel(0u64);
+    let (shown_tx, shown_rx) = watch::channel((0u64, Instant::now()));
     let (refresh_tx, refresh_rx) = watch::channel(0u64);
     let (encoders_tx, encoders_rx) = oneshot::channel();
     let (opened_tx, opened_rx) = oneshot::channel();
@@ -1135,6 +1246,16 @@ where
     // helper always ends up told where things stand, however fast it changes.
     let (input_told, mut told_rx) = watch::channel(None::<HostNotice>);
     let changes: Changes = Arc::new(Mutex::new(Some(Vec::new())));
+    // Which desktop the screen is on, and whether the next screen is the
+    // first from a desktop just switched to.
+    let (kind_tx, mut kind_rx) = watch::channel(DesktopKind::Normal);
+    let switched = Arc::new(AtomicBool::new(false));
+    // Sound, if this app can capture it, and the clock it and video are
+    // stamped with.
+    let sound = audio::captures().is_some();
+    let av = audio::VideoSide::new(audio::Clock::new());
+    let audio_link = worker.audio.clone();
+    let mut sound_rx = audio_link.allowed.subscribe();
     let cancel = worker.cancel.clone();
     let clipboard_link = clipboard.then(|| ClipboardLink {
         read: worker.clipboard_read.subscribe(),
@@ -1143,6 +1264,7 @@ where
     });
     let mut capture = tokio::task::spawn_blocking({
         let changes = changes.clone();
+        let switch = Switch::new(kind_tx, switched.clone());
         move || {
             desktop_loop(
                 desktop,
@@ -1152,6 +1274,7 @@ where
                 encoders_tx,
                 opened_tx,
                 changes,
+                switch,
                 clipboard_link,
                 InputWatch::new(input_told),
                 cancel,
@@ -1173,6 +1296,7 @@ where
             }),
             // The name it shows in Nearby, unless it found none to show.
             computer: Some(crate::nearby::computer_name()).filter(|n| n != "This computer"),
+            audio: sound.then(|| *sound_rx.borrow_and_update()),
         },
     )
     .await?;
@@ -1261,8 +1385,8 @@ where
     let control_tx = worker.control_tx.clone();
     let read_input = async {
         loop {
-            let length = within(
-                Duration::from_secs(5),
+            let length = awake_within(
+                HELPER_SILENCE,
                 wire::read_length(&mut recv),
                 "Helper stopped responding",
             )
@@ -1278,13 +1402,21 @@ where
             .await??;
             match message {
                 Message::Ping => {}
-                Message::Refresh if screens == Screens::Video => {
+                // Only a helper that reads stamped video says this.
+                Message::Listen(on) if sound => {
+                    av.stamp.store(true, std::sync::atomic::Ordering::Relaxed);
+                    audio_link.listen.send_replace(on);
+                }
+                Message::Refresh if screens.video() => {
                     refresh_tx.send_modify(|n| *n += 1);
                 }
                 Message::Shown(seq) if screens.acknowledged() => {
-                    shown_tx.send_if_modified(|shown| {
+                    shown_tx.send_if_modified(|(shown, at)| {
                         let newer = seq > *shown;
-                        *shown = (*shown).max(seq);
+                        if newer {
+                            *shown = seq;
+                            *at = Instant::now();
+                        }
                         newer
                     });
                 }
@@ -1349,6 +1481,7 @@ where
     let write_control = async {
         // Until the desktop loop ends, which says nothing more about input.
         let mut input_open = true;
+        let mut kind_open = true;
         loop {
             tokio::select! {
                 changed = worker.control.changed() => {
@@ -1421,10 +1554,29 @@ where
                         wire::write(&mut send, &Message::Notice(notice)).await?;
                     }
                 }
+                // A helper that reads it hears which desktop the screen is
+                // on, so it can say why the picture changed under it.
+                changed = kind_rx.changed(), if desktop_notices && kind_open => {
+                    if changed.is_err() {
+                        kind_open = false;
+                        continue;
+                    }
+                    let kind = *kind_rx.borrow_and_update();
+                    wire::write(&mut send, &Message::Notice(HostNotice::Desktop(kind))).await?;
+                }
                 changed = tools_rx.changed(), if tools => {
                     changed?;
                     let now = *tools_rx.borrow_and_update();
                     wire::write(&mut send, &Message::Tools(now)).await?;
+                }
+                // Only a helper that has said anything about sound is told:
+                // an older one ends the session on a message it does not know.
+                changed = sound_rx.changed(), if sound => {
+                    changed?;
+                    let now = *sound_rx.borrow_and_update();
+                    if av.stamp.load(std::sync::atomic::Ordering::Relaxed) {
+                        wire::write(&mut send, &Message::Sound(now)).await?;
+                    }
                 }
             }
         }
@@ -1452,16 +1604,25 @@ where
         result = read_input => result.map_err(link_lost),
         result = write_control => result.map_err(link_lost),
         result = serve_tools => result,
+        result = audio::host(connection, audio_link.clone(), av.clone()), if sound => result,
         result = async {
             match screens {
-                Screens::Tiles => send_updates(connection, screen_rx, shown_rx, &changes, None).await,
-                Screens::Video => {
+                Screens::Tiles => {
+                    send_updates(
+                        connection, screen_rx, shown_rx, &changes, &switched, None, &av, false,
+                    )
+                    .await
+                }
+                Screens::Video | Screens::VideoArea => {
                     send_updates(
                         connection,
                         screen_rx,
                         shown_rx,
                         &changes,
+                        &switched,
                         Some((encoders_rx, refresh_rx)),
+                        &av,
+                        screens == Screens::VideoArea,
                     )
                     .await
                 }
@@ -1502,6 +1663,8 @@ pub(crate) struct Offer {
     /// The helper reads [`Message::Notice`], such as why its input is not
     /// reaching the computer. An older one is never sent any.
     pub(crate) notices: bool,
+    /// The helper reads [`HostNotice::Desktop`] too.
+    pub(crate) desktop_notices: bool,
 }
 
 /// What the person reads when they let a helper see what they copy on a
@@ -1686,6 +1849,44 @@ const IDLE_CAPTURE: Duration = Duration::from_millis(100);
 /// How long a still screen stays on the busy pace after it last changed.
 const BUSY_FOR: Duration = Duration::from_secs(1);
 
+/// Which desktop the screen is on, as the desktop loop sees it, for the
+/// helper and for the sender of screens.
+struct Switch {
+    told: watch::Sender<DesktopKind>,
+    /// Set for the sender when the screen just handed over is the first
+    /// from a desktop just switched to.
+    switched: Arc<AtomicBool>,
+    kind: DesktopKind,
+    /// The desktop switched and no screen has come from the new one yet.
+    pending: bool,
+}
+impl Switch {
+    fn new(told: watch::Sender<DesktopKind>, switched: Arc<AtomicBool>) -> Self {
+        Self {
+            told,
+            switched,
+            kind: DesktopKind::Normal,
+            pending: false,
+        }
+    }
+    /// After every capture: what the desktop says it is on now.
+    fn look(&mut self, kind: DesktopKind) {
+        if kind == self.kind {
+            return;
+        }
+        eprintln!("The screen is now on the {kind:?} desktop");
+        self.kind = kind;
+        self.pending = true;
+        self.told.send_replace(kind);
+    }
+    /// A screen was handed to the sender.
+    fn produced(&mut self) {
+        if std::mem::take(&mut self.pending) {
+            self.switched.store(true, Ordering::Release);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn desktop_loop<F>(
     factory: F,
@@ -1695,6 +1896,7 @@ fn desktop_loop<F>(
     encoders: oneshot::Sender<Option<VideoEncoders>>,
     opened: oneshot::Sender<(bool, bool)>,
     changes: Changes,
+    switch: Switch,
     clipboard: Option<ClipboardLink>,
     mut input_watch: InputWatch,
     cancel: CancellationToken,
@@ -1719,16 +1921,51 @@ where
         clipboard.turn(desktop.0.as_mut());
     }
     let _ = opened.send((desktop.0.controllable(), has_clipboard));
-    let mut capture_at = Instant::now();
+    // Capture goes to a thread of its own where the desktop has one, and
+    // the screens with it. Stopped with this loop, whichever way it ends.
+    let stop = cancel.child_token();
+    let stopping = stop.clone().drop_guard();
+    let poked = Arc::new(AtomicBool::new(false));
+    let mut screens = Some(screens);
+    // Which desktop the screen is on is seen where the screen is captured.
+    let mut switch = Some(switch);
+    let mut thread = match capture_thread_wanted()
+        .then(|| desktop.0.capture_thread())
+        .flatten()
+    {
+        Some(make) => {
+            let (screens, changes, switch, poked, stop) = (
+                screens.take().context("Screens taken twice")?,
+                changes.clone(),
+                switch.take().context("Switch taken twice")?,
+                poked.clone(),
+                stop.clone(),
+            );
+            Some(
+                std::thread::Builder::new()
+                    .name("boundary-capture".into())
+                    .spawn(move || capture_loop(make, screens, changes, switch, poked, stop))
+                    .context("Could not start the capture thread")?,
+            )
+        }
+        None => None,
+    };
+    let mut capturing = Capturing::new();
     let mut last_input = Instant::now();
-    let mut last_change = Instant::now();
-    let mut last: Option<Arc<Frame>> = None;
     let mut generation = permission.borrow().generation;
     // After a typed character nothing more reaches the desktop until its
     // gap has passed, and what waits is held here in order.
     let mut held: Option<(u64, ToDesktop)> = None;
     let mut text_at = Instant::now();
     while !cancel.is_cancelled() {
+        // A capture that failed ends the session, as on one thread.
+        if thread.as_ref().is_some_and(|t| t.is_finished()) {
+            let finished = thread.take().context("Capture thread lost")?;
+            finished
+                .join()
+                .map_err(|_| anyhow!("The capture thread failed"))??;
+            break;
+        }
         let current = *permission.borrow();
         if current.generation != generation || last_input.elapsed() > Duration::from_secs(2) {
             desktop.0.release();
@@ -1783,8 +2020,8 @@ where
                             // Show what the input did as soon as it is
                             // drawn, rather than at the next turn of the
                             // clock.
-                            capture_at = Instant::now();
-                            last_change = Instant::now();
+                            capturing.poke();
+                            poked.store(true, Ordering::Release);
                         }
                         Err(error) => input_watch.failed(&error),
                     }
@@ -1798,55 +2035,154 @@ where
         if let Some(clipboard) = clipboard.as_mut() {
             clipboard.turn(desktop.0.as_mut());
         }
-        if Instant::now() >= capture_at {
-            let started = Instant::now();
-            // A still screen is not handed on: sending the same picture
-            // again only costs the link.
-            // A backend that says what changed saves comparing whole screens.
-            let captured = desktop.0.capture_changed()?;
-            let damage = desktop.0.capture_damage();
-            let told = damage.is_some();
-            let changed = captured.as_ref().is_some_and(|frame| {
-                damage.as_ref().map_or_else(
-                    || last.as_ref().is_none_or(|last| **last != *frame),
-                    |rects| !rects.is_empty() || last.is_none(),
-                )
-            });
-            crate::stats::captured(started.elapsed(), changed);
-            if let Some(frame) = captured.filter(|_| changed) {
-                note_changes(&changes, damage);
-                let frame = Arc::new(frame);
-                last = Some(frame.clone());
-                last_change = Instant::now();
-                if !cancel.is_cancelled() {
-                    screens.send_replace(Some(frame));
-                    crate::stats::produced();
-                }
-            }
-            // A desktop that says what changed answers "nothing" for next to
-            // nothing, so while it is busy it is asked eight times as often:
-            // a change is then picked up within a few milliseconds of being
-            // drawn, not up to a whole screen later.
-            let pace = if last_change.elapsed() >= BUSY_FOR {
-                IDLE_CAPTURE
-            } else if told {
-                POLL_CAPTURE
-            } else {
-                BUSY_CAPTURE
-            };
-            capture_at = started + pace;
+        if let (Some(screens), Some(switch)) = (screens.as_ref(), switch.as_mut()) {
+            capturing.turn(
+                &mut OnDesktop(desktop.0.as_mut()),
+                screens,
+                &changes,
+                switch,
+                &cancel,
+            )?;
         }
         // Input is looked for at least every millisecond: waiting up to four
         // here held each pointer move and key back two on average.
-        let mut wait = capture_at
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(1));
+        let mut wait = capturing.wait();
         if held.is_some() {
             wait = wait.min(text_at.saturating_duration_since(Instant::now()));
         }
         std::thread::sleep(wait.max(Duration::from_micros(500)));
     }
+    drop(stopping);
+    if let Some(thread) = thread {
+        thread
+            .join()
+            .map_err(|_| anyhow!("The capture thread failed"))??;
+    }
     Ok(())
+}
+
+/// Whether capture may have a thread of its own. `BOUNDARY_CAPTURE_THREAD=0`
+/// keeps it on the desktop's thread, as before, to measure one against the
+/// other.
+fn capture_thread_wanted() -> bool {
+    std::env::var_os("BOUNDARY_CAPTURE_THREAD").is_none_or(|v| v != "0")
+}
+
+/// A desktop's own capture, for the steps [`Capturing`] takes.
+struct OnDesktop<'a>(&'a mut dyn Desktop);
+impl crate::Capture for OnDesktop<'_> {
+    fn capture_changed(&mut self) -> Result<Option<Frame>> {
+        self.0.capture_changed()
+    }
+    fn capture_damage(&self) -> Option<Vec<Rect>> {
+        self.0.capture_damage()
+    }
+    fn desktop_kind(&self) -> DesktopKind {
+        self.0.desktop_kind()
+    }
+}
+
+/// Capture on a thread of its own until `stop`, handing changed screens on.
+/// Input that reached the desktop sets `poked`, and the next capture is at
+/// once.
+fn capture_loop(
+    make: crate::CaptureMaker,
+    screens: watch::Sender<Option<Arc<Frame>>>,
+    changes: Changes,
+    mut switch: Switch,
+    poked: Arc<AtomicBool>,
+    stop: CancellationToken,
+) -> Result<()> {
+    let mut capture = make()?;
+    let mut capturing = Capturing::new();
+    while !stop.is_cancelled() {
+        if poked.swap(false, Ordering::AcqRel) {
+            capturing.poke();
+        }
+        capturing.turn(capture.as_mut(), &screens, &changes, &mut switch, &stop)?;
+        std::thread::sleep(capturing.wait().max(Duration::from_micros(500)));
+    }
+    Ok(())
+}
+
+/// When to capture next, and what was captured last.
+struct Capturing {
+    capture_at: Instant,
+    last_change: Instant,
+    last: Option<Arc<Frame>>,
+}
+impl Capturing {
+    fn new() -> Self {
+        Self {
+            capture_at: Instant::now(),
+            last_change: Instant::now(),
+            last: None,
+        }
+    }
+    /// Input reached the desktop: capture at once, and keep the busy pace.
+    fn poke(&mut self) {
+        self.capture_at = Instant::now();
+        self.last_change = Instant::now();
+    }
+    /// How long until the next capture, a millisecond at most, so input is
+    /// looked for at least that often.
+    fn wait(&self) -> Duration {
+        self.capture_at
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(1))
+    }
+    /// Capture if it is time, and hand the screen on if it changed.
+    fn turn(
+        &mut self,
+        capture: &mut dyn crate::Capture,
+        screens: &watch::Sender<Option<Arc<Frame>>>,
+        changes: &Changes,
+        switch: &mut Switch,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        if Instant::now() < self.capture_at {
+            return Ok(());
+        }
+        let started = Instant::now();
+        // A still screen is not handed on: sending the same picture
+        // again only costs the link.
+        // A backend that says what changed saves comparing whole screens.
+        let captured = capture.capture_changed()?;
+        let damage = capture.capture_damage();
+        switch.look(capture.desktop_kind());
+        let told = damage.is_some();
+        let changed = captured.as_ref().is_some_and(|frame| {
+            damage.as_ref().map_or_else(
+                || self.last.as_ref().is_none_or(|last| **last != *frame),
+                |rects| !rects.is_empty() || self.last.is_none(),
+            )
+        });
+        crate::stats::captured(started.elapsed(), changed);
+        if let Some(frame) = captured.filter(|_| changed) {
+            note_changes(changes, damage);
+            switch.produced();
+            let frame = Arc::new(frame);
+            self.last = Some(frame.clone());
+            self.last_change = Instant::now();
+            if !cancel.is_cancelled() {
+                screens.send_replace(Some(frame));
+                crate::stats::produced();
+            }
+        }
+        // A desktop that says what changed answers "nothing" for next to
+        // nothing, so while it is busy it is asked eight times as often:
+        // a change is then picked up within a few milliseconds of being
+        // drawn, not up to a whole screen later.
+        let pace = if self.last_change.elapsed() >= BUSY_FOR {
+            IDLE_CAPTURE
+        } else if told {
+            POLL_CAPTURE
+        } else {
+            BUSY_CAPTURE
+        };
+        self.capture_at = started + pace;
+        Ok(())
+    }
 }
 /// The first character of `text` and the rest, where the desktop wants a gap
 /// between characters, or the whole text where it does not.
@@ -1927,6 +2263,39 @@ const MAX_VIDEO_GAP: Duration = Duration::from_millis(250);
 /// Data allowed on its way before the link has measured itself.
 const MIN_BYTES_IN_FLIGHT: u64 = 128 * 1024;
 
+/// How long the helper may say nothing about updates on their way before
+/// the link is taken for broken. A helper whose acknowledgements stopped
+/// while its pings went on held a host at twelve updates in flight for
+/// good: nothing more was sent, and nothing ended the session. As long as
+/// one screen may take to go ([`SCREEN_DEADLINE`]), since an update not
+/// answered in that time was not going to be.
+const ACK_DEADLINE: Duration = SCREEN_DEADLINE;
+
+/// The last update the helper said it had shown, and when that came in.
+/// The time is taken as the answer is read: the sender looks at answers
+/// only when it next has a screen, and timing them then made a 1 ms round
+/// trip over loopback read as 500 ms on a screen changing twice a second.
+type Answered = (u64, Instant);
+
+/// Wait for the helper to say it has shown more. `since` is when it last
+/// said anything about what is on its way ([`Pace::unanswered_since`]).
+/// False when the session is ending; an error once it has been silent for
+/// [`ACK_DEADLINE`], which ends the session as a lost link, so the helper
+/// connects again and starts from a whole screen.
+async fn answer(shown: &mut watch::Receiver<Answered>, since: Option<Instant>) -> Result<bool> {
+    let deadline = since.map_or_else(
+        || tokio::time::Instant::now() + ACK_DEADLINE,
+        |since| tokio::time::Instant::from_std(since + ACK_DEADLINE),
+    );
+    match tokio::time::timeout_at(deadline, shown.changed()).await {
+        Ok(changed) => Ok(changed.is_ok()),
+        Err(_) => bail!(
+            "The helper stopped saying it was shown screens for {} s",
+            ACK_DEADLINE.as_secs()
+        ),
+    }
+}
+
 /// Bytes the link carries in one round trip, as its congestion window has
 /// measured it.
 fn window(connection: &Connection) -> u64 {
@@ -1967,8 +2336,13 @@ type VideoSetup = (
 /// One video encoder and the screens it was made for.
 struct Video {
     encoder: Box<dyn VideoEncoder>,
+    /// The size of the screen it encodes from.
     width: u32,
     height: u32,
+    /// The part of that screen it covers, `None` for all of it.
+    area: Option<Rect>,
+    /// How many times smaller than that part each side of its pictures is.
+    scale: u32,
     /// Nothing has been sent from this encoder yet.
     fresh: bool,
     rate: (u32, u32),
@@ -1995,6 +2369,18 @@ struct Coder {
     held: Option<Unit>,
     /// The link carries a cut's tiles in a few milliseconds.
     fast: bool,
+    /// The video encoder's name was logged.
+    named: bool,
+    /// The helper draws video into part of the screen, stretched
+    /// ([`wire::Screens::VideoArea`]), and this host is willing to send it.
+    areas: bool,
+    /// The part of the screen this run of video covers, `None` for all.
+    area: Option<Rect>,
+    /// How much smaller than the screen video is made.
+    scale: video::Scale,
+    /// The size of the screen the helper last got as tiles: video for part
+    /// of the screen is only sent onto a screen of that size.
+    tiles_size: Option<(u32, u32)>,
 }
 enum Work {
     /// A new capture, and what the desktop said changed since the last one
@@ -2007,11 +2393,14 @@ enum Work {
     Whole(Arc<Frame>),
 }
 impl Coder {
-    fn new(framed: bool) -> Self {
+    fn new(framed: bool, areas: bool) -> Self {
         let mut tiles = screen::Encoder::default();
         if framed {
             tiles.lossless();
         }
+        // `BOUNDARY_VIDEO_AREA=0` sends whole screens of video at full size
+        // to every helper, as before, for measuring against.
+        let areas = areas && std::env::var("BOUNDARY_VIDEO_AREA").map_or(true, |v| v != "0");
         Self {
             tiles,
             framed,
@@ -2022,6 +2411,29 @@ impl Coder {
             last: None,
             held: None,
             fast: false,
+            named: false,
+            areas,
+            area: None,
+            scale: video::Scale::default(),
+            tiles_size: None,
+        }
+    }
+    /// Tiles of `frame` went to the helper, so its screen is that size.
+    fn sent_tiles(&mut self, frame: &Frame) {
+        self.tiles_size = Some((frame.width, frame.height));
+    }
+    /// The message that carries a picture of video.
+    fn unit_message(seq: u64, unit: &Unit) -> Vec<u8> {
+        match unit.area {
+            Some(area) => video::encode_area_unit(
+                seq,
+                area,
+                unit.width,
+                unit.height,
+                &unit.encoded,
+                unit.fresh,
+            ),
+            None => video::encode_unit(seq, unit.width, unit.height, &unit.encoded, unit.fresh),
         }
     }
     /// The messages that carry `work` to the helper, numbered from `seq` on,
@@ -2045,19 +2457,39 @@ impl Coder {
                 // it has few colours. Sending both cost 364 KB of video and
                 // then 738 KB of tiles on the shaped 30 ms link.
                 let cut = self.drop_held();
-                let shown = if cut {
-                    None
-                } else {
-                    self.video
-                        .as_mut()
-                        .filter(|v| v.width == frame.width && v.height == frame.height)
-                        .filter(|v| !v.fresh)
-                        .and_then(|v| v.encoder.shown())
+                let video = self
+                    .video
+                    .as_mut()
+                    .filter(|_| !cut)
+                    .filter(|v| v.width == frame.width && v.height == frame.height)
+                    .filter(|v| !v.fresh);
+                let stale = match video {
+                    // Whole screen, full size: compare with what it drew.
+                    Some(v) if v.area.is_none() && v.scale == 1 => v
+                        .encoder
+                        .shown()
+                        .map(|shown| video::stale_tiles(&frame, &shown)),
+                    // Part of the screen, or smaller: only that part.
+                    Some(v) => {
+                        let area = v.area.unwrap_or(Rect {
+                            x: 0,
+                            y: 0,
+                            width: frame.width,
+                            height: frame.height,
+                        });
+                        let shown = if v.scale == 1 {
+                            v.encoder.shown()
+                        } else {
+                            None
+                        };
+                        Some(video::stale_in_area(&frame, area, v.scale, shown.as_ref()))
+                    }
+                    None => None,
                 };
                 crate::stats::phase("shadow", now.elapsed());
-                let update = match shown {
-                    Some(shown) => {
-                        let stale = video::stale_tiles(&frame, &shown);
+                self.sent_tiles(&frame);
+                let update = match stale {
+                    Some(stale) => {
                         crate::stats::phase("compare", now.elapsed());
                         self.tiles.refine(frame, &stale, next, SETTLED_QUALITY)?
                     }
@@ -2082,6 +2514,7 @@ impl Coder {
                 self.policy.stop();
                 self.tiles.reset();
                 self.last = Some(frame.clone());
+                self.sent_tiles(&frame);
                 out.extend(
                     self.tiles
                         .update_at(frame, next, SETTLED_QUALITY)?
@@ -2091,34 +2524,43 @@ impl Coder {
             Work::Capture(frame, damage) => {
                 // Motion went on after a cut: send it after all, first.
                 if let Some(held) = self.held.take() {
-                    out.push(video::encode_unit(
-                        next,
-                        held.width,
-                        held.height,
-                        &held.encoded,
-                        held.fresh,
-                    ));
+                    out.push(Self::unit_message(next, &held));
                     next += 1;
                 }
-                let share = match (&self.last, &damage) {
+                let whole = Rect {
+                    x: 0,
+                    y: 0,
+                    width: frame.width,
+                    height: frame.height,
+                };
+                let (share, bounds) = match (&self.last, &damage) {
                     (Some(last), _) if last.width != frame.width || last.height != frame.height => {
-                        1.0
+                        (1.0, Some(whole))
                     }
-                    (Some(_), Some(rects)) => video::damage_share(rects, frame.width, frame.height),
-                    (Some(last), None) => video::changed_share(last, &frame),
-                    (None, _) => 1.0,
+                    (Some(_), Some(rects)) => (
+                        video::damage_share(rects, frame.width, frame.height),
+                        video::damage_bounds(rects, frame.width, frame.height),
+                    ),
+                    (Some(last), None) => video::changed_tiles(last, &frame),
+                    (None, _) => (1.0, Some(whole)),
                 };
                 self.last = Some(frame.clone());
                 let choice = match self.encoders {
                     Some(_) => self.policy.capture(share, now),
                     None => video::Choice::Tiles,
                 };
+                if let video::Choice::Video { start } = choice {
+                    self.follow(start, bounds, &frame);
+                }
                 match choice {
-                    video::Choice::Tiles => out.extend(
-                        self.tiles
-                            .update_with(frame, next, crate::JPEG_QUALITY, damage.as_deref())?
-                            .map(|u| self.kind(u)),
-                    ),
+                    video::Choice::Tiles => {
+                        self.sent_tiles(&frame);
+                        out.extend(
+                            self.tiles
+                                .update_with(frame, next, crate::JPEG_QUALITY, damage.as_deref())?
+                                .map(|u| self.kind(u)),
+                        )
+                    }
                     video::Choice::Video { start } => match self.passed_video(&frame, rate) {
                         Ok(Some(held)) if held.cut && self.fast => {
                             // On a fast link nothing is gained by waiting to
@@ -2132,6 +2574,7 @@ impl Coder {
                             }
                             self.policy.settle(now);
                             self.tiles.reset();
+                            self.sent_tiles(&frame);
                             out.extend(
                                 self.tiles
                                     .update_at(frame, next, SETTLED_QUALITY)?
@@ -2139,13 +2582,7 @@ impl Coder {
                             );
                         }
                         Ok(Some(held)) if held.cut => self.held = Some(held),
-                        Ok(Some(unit)) => out.push(video::encode_unit(
-                            next,
-                            unit.width,
-                            unit.height,
-                            &unit.encoded,
-                            unit.fresh,
-                        )),
+                        Ok(Some(unit)) => out.push(Self::unit_message(next, &unit)),
                         Ok(None) => {}
                         Err(_) => {
                             // An encoder that failed is not tried again in
@@ -2157,6 +2594,7 @@ impl Coder {
                             if !start {
                                 self.tiles.reset();
                             }
+                            self.sent_tiles(&frame);
                             out.extend(
                                 self.tiles
                                     .update_at(frame, next, crate::JPEG_QUALITY)?
@@ -2199,15 +2637,77 @@ impl Coder {
         self.tiles.passed();
         self.video(frame, rate)
     }
+    /// Which part of the screen this run of video covers, now that a capture
+    /// changed within `bounds`. A run starts on the part that moved; a change
+    /// outside it later makes it larger, never smaller, so everything that
+    /// changed while video ran is in it, and the helper's tiles outside it
+    /// stay true.
+    fn follow(&mut self, start: bool, bounds: Option<Rect>, frame: &Frame) {
+        if !self.areas || self.tiles_size != Some((frame.width, frame.height)) {
+            self.area = None;
+            return;
+        }
+        if start {
+            self.area = bounds.and_then(|b| video::video_area(b, frame.width, frame.height));
+        } else if let (Some(area), Some(b)) = (self.area, bounds)
+            && !video::contains(area, b)
+        {
+            self.area = video::video_area(video::union(area, b), frame.width, frame.height);
+        }
+    }
     fn video(&mut self, frame: &Frame, rate: (u32, u32)) -> Result<Option<Unit>> {
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: frame.width,
+            height: frame.height,
+        };
+        // Part of the screen, or smaller, only onto the screen the helper has.
+        let areas = self.areas && self.tiles_size == Some((frame.width, frame.height));
+        let area = self.area.filter(|_| areas);
+        let part = area.unwrap_or(whole);
+        let scale = if areas {
+            self.scale.choose(
+                part.width as u64 * part.height as u64,
+                self.ask.rate(rate.0),
+                rate.1,
+            )
+        } else {
+            1
+        };
         let video = match self.video.take() {
-            Some(v) if v.width == frame.width && v.height == frame.height => v,
+            Some(v)
+                if v.width == frame.width
+                    && v.height == frame.height
+                    && v.area == area
+                    && v.scale == scale =>
+            {
+                v
+            }
             _ => {
                 let make = self.encoders.as_ref().context("No video encoder")?;
+                let (width, height) = if area.is_none() && scale == 1 {
+                    (frame.width, frame.height)
+                } else {
+                    video::shrunk(part, scale)
+                };
+                let encoder = make(width, height)?;
+                // Once a session, so a measurement says what encoded it.
+                if !std::mem::replace(&mut self.named, true) {
+                    eprintln!("Video encoder: {} at {width}x{height}", encoder.name());
+                }
+                if crate::stats::enabled() {
+                    eprintln!(
+                        "VIDEO {width}x{height} for {}x{} at {},{} (scale {scale})",
+                        part.width, part.height, part.x, part.y
+                    );
+                }
                 Video {
-                    encoder: make(frame.width, frame.height)?,
+                    encoder,
                     width: frame.width,
                     height: frame.height,
+                    area,
+                    scale,
                     fresh: true,
                     rate: (0, 0),
                     typical: 0,
@@ -2228,7 +2728,15 @@ impl Coder {
         // picture this encoder last made, so the next one follows on from it:
         // a keyframe there cost a third of a second on a slow link before
         // the first moving picture.
-        let mut encoded = video.encoder.encode(frame, video.fresh)?;
+        let shrunk = (video.area.is_some() || video.scale > 1)
+            .then(|| video::shrink(frame, part, video.scale));
+        let picture = shrunk.as_ref().unwrap_or(frame);
+        let encoding = Instant::now();
+        let mut encoded = video.encoder.encode(picture, video.fresh)?;
+        self.scale.encoded(
+            picture.width as u64 * picture.height as u64,
+            encoding.elapsed(),
+        );
         video::shown_at_once(&mut encoded);
         if encoded.data.is_empty() {
             // The encoder skipped this screen to keep to its rate.
@@ -2258,10 +2766,14 @@ impl Coder {
             self.ask.made(rate.0, size);
         }
         let fresh = std::mem::replace(&mut video.fresh, false);
+        let (width, height) = shrunk
+            .as_ref()
+            .map_or((frame.width, frame.height), |s| (s.width, s.height));
         Ok(Some(Unit {
             encoded,
-            width: frame.width,
-            height: frame.height,
+            width,
+            height,
+            area: shrunk.is_some().then_some(part),
             fresh,
             cut,
         }))
@@ -2278,8 +2790,12 @@ const CUT_BYTES: usize = 160 * 1024;
 /// A picture of video, encoded, not yet numbered.
 struct Unit {
     encoded: video::Encoded,
+    /// The picture's own size.
     width: u32,
     height: u32,
+    /// The part of the screen it is drawn into, `None` for all of it at
+    /// the picture's size.
+    area: Option<Rect>,
     fresh: bool,
     cut: bool,
 }
@@ -2287,7 +2803,7 @@ struct Unit {
 /// The bit rate and screens a second video should aim at on this link now:
 /// what the congestion window allows, lowered by the pacer while the link
 /// queues.
-fn link_rate(connection: &Connection, pace: &mut Pace) -> (u32, u32) {
+fn link_rate(connection: &Connection, pace: &mut Pace, av: &audio::VideoSide) -> (u32, u32) {
     let (cwnd, rtt) = connection
         .paths()
         .iter()
@@ -2296,6 +2812,8 @@ fn link_rate(connection: &Connection, pace: &mut Pace) -> (u32, u32) {
             (path.stats().cwnd, path.rtt())
         });
     let bits = pace.bitrate(video::bitrate(cwnd.max(MIN_BYTES_IN_FLIGHT), rtt));
+    // Room for sound while it plays.
+    let bits = crate::pace::less_audio(bits, av.bitrate.load(std::sync::atomic::Ordering::Relaxed));
     (bits, video::frame_rate(bits))
 }
 
@@ -2323,12 +2841,16 @@ fn link_fast(connection: &Connection) -> bool {
 /// is encoded when it goes on, so a slow link gets fewer updates rather than
 /// late ones. Video follows the same rule, and its bit rate follows the
 /// link, so a slow link gets fewer and smaller pictures rather than a queue.
+#[allow(clippy::too_many_arguments)]
 async fn send_updates(
     connection: &Connection,
     mut screens: watch::Receiver<Option<Arc<Frame>>>,
-    mut shown: watch::Receiver<u64>,
+    mut shown: watch::Receiver<Answered>,
     changes: &Mutex<Option<Vec<Rect>>>,
+    switched: &AtomicBool,
     video: Option<VideoSetup>,
+    av: &audio::VideoSide,
+    areas: bool,
 ) -> Result<()> {
     let framed = video.is_some();
     let (mut encoders, mut refresh) = match video {
@@ -2343,13 +2865,17 @@ async fn send_updates(
             screen::MAGIC
         })
         .await?;
-    let mut coder = Some(Coder::new(framed));
+    let mut coder = Some(Coder::new(framed, areas));
     let mut seq = 0u64;
     let mut pace = Pace::new(Instant::now());
     let mut next_video = tokio::time::Instant::now();
+    // When the screen being sent was taken, as near as this loop knows:
+    // when it took it from the capture.
+    let mut captured = Instant::now();
     loop {
         loop {
-            pace.on_ack(*shown.borrow_and_update(), Instant::now());
+            let (acked, at) = *shown.borrow_and_update();
+            pace.on_ack(acked, at);
             let most = if coder.as_ref().is_some_and(|c| c.policy.on_video()) {
                 MAX_VIDEO_IN_FLIGHT
             } else {
@@ -2369,7 +2895,7 @@ async fn send_updates(
             }
             pace.on_full(Instant::now());
             let waiting = Instant::now();
-            if shown.changed().await.is_err() {
+            if !answer(&mut shown, pace.unanswered_since()).await? {
                 return std::future::pending().await;
             }
             crate::stats::waited(waiting.elapsed());
@@ -2419,12 +2945,23 @@ async fn send_updates(
                     tokio::time::sleep_until(next_video).await;
                 }
                 let frame = screens.borrow_and_update().clone().context("Missing screen")?;
+                captured = Instant::now();
                 crate::stats::taken();
                 let damage = changes
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .replace(Vec::new());
-                Work::Capture(frame, damage)
+                // The first screen from a desktop just switched to, such as
+                // a UAC prompt, is a cut to something new that then sits
+                // still: it goes sharp at once, as for a helper that asked
+                // for the whole screen. As video it went as a blurred
+                // keyframe first and was made sharp a tenth of a second
+                // later.
+                if switched.swap(false, Ordering::AcqRel) {
+                    Work::Whole(frame)
+                } else {
+                    Work::Capture(frame, damage)
+                }
             }
             _ = tokio::time::sleep_until(settles.unwrap_or_else(tokio::time::Instant::now)), if settles.is_some() => {
                 match screens.borrow_and_update().clone() {
@@ -2433,7 +2970,7 @@ async fn send_updates(
                 }
             }
         };
-        let rate = link_rate(connection, &mut pace);
+        let rate = link_rate(connection, &mut pace, av);
         let mut working = coder.take().context("Screen encoder lost")?;
         working.fast = link_fast(connection);
         let next = seq + 1;
@@ -2475,6 +3012,13 @@ async fn send_updates(
         }
         coder = Some(working);
         for update in update? {
+            // Video carries when its screen was taken, for a helper that
+            // lines it up with sound.
+            let update = if av.stamp.load(std::sync::atomic::Ordering::Relaxed) {
+                video::stamp_unit(update, av.clock.micros(captured))
+            } else {
+                update
+            };
             seq += 1;
             let writing = Instant::now();
             tokio::time::timeout(SCREEN_DEADLINE, async {
@@ -2582,6 +3126,7 @@ async fn run_viewer(
             video: abilities.codecs(),
             clipboard: abilities.clipboard,
             notices: abilities.notices,
+            desktop: abilities.desktop,
         },
     )
     .await?;
@@ -2720,13 +3265,20 @@ async fn watch(
         "Approval timed out",
     )
     .await??;
-    let (control, tools, clipboard, computer) = match grant {
+    let (control, tools, clipboard, computer, sound) = match grant {
         Message::Granted {
             control,
             tools,
             clipboard,
             computer,
-        } => (control, tools, clipboard, computer.and_then(computer_label)),
+            audio,
+        } => (
+            control,
+            tools,
+            clipboard,
+            computer.and_then(computer_label),
+            audio,
+        ),
         Message::Refused(reason) => return Err(Refusal(reason).into()),
         _ => return Err(Refusal("The person declined this connection".into()).into()),
     };
@@ -2758,6 +3310,17 @@ async fn watch(
     let clipboard_rights = worker.clipboard_rights.clone();
     let events = worker.events.clone();
     let tools_tx = worker.tools_tx.clone();
+    // Only a host that said it sends sound is ever asked for it. Whatever
+    // this side wants now is said first, which also tells the host this
+    // helper reads stamped video.
+    let audio_link = worker.audio.clone();
+    audio_link.offered.send_replace(sound);
+    let _forget_sound = ForgetSound(&audio_link);
+    let mut listen_rx = audio_link.listen.subscribe();
+    if sound.is_some() {
+        let now = *listen_rx.borrow_and_update();
+        wire::write(&mut send, &Message::Listen(now)).await?;
+    }
     let (shown_tx, mut shown_rx) = watch::channel(0u64);
     // Whether the host's updates said it sends video, the only kind of host
     // that is asked for the screen again.
@@ -2796,6 +3359,9 @@ async fn watch(
                 Message::Notice(notice) if notices => {
                     events.send(Event::Notice(notice)).await?;
                 }
+                Message::Sound(allowed) if sound.is_some() => {
+                    audio_link.offered.send_replace(Some(allowed));
+                }
                 _ => bail!("Unexpected host message"),
             }
         }
@@ -2827,6 +3393,9 @@ async fn watch(
                 // never hold input up, and a stream of input never holds
                 // them up either.
                 Ok(()) = shown_rx.changed() => Message::Shown(*shown_rx.borrow_and_update()),
+                Ok(()) = listen_rx.changed(), if sound.is_some() => {
+                    Message::Listen(*listen_rx.borrow_and_update())
+                }
                 Ok(()) = refresh.changed() => {
                     refresh.borrow_and_update();
                     if !*video_rx.borrow() {
@@ -2893,6 +3462,16 @@ async fn watch(
         result = read_control => result,
         result = write_input => result,
         result = read_frames => result,
+        // A link that cannot carry sound still carries the screen.
+        _ = async {
+            if sound.is_none() {
+                return std::future::pending().await;
+            }
+            if let Err(error) = audio::receive(connection, &audio_link).await {
+                eprintln!("Sound stopped: {error:#}");
+            }
+            std::future::pending::<()>().await
+        } => Ok(()),
         _ = connection.closed() => Ok(()),
     }
 }
@@ -2920,6 +3499,13 @@ async fn read_updates(
                 video::KIND_TILES => skip = 1,
                 video::KIND_VIDEO => {
                     let (seq, unit) = video::decode_unit(&bytes[1..])?;
+                    show_video(frames, damage, unit);
+                    shown.send_replace(seq);
+                    continue;
+                }
+                // Only sent to a helper that named it, as this one did.
+                video::KIND_VIDEO_AREA => {
+                    let (seq, unit) = video::decode_area_unit(&bytes[1..])?;
                     show_video(frames, damage, unit);
                     shown.send_replace(seq);
                     continue;
@@ -3037,6 +3623,77 @@ mod relay_tests {
         assert_eq!(computer_label("\u{1b}[2J".into()), Some("[2J".into()));
         assert_eq!(computer_label(" \t ".into()), None);
         assert_eq!(computer_label("x".repeat(200)).unwrap().len(), 80);
+    }
+
+    /// A host whose whole process stalls longer than the limit, while the
+    /// helper's answer arrives and waits for the task that reads the network
+    /// to hand it on. Returns whether the wait got the answer.
+    fn stalled_host(awake: bool) -> bool {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (arrived, network) = tokio::sync::oneshot::channel::<()>();
+            let (handed, answer) = tokio::sync::oneshot::channel::<()>();
+            // The network task: the answer is read and handed on a few
+            // turns after it arrives, as a QUIC stream's is.
+            tokio::spawn(async move {
+                let _ = network.await;
+                for _ in 0..3 {
+                    tokio::task::yield_now().await;
+                }
+                let _ = handed.send(());
+            });
+            let limit = Duration::from_secs(1);
+            let why = "Helper stopped responding";
+            let waiting = tokio::spawn(async move {
+                if awake {
+                    awake_within(limit, answer, why).await.is_ok()
+                } else {
+                    within(limit, answer, why).await.is_ok()
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            // The answer arrives while the only thread is held for 1.5 s,
+            // longer than the whole limit.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let _ = arrived.send(());
+            });
+            std::thread::sleep(Duration::from_millis(1500));
+            waiting.await.unwrap()
+        })
+    }
+
+    /// The intermittent "Helper stopped responding" on a busy laptop: a
+    /// stall of the host itself counted as the helper's silence.
+    #[test]
+    fn a_stall_of_the_host_is_not_the_helpers_silence() {
+        assert!(
+            !stalled_host(false),
+            "the plain timeout should show the fault"
+        );
+        assert!(stalled_host(true), "the stall counted as silence");
+    }
+
+    /// With nothing coming, silence is still called on time.
+    #[tokio::test]
+    async fn silence_is_still_called_on_time() {
+        let started = std::time::Instant::now();
+        let late = awake_within(
+            Duration::from_secs(1),
+            std::future::pending::<()>(),
+            "Helper stopped responding",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(format!("{late:#}"), "Helper stopped responding");
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_millis(1600),
+            "{took:?}"
+        );
     }
 
     #[tokio::test]
@@ -3315,6 +3972,256 @@ mod relay_tests {
 }
 
 #[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    // The clock is paused in these tests, and only tokio's moves.
+
+    /// A helper that stops acknowledging ends the wait after the deadline
+    /// rather than leaving the host waiting for good, and one that answers
+    /// in time is waited for.
+    #[tokio::test(start_paused = true)]
+    async fn a_helper_that_stops_answering_is_given_up_on() {
+        let (tx, mut rx) = watch::channel((0u64, Instant::now()));
+        let since = tokio::time::Instant::now().into_std();
+        let answered = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            tx.send_replace((5, Instant::now()));
+            // Kept open, so only the silence can end the next wait.
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            drop(tx);
+        });
+        assert!(answer(&mut rx, Some(since)).await.unwrap());
+        assert_eq!(rx.borrow_and_update().0, 5);
+        let from = tokio::time::Instant::now();
+        let error = answer(&mut rx, Some(tokio::time::Instant::now().into_std()))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("stopped saying"), "{error:#}");
+        let waited = from.elapsed();
+        assert!(
+            waited >= ACK_DEADLINE && waited < ACK_DEADLINE + Duration::from_secs(1),
+            "{waited:?}"
+        );
+        answered.abort();
+    }
+
+    /// The silence counts from when the helper last answered, not from when
+    /// the host began to wait: a host that has waited most of the deadline
+    /// already does not wait a whole one more.
+    #[tokio::test(start_paused = true)]
+    async fn the_deadline_counts_from_the_last_answer() {
+        let (_tx, mut rx) = watch::channel((0u64, Instant::now()));
+        let since = tokio::time::Instant::now().into_std();
+        tokio::time::sleep(ACK_DEADLINE - Duration::from_secs(2)).await;
+        let from = tokio::time::Instant::now();
+        assert!(answer(&mut rx, Some(since)).await.is_err());
+        assert!(from.elapsed() <= Duration::from_secs(2));
+    }
+
+    /// A session that is ending is not an error here.
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_channel_is_the_session_ending() {
+        let (tx, mut rx) = watch::channel((0u64, Instant::now()));
+        drop(tx);
+        assert!(
+            !answer(&mut rx, Some(tokio::time::Instant::now().into_std()))
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod capture_thread_tests {
+    use super::*;
+
+    /// How long each capture takes, as a changed screen on the Windows
+    /// laptop did.
+    const SLOW: Duration = Duration::from_millis(60);
+
+    fn picture(n: u8) -> Frame {
+        Frame {
+            width: 2,
+            height: 2,
+            rgba: vec![n; 16],
+        }
+    }
+
+    /// A capture that is slow and changes every time.
+    struct Slow(u8);
+    impl crate::Capture for Slow {
+        fn capture_changed(&mut self) -> Result<Option<Frame>> {
+            std::thread::sleep(SLOW);
+            self.0 = self.0.wrapping_add(1);
+            Ok(Some(picture(self.0)))
+        }
+    }
+
+    /// A desktop that notes when input reached it, and whose capture, on
+    /// its own thread or not, takes [`SLOW`].
+    struct Desk {
+        seen: Arc<Mutex<Vec<Instant>>>,
+        threaded: bool,
+        failing: bool,
+        n: u8,
+    }
+    impl Desktop for Desk {
+        fn capture(&mut self) -> Result<Frame> {
+            std::thread::sleep(SLOW);
+            Ok(picture(1))
+        }
+        fn capture_changed(&mut self) -> Result<Option<Frame>> {
+            std::thread::sleep(SLOW);
+            self.n = self.n.wrapping_add(1);
+            Ok(Some(picture(self.n)))
+        }
+        fn input(&mut self, _input: Input) -> Result<()> {
+            self.seen.lock().unwrap().push(Instant::now());
+            Ok(())
+        }
+        fn release(&mut self) {}
+        fn capture_thread(&mut self) -> Option<crate::CaptureMaker> {
+            if !self.threaded {
+                return None;
+            }
+            let failing = self.failing;
+            Some(Box::new(move || {
+                anyhow::ensure!(!failing, "no screen here");
+                Ok(Box::new(Slow(0)) as Box<dyn crate::Capture>)
+            }))
+        }
+    }
+
+    /// Clicks sent 7 ms apart while the screen keeps changing: the worst
+    /// wait between a click being sent and reaching the desktop, and the
+    /// screens handed on meanwhile.
+    fn run(threaded: bool) -> (Duration, usize) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (input_tx, input_rx) = mpsc::channel(128);
+        let (_permission_tx, permission_rx) = watch::channel(Permission {
+            allowed: true,
+            generation: 0,
+        });
+        let (screens_tx, mut screens_rx) = watch::channel(None);
+        let (encoders_tx, _encoders_rx) = oneshot::channel();
+        let (opened_tx, _opened_rx) = oneshot::channel();
+        let cancel = CancellationToken::new();
+        let worker = std::thread::spawn({
+            let seen = seen.clone();
+            let cancel = cancel.clone();
+            move || {
+                desktop_loop(
+                    move || {
+                        Ok(Box::new(Desk {
+                            seen,
+                            threaded,
+                            failing: false,
+                            n: 0,
+                        }) as Box<dyn Desktop>)
+                    },
+                    input_rx,
+                    permission_rx,
+                    screens_tx,
+                    encoders_tx,
+                    opened_tx,
+                    Arc::new(Mutex::new(Some(Vec::new()))),
+                    Switch::new(
+                        watch::channel(DesktopKind::Normal).0,
+                        Arc::new(AtomicBool::new(false)),
+                    ),
+                    None,
+                    InputWatch::new(watch::channel(None).0),
+                    cancel,
+                )
+            }
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let mut sent = Vec::new();
+        let mut screens = 0;
+        for _ in 0..30 {
+            sent.push(Instant::now());
+            input_tx
+                .try_send((
+                    0,
+                    ToDesktop::Input(Input::Button {
+                        button: crate::Button::Left,
+                        down: true,
+                    }),
+                ))
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(7));
+            if screens_rx.has_changed().unwrap_or(false) {
+                screens_rx.borrow_and_update();
+                screens += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        cancel.cancel();
+        worker.join().unwrap().unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), sent.len(), "every click arrives");
+        let worst = sent
+            .iter()
+            .zip(seen.iter())
+            .map(|(s, r)| r.saturating_duration_since(*s))
+            .max()
+            .unwrap();
+        (worst, screens)
+    }
+
+    /// With capture on the desktop's thread a click waits behind a capture
+    /// in progress; with capture on its own it does not, and screens still
+    /// come.
+    #[test]
+    fn input_does_not_wait_behind_a_slow_capture() {
+        let (alone, screens) = run(true);
+        assert!(alone < Duration::from_millis(25), "worst wait {alone:?}");
+        assert!(screens >= 2, "{screens} screens");
+        let (shared, _) = run(false);
+        assert!(shared >= Duration::from_millis(40), "worst wait {shared:?}");
+    }
+
+    /// A capture thread that cannot start ends the desktop loop with why.
+    #[test]
+    fn a_capture_thread_that_fails_ends_the_session() {
+        let (_input_tx, input_rx) = mpsc::channel(8);
+        let (_permission_tx, permission_rx) = watch::channel(Permission {
+            allowed: true,
+            generation: 0,
+        });
+        let (screens_tx, _screens_rx) = watch::channel(None);
+        let (encoders_tx, _encoders_rx) = oneshot::channel();
+        let (opened_tx, _opened_rx) = oneshot::channel();
+        let ended = desktop_loop(
+            || {
+                Ok(Box::new(Desk {
+                    seen: Arc::default(),
+                    threaded: true,
+                    failing: true,
+                    n: 0,
+                }) as Box<dyn Desktop>)
+            },
+            input_rx,
+            permission_rx,
+            screens_tx,
+            encoders_tx,
+            opened_tx,
+            Arc::new(Mutex::new(Some(Vec::new()))),
+            Switch::new(
+                watch::channel(DesktopKind::Normal).0,
+                Arc::new(AtomicBool::new(false)),
+            ),
+            None,
+            InputWatch::new(watch::channel(None).0),
+            CancellationToken::new(),
+        );
+        let error = ended.unwrap_err();
+        assert!(format!("{error:#}").contains("no screen here"), "{error:#}");
+    }
+}
+
+#[cfg(test)]
 mod typing_tests {
     use super::*;
     use crate::Key;
@@ -3388,6 +4295,10 @@ mod typing_tests {
                     encoders_tx,
                     opened_tx,
                     Arc::new(Mutex::new(Some(Vec::new()))),
+                    Switch::new(
+                        watch::channel(DesktopKind::Normal).0,
+                        Arc::new(AtomicBool::new(false)),
+                    ),
                     None,
                     InputWatch::new(watch::channel(None).0),
                     cancel,
@@ -3526,5 +4437,39 @@ mod input_tests {
         for _ in 0..200 {
             session.input(Input::Move { x: 0.1, y: 0.1 }).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[test]
+    fn a_switch_is_told_at_once_and_cuts_the_next_screen_only() {
+        let (told, mut heard) = watch::channel(DesktopKind::Normal);
+        let switched = Arc::new(AtomicBool::new(false));
+        let mut switch = Switch::new(told, switched.clone());
+        // Nothing changes while the desktop stays where it is.
+        switch.look(DesktopKind::Normal);
+        switch.produced();
+        assert!(!heard.has_changed().unwrap());
+        assert!(!switched.load(Ordering::Acquire));
+        // A UAC prompt: the helper hears of it before any screen of it.
+        switch.look(DesktopKind::Secure);
+        assert_eq!(*heard.borrow_and_update(), DesktopKind::Secure);
+        assert!(!switched.load(Ordering::Acquire));
+        // Asked again with no screen yet, as while the prompt is drawn.
+        switch.look(DesktopKind::Secure);
+        assert!(!heard.has_changed().unwrap());
+        // Its first screen is a cut, and only that one.
+        switch.produced();
+        assert!(switched.swap(false, Ordering::AcqRel));
+        switch.produced();
+        assert!(!switched.load(Ordering::Acquire));
+        // Back to the person's desktop: told, and its first screen cut too.
+        switch.look(DesktopKind::Normal);
+        assert_eq!(*heard.borrow_and_update(), DesktopKind::Normal);
+        switch.produced();
+        assert!(switched.load(Ordering::Acquire));
     }
 }

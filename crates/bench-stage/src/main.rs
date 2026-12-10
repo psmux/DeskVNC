@@ -3,8 +3,11 @@
 //!
 //! ```sh
 //! bench-stage [--size 960x600] [--pos 40,80] [--borderless] [--secs 600]
-//!             [--control 10.0.0.5:47800] [--scene idle] [--focused]
+//!             [--control 10.0.0.5:47800] [--scene idle] [--focused] [--top]
 //! ```
+//!
+//! `--top` keeps the stage above other windows, for a desktop where a window
+//! somebody left open would otherwise cover it.
 //!
 //! With `--control` the stage dials the measuring client, which then switches
 //! scenes, syncs clocks and reads the computer's CPU over that link. Without
@@ -209,6 +212,9 @@ impl ApplicationHandler for App {
             .with_decorations(!self.args.iter().any(|a| a == "--borderless"));
         if let Some((x, y)) = arg(&self.args, "--pos").and_then(|s| pair(&s, ',')) {
             attributes = attributes.with_position(LogicalPosition::new(x, y));
+        }
+        if self.args.iter().any(|a| a == "--top") {
+            attributes = attributes.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
         }
         let window = Rc::new(
             event_loop

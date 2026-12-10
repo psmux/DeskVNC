@@ -28,6 +28,7 @@
 //! junction the person put there and makes no folder and no key. On macOS
 //! it hands back to the person any file root made.
 
+use crate::handover;
 use anyhow::{Context, Result};
 use boundary_session::unattended::{self, Access, Notice};
 use std::time::Duration;
@@ -103,30 +104,95 @@ async fn serve() -> Result<()> {
     // sign in screen. Two copies listening as one ID push each other off the
     // relay, so this waits its turn.
     let _lock = loop {
-        if signed_in() {
+        if signed_in() || at_desktop() {
             return Ok(());
         }
         if let Ok(Some(lock)) = boundary_provision::platform::claim_unattended() {
             break lock;
         }
-        tokio::time::sleep(TICK).await;
+        // Looked at often, so the ID is answered again soon after somebody
+        // signs out and the app in the tray lets go of it.
+        tokio::time::sleep(CLAIM_TICK).await;
     };
+    event(&dir, &handover::Event::Started(std::process::id()));
     let mut listener = None;
-    let mut session = None;
+    // Helpers being served, by key.
+    let mut sessions: Vec<(String, String, boundary_session::Session)> = Vec::new();
     let mut told_no_key = false;
     // After a listener stops, the next waits, longer each time it stops
     // again before it was listening, so a network that stays down is not
-    // tried again every tick.
+    // tried again every tick. Quick in the first minutes, as at boot.
+    let started = tokio::time::Instant::now();
     let mut wait = Duration::ZERO;
     let mut listen_after = tokio::time::Instant::now();
+    // Since when the person has been at their own desktop, signed in and
+    // unlocked, and the last request to end a session that was acted on.
+    let mut at_desktop_since: Option<tokio::time::Instant> = None;
+    let mut ended_request = 0u64;
     loop {
         if signed_in() {
             return Ok(());
         }
+        let here = at_desktop();
+        if !here {
+            at_desktop_since = None;
+        } else if at_desktop_since.is_none() {
+            at_desktop_since = Some(tokio::time::Instant::now());
+            note(
+                &dir,
+                &format!(
+                    "the person is at their desktop, at {} ms; answering until the app takes over",
+                    handover::now_ms()
+                ),
+            );
+        }
+        let step = handover::decide(handover::Seen {
+            at_desktop: here,
+            claimed: true,
+            sessions: sessions.len(),
+            asked: read_note(&dir, handover::WANTED)
+                .is_some_and(|n| handover::fresh(&n, handover::now_ms(), handover::FRESH)),
+            at_desktop_for: at_desktop_since.map(|s| s.elapsed()).unwrap_or_default(),
+            tools_waiting: here && {
+                let access = Access::load(&access_path).unwrap_or_default();
+                sessions.iter().any(|(peer, _, session)| {
+                    !session.tools_allowed()
+                        && access
+                            .helpers
+                            .iter()
+                            .any(|h| h.id == *peer && h.tools && access.computer.tools)
+                })
+            },
+        });
+        if step != handover::Step::Serve {
+            event(&dir, &handover::Event::SteppedAside);
+            note(
+                &dir,
+                &format!(
+                    "stepped aside for the app in the tray, at {} ms",
+                    handover::now_ms()
+                ),
+            );
+            return Ok(());
+        }
+        // The person, signed in, ended a session this copy serves.
+        if let Some((at, peer)) =
+            read_note(&dir, handover::END).and_then(|n| handover::end_request(&n))
+            && at > ended_request
+        {
+            ended_request = at;
+            for (_, name, session) in sessions.iter().filter(|(p, _, _)| *p == peer) {
+                note(
+                    &dir,
+                    &format!("ended {name}'s session, as the person asked"),
+                );
+                session.stop();
+            }
+        }
         let enabled = Access::load(&access_path).is_ok_and(|a| a.enabled);
         if !enabled {
             listener = None;
-            session = None;
+            sessions.clear();
         } else if listener.is_none() && tokio::time::Instant::now() >= listen_after {
             // Made by the app when unattended access was switched on. This
             // copy runs as root on macOS and makes nothing in the person's
@@ -183,12 +249,21 @@ async fn serve() -> Result<()> {
                 // signs out, and holding on to the first ID ended every
                 // session with "The selected display is no longer
                 // connected".
-                listener = Some(unattended::listen_at_login(
-                    boundary_session::HostOptions::default(),
-                    key,
-                    access_path.clone(),
-                    boundary_platform::open_primary,
-                ));
+                listener = Some(match system_tools_file() {
+                    Some(file) => unattended::listen_at_login_with_system_tools(
+                        boundary_session::HostOptions::default(),
+                        key,
+                        access_path.clone(),
+                        file,
+                        boundary_platform::open_primary,
+                    ),
+                    None => unattended::listen_at_login(
+                        boundary_session::HostOptions::default(),
+                        key,
+                        access_path.clone(),
+                        boundary_platform::open_primary,
+                    ),
+                });
             } else {
                 note(&dir, "no display to share");
             }
@@ -199,18 +274,61 @@ async fn serve() -> Result<()> {
                 match notice {
                     // Held until it ends; dropping it would end it.
                     Notice::Ready { machine, .. } => {
-                        note(&dir, &format!("listening as {machine}"));
+                        note(
+                            &dir,
+                            &format!("listening as {machine}, at {} ms", handover::now_ms()),
+                        );
                         wait = Duration::ZERO;
                     }
                     Notice::Connected {
-                        session: s, name, ..
+                        session,
+                        name,
+                        peer,
+                        permissions,
+                        ..
                     } => {
-                        note(&dir, &format!("{name} connected"));
-                        session = Some(s);
+                        note(
+                            &dir,
+                            &format!(
+                                "{name} connected{}",
+                                if permissions.system_tools {
+                                    ", and may run commands as the system account"
+                                } else {
+                                    ""
+                                }
+                            ),
+                        );
+                        event(
+                            &dir,
+                            &handover::Event::Connected {
+                                peer: peer.clone(),
+                                name: name.clone(),
+                            },
+                        );
+                        sessions.push((peer, name, session));
+                    }
+                    Notice::Paired {
+                        name,
+                        peer,
+                        permissions,
+                    } => {
+                        // Saved by the app once the person signs in: this
+                        // copy never writes their settings.
+                        note(&dir, &format!("{name} used the password; to be paired"));
+                        event(
+                            &dir,
+                            &handover::Event::Paired {
+                                peer,
+                                name,
+                                permissions: serde_json::to_string(&permissions)
+                                    .unwrap_or_default(),
+                            },
+                        );
                     }
                     Notice::Refused { name, reason, .. } => {
                         note(&dir, &format!("turned away {name}: {reason}"));
                     }
+                    Notice::Status(status) => note(&dir, &status),
                     Notice::Finished(result) => {
                         note(&dir, &format!("stopped listening: {result:?}"));
                         finished = true;
@@ -219,27 +337,87 @@ async fn serve() -> Result<()> {
                 }
             }
         }
-        if let Some(s) = session.as_mut() {
-            while let Ok(event) = s.events.try_recv() {
-                if matches!(event, boundary_session::Event::Finished(_)) {
-                    session = None;
-                    break;
+        sessions.retain_mut(|(peer, name, session)| {
+            while let Ok(event_) = session.events.try_recv() {
+                match event_ {
+                    // What a helper's tools did here, which as this copy
+                    // runs as the system account, is kept apart and shown to
+                    // the person on the sharing screen.
+                    boundary_session::Event::Activity(line) => {
+                        crate::journal::note(&dir, SYSTEM_COMMANDS_LOG, &format!("{name}: {line}"));
+                    }
+                    boundary_session::Event::Finished(_) => {
+                        event(&dir, &handover::Event::Ended { peer: peer.clone() });
+                        return false;
+                    }
+                    _ => {}
                 }
             }
-        }
+            true
+        });
         if finished {
             // Lost the network, most likely. Start again after a while.
             listener = None;
-            session = None;
-            wait = unattended::relisten_wait(wait);
+            for (peer, _, _) in sessions.drain(..) {
+                event(&dir, &handover::Event::Ended { peer });
+            }
+            wait = unattended::relisten_wait_since(wait, started.elapsed());
             listen_after = tokio::time::Instant::now() + wait;
             note(
                 &dir,
                 &format!("listening again in {} seconds", wait.as_secs()),
             );
         }
-        tokio::time::sleep(TICK).await;
+        tokio::time::sleep(LOOP_TICK).await;
     }
+}
+
+/// How often the copy waiting for the ID looks again.
+const CLAIM_TICK: Duration = Duration::from_millis(250);
+/// How often the copy that answers looks at the screen, its helpers and
+/// whether to hand over.
+const LOOP_TICK: Duration = Duration::from_millis(500);
+
+/// The log of what helpers' tools did through the copy that runs as the
+/// system account, beside the machine ID, shown on the sharing screen.
+pub const SYSTEM_COMMANDS_LOG: &str = "system-commands.log";
+
+/// Add an event to the log the app in the tray reads.
+fn event(dir: &std::path::Path, event: &handover::Event) {
+    crate::journal::note(dir, handover::EVENTS, &event.line());
+}
+
+/// A short note the app in the tray left, read without following a link.
+fn read_note(dir: &std::path::Path, name: &str) -> Option<String> {
+    let bytes = boundary_session::owned::read(&dir.join(name), 256).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Whether the person is signed in to this session and at their own,
+/// unlocked desktop, where the app in the tray should answer.
+#[cfg(windows)]
+fn at_desktop() -> bool {
+    use boundary_platform::system;
+    system::console()
+        .is_some_and(|c| c.signed_in && !c.locked && Some(c.session) == system::own_session())
+}
+#[cfg(not(windows))]
+fn at_desktop() -> bool {
+    false
+}
+
+/// The administrator's file saying who may run commands as the system
+/// account, beside the copy the service runs, which only an administrator
+/// can change. Windows only, and only for that copy.
+#[cfg(windows)]
+fn system_tools_file() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let installed = imp::installed().ok()?;
+    (exe == installed).then(|| exe.with_file_name(boundary_session::permissions::SystemTools::FILE))
+}
+#[cfg(not(windows))]
+fn system_tools_file() -> Option<std::path::PathBuf> {
+    None
 }
 
 /// Why the Linux service could not give this host a screen, which every
@@ -308,32 +486,102 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
         return;
     };
     let mut child: Option<(u32, system::Child)> = None;
+    let mut secure: Option<(u32, system::Child)> = None;
+    // The session the app in the tray was last started in, for this sign in.
+    let mut tray: Option<u32> = None;
+    // The person's data folder, where `boundary_provision` keeps it.
+    let dir = std::path::PathBuf::from(&owner).join("Boundary");
     while !stop.load(Ordering::Relaxed) {
+        let console = system::console();
+        let seen = console.as_ref().map(|c| (c.session, c.signed_in, c.locked));
         // Nobody signed in, or locked: either way the screen is the secure
-        // desktop, which the app in the tray cannot see.
-        let wanted = system::console()
-            .filter(|c| !c.signed_in || c.locked)
-            .map(|c| c.session);
-        let current = child.as_ref().filter(|(_, c)| c.running()).map(|(s, _)| *s);
-        if wanted != current {
-            if let Some((_, old)) = child.take() {
-                old.kill();
+        // desktop, which the app in the tray cannot see. The copy started
+        // then is never stopped for a sign in or an unlock: it goes on
+        // answering until the app in the tray has the ID (see handover.rs).
+        let running = child.as_ref().filter(|(_, c)| c.running()).map(|(s, _)| *s);
+        let start = match crate::handover::service(seen, running) {
+            crate::handover::Service::Keep => None,
+            crate::handover::Service::Start(session) => Some(session),
+            crate::handover::Service::Replace(next) => {
+                if let Some((_, old)) = child.take() {
+                    old.kill();
+                }
+                next
             }
-            if let Some(session) = wanted {
-                child = system::spawn_in_session(
-                    session,
-                    &exe,
-                    "--login-screen",
-                    &[("LOCALAPPDATA", owner.as_str())],
-                )
-                .ok()
-                .map(|c| (session, c));
+        };
+        if let Some(session) = start {
+            child = system::spawn_in_session(
+                session,
+                &exe,
+                "--login-screen",
+                &[("LOCALAPPDATA", owner.as_str())],
+            )
+            .ok()
+            .map(|c| (session, c));
+        }
+        // Somebody signed in: start the app in the tray for them now rather
+        // than when Windows gets to its Run key, which can be two minutes.
+        if seen.is_some_and(|(_, signed_in, _)| !signed_in) {
+            tray = None;
+        }
+        if let Some(session) = crate::handover::start_tray(seen, tray) {
+            tray = Some(session);
+            // Elevated when the person allowed helpers into windows that run
+            // as administrator: a copy started from the Run key never is,
+            // and lost that after every restart.
+            let elevated = boundary_session::permissions::SystemTools::load(
+                &exe.with_file_name(boundary_session::permissions::SystemTools::FILE),
+            )
+            .start_elevated;
+            match system::spawn_as_user(session, &exe, "--background", elevated) {
+                Ok(_) => crate::journal::note(
+                    &dir,
+                    "sign-in-screen.log",
+                    &format!(
+                        "started the app for the person signed in, at {} ms",
+                        crate::handover::now_ms()
+                    ),
+                ),
+                Err(error) => crate::journal::note(
+                    &dir,
+                    "sign-in-screen.log",
+                    &format!("could not start the app for the person signed in: {error:#}"),
+                ),
             }
         }
-        std::thread::sleep(Duration::from_secs(1));
+        // Somebody signed in, locked or not: the copy that shows the app in
+        // the tray a UAC prompt or the lock screen, so a session it serves
+        // goes on through them. Kept running, since starting it at the
+        // prompt would make the prompt wait for it.
+        let wanted = console.filter(|c| c.signed_in).map(|c| c.session);
+        keep(&mut secure, wanted, || {
+            system::spawn_in_session(wanted?, &exe, "--secure-desktop", &[]).ok()
+        });
+        // A sign in, a sign out, a lock or an unlock wakes this at once.
+        system::wait_for_change(Duration::from_secs(1));
+    }
+    for (_, old) in [child.take(), secure.take()].into_iter().flatten() {
+        old.kill();
+    }
+}
+
+/// Keep `child` running in the session `wanted`, or none when that is
+/// `None`, starting it with `start`.
+#[cfg(windows)]
+fn keep(
+    child: &mut Option<(u32, boundary_platform::system::Child)>,
+    wanted: Option<u32>,
+    start: impl FnOnce() -> Option<boundary_platform::system::Child>,
+) {
+    let current = child.as_ref().filter(|(_, c)| c.running()).map(|(s, _)| *s);
+    if wanted == current {
+        return;
     }
     if let Some((_, old)) = child.take() {
         old.kill();
+    }
+    if let Some(session) = wanted {
+        *child = start().map(|c| (session, c));
     }
 }
 
@@ -356,15 +604,20 @@ pub enum Refresh {
     /// versions up to 0.36.7 set it up on macOS.
     Move,
     /// It is another version than this app.
-    Update { running: String },
+    /// `running` is `None` when only the bytes differ and the version of
+    /// the other copy is not known.
+    Update { running: Option<String> },
 }
 
 impl Refresh {
     pub fn title(&self) -> String {
         match self {
             Refresh::Move => "The sign in screen copy should move".into(),
-            Refresh::Update { running } => {
-                format!("The sign in screen still runs version {running}")
+            Refresh::Update { running: Some(v) } => {
+                format!("The sign in screen still runs version {v}")
+            }
+            Refresh::Update { running: None } => {
+                "The sign in screen still runs an older copy".into()
             }
         }
     }
@@ -388,7 +641,8 @@ impl Refresh {
         match self {
             Refresh::Move => "the sign in screen copy runs from a place others than an administrator can change; offering to move it".into(),
             Refresh::Update { running } => format!(
-                "the sign in screen copy is version {running}, this app {}; offering to update it",
+                "the sign in screen copy is version {}, this app {}; offering to update it",
+                running.as_deref().unwrap_or("unknown"),
                 env!("CARGO_PKG_VERSION")
             ),
         }
@@ -400,7 +654,21 @@ impl Refresh {
 pub fn refresh() -> Option<Refresh> {
     #[cfg(target_os = "macos")]
     return imp::refresh();
-    #[cfg(not(target_os = "macos"))]
+    // The service runs the copy under Program Files, which only an
+    // administrator can replace, so an update of this app leaves it behind
+    // until the person agrees to one administrator prompt.
+    #[cfg(windows)]
+    return (enabled()
+        && std::env::current_exe()
+            .ok()
+            .zip(imp::installed().ok())
+            .is_some_and(|(this, installed)| {
+                this != installed
+                    && installed.exists()
+                    && std::fs::read(&this).ok() != std::fs::read(&installed).ok()
+            }))
+    .then_some(Refresh::Update { running: None });
+    #[cfg(not(any(target_os = "macos", windows)))]
     return None;
 }
 
@@ -500,7 +768,9 @@ mod imp {
             &format!("{ROOT_APP}/Contents/Info.plist"),
             "CFBundleShortVersionString",
         )?;
-        (running != env!("CARGO_PKG_VERSION")).then_some(Refresh::Update { running })
+        (running != env!("CARGO_PKG_VERSION")).then_some(Refresh::Update {
+            running: Some(running),
+        })
     }
 
     /// Run `script` as root, after macOS asks for an administrator.
@@ -668,7 +938,11 @@ cat > "$plist.partial" <<'DESKVNC_PLIST'
 chown root:wheel "$plist.partial"
 chmod 644 "$plist.partial"
 mv -f "$plist.partial" "$plist"
-"#,
+{firewall}"#,
+            // In the same administrator step: both copies through the
+            // application firewall, so macOS never asks whether they may
+            // accept incoming connections.
+            firewall = crate::setup::macos_firewall_script(&[ROOT_APP, source]),
             dir = quote(ROOT_DIR),
             app = quote(ROOT_APP),
             plist = quote(&plist),
@@ -877,11 +1151,29 @@ mod imp {
     }
     pub fn set(on: bool) -> Result<()> {
         if on {
-            let owner = std::env::var("LOCALAPPDATA").context("LOCALAPPDATA is unavailable")?;
-            as_admin(&format!("--install-service \"{owner}\""))
+            // Setting up the sign in screen alone keeps whatever an
+            // administrator chose before, and lets the app through the
+            // firewall in the same step.
+            let admin = installed()
+                .map(|p| {
+                    boundary_session::permissions::SystemTools::load(
+                        &p.with_file_name(boundary_session::permissions::SystemTools::FILE),
+                    )
+                })
+                .unwrap_or_default();
+            setup(&crate::setup::Plan {
+                service: true,
+                firewall: true,
+                admin,
+            })
         } else {
             as_admin("--uninstall-service")
         }
+    }
+    /// Carry out `plan` as administrator, after one UAC prompt.
+    pub fn setup(plan: &crate::setup::Plan) -> Result<()> {
+        let owner = std::env::var("LOCALAPPDATA").context("LOCALAPPDATA is unavailable")?;
+        as_admin(&format!("--setup \"{owner}\" {}", plan.encode()))
     }
 
     fn sc(args: &str) -> Result<bool> {
@@ -895,7 +1187,7 @@ mod imp {
     /// Where the service runs from. A copy under Program Files, which only
     /// an administrator can change: the service runs as SYSTEM, and running
     /// a file the signed in person could replace would hand them SYSTEM.
-    fn installed() -> Result<PathBuf> {
+    pub(super) fn installed() -> Result<PathBuf> {
         let base = std::env::var_os("ProgramFiles").context("No Program Files folder")?;
         Ok(PathBuf::from(base)
             .join("DeskVNC Support")
@@ -946,8 +1238,14 @@ mod imp {
             sc(&format!("delete {SERVICE}"))?,
             "Windows did not remove the service"
         );
+        if let Ok(owner) = std::env::var("LOCALAPPDATA") {
+            crate::setup::remove_firewall(&owner);
+        }
         if let Ok(target) = installed() {
             std::thread::sleep(std::time::Duration::from_secs(1));
+            let _ = std::fs::remove_file(
+                target.with_file_name(boundary_session::permissions::SystemTools::FILE),
+            );
             let _ = std::fs::remove_file(&target);
             let _ = target.parent().map(std::fs::remove_dir);
         }
@@ -956,7 +1254,13 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{install, uninstall};
+pub use imp::{install, setup as elevated_setup, uninstall};
+
+/// Where the service runs from: the copy under Program Files.
+#[cfg(windows)]
+pub fn installed_path() -> Result<std::path::PathBuf> {
+    imp::installed()
+}
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -1150,6 +1454,12 @@ mod tests {
             "/Users/some one",
         );
         sh_syntax(&script);
+        // Both copies are let through the application firewall, after the
+        // job is in place, so macOS never asks about incoming connections.
+        let firewall = script.find("socketfilterfw --add").unwrap();
+        assert!(firewall > script.find(r#"mv -f "$plist.partial""#).unwrap());
+        assert!(script.contains(&format!("--unblockapp '{ROOT_APP}'")));
+        assert!(script.contains(r"--unblockapp '/Applications/It'\''s DeskVNC Support.app'"));
         // Copied whole, without quarantine, then given to root.
         assert!(
             script

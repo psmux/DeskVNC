@@ -13,6 +13,14 @@
 //! remote-bench run --proto vnc --target 10.0.0.9:5900 [--password p]
 //! remote-bench run --proto rdp --target 10.0.0.9:3389 --user u --password p
 //! remote-bench run --proto boundary --target <invitation>|@host-output.log
+//! # --listen 127.0.0.1 for a stage on this machine, which no firewall
+//! # asks about; the stage then dials 127.0.0.1:47800.
+//!
+//! # Time a desktop switch: log every update a helper gets (see watch.rs).
+//! remote-bench watch --target @host-output.log [--secs 60] [--cmd keys.txt]
+//!
+//! # Windows, as SYSTEM: start a program as SYSTEM in a session.
+//! remote-bench system-spawn --session 1 --args "host --follow" [--exe path]
 //!
 //! # Someone else's client, full screen on DISPLAY, read off that display.
 //! DISPLAY=:20 remote-bench run --proto local --as rdp --client "FreeRDP 3.15"
@@ -26,6 +34,7 @@ mod local;
 mod measure;
 mod negotiated;
 mod stage;
+mod watch;
 
 use anyhow::{Context, Result, bail};
 use boundary_session::{Approval, Event, HostOptions};
@@ -109,7 +118,31 @@ async fn main() -> Result<()> {
             let config = measure::Config::from_args(&args, "boundary", ticket)?;
             measure::run(config, async { Ok(stage::Stage::Local(offscreen)) }).await
         }
+        #[cfg(windows)]
+        Some("system-spawn") => {
+            // As the DeskVNC service does, start a copy of a program as
+            // SYSTEM in a session. Must itself run as SYSTEM, as from a
+            // scheduled task.
+            let session: u32 = arg(&args, "--session").context("--session")?.parse()?;
+            let rest = arg(&args, "--args").context("--args")?;
+            let exe = match arg(&args, "--exe") {
+                Some(e) => std::path::PathBuf::from(e),
+                None => std::env::current_exe()?,
+            };
+            let child = boundary_platform::system::spawn_in_session(session, &exe, &rest, &[])?;
+            std::mem::forget(child);
+            Ok(())
+        }
+        // As DeskVNC's service does beside a signed in person: serve the
+        // secure desktop to a host in this session. Run as SYSTEM, through
+        // system-spawn.
+        #[cfg(windows)]
+        Some("secure-helper") => boundary_platform::secure::serve(),
         Some("host") => {
+            #[cfg(windows)]
+            if flag(&args, "--follow") {
+                boundary_platform::system::follow_input_desktop();
+            }
             let synthetic = flag(&args, "--synthetic");
             let (w, h) = size(&args);
             let _ticket = if synthetic {
@@ -131,6 +164,8 @@ async fn main() -> Result<()> {
             tokio::time::sleep(Duration::from_secs(secs)).await;
             Ok(())
         }
+        Some("watch") => watch::watch(&args).await,
+        Some("genvideo") => watch::genvideo(&args),
         Some("run") => {
             let proto = arg(&args, "--proto").context("--proto vnc|rdp|boundary")?;
             // A local run reads a display, so it has nothing to dial.
@@ -156,7 +191,8 @@ async fn main() -> Result<()> {
                 .unwrap_or(47800);
             // Listen before connecting: over RDP to xrdp, the stage only
             // starts once the login the bench makes creates the desktop.
-            let listener = stage::Link::listen(port).await?;
+            let bind = arg(&args, "--listen").unwrap_or_else(|| "0.0.0.0".into());
+            let listener = stage::Link::listen(&bind, port).await?;
             let link = async move {
                 Ok(stage::Stage::Linked(
                     stage::Link::accept(listener, Duration::from_secs(120)).await?,

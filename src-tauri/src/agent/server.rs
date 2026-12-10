@@ -1562,6 +1562,22 @@ fn limb_command(ctx: &Ctx, peer: &Peer, params: &Value) -> Result<Value, RpcErro
         {
             return Err(RpcError::tagged("UNSUPPORTED", BOUNDARY_NO_CLIPBOARD_WRITE));
         }
+        // A Boundary computer said its input is not reaching the desktop,
+        // such as a window that runs as administrator in front that this
+        // helper may not or cannot type into. The agent is told why, rather
+        // than its clicks and keys vanishing.
+        if let Some(trouble) = facts
+            .input_trouble
+            .clone()
+            .filter(|_| needs_wheel(&command))
+        {
+            return Err(RpcError::tagged(
+                "INPUT_BLOCKED",
+                format!(
+                    "{session_id} is not taking input right now, so nothing was sent: {trouble}"
+                ),
+            ));
+        }
         drop(facts);
         (entry.handle.clone(), has_screen)
     };
@@ -5730,6 +5746,55 @@ mod tests {
         .expect_err("no ssh on that machine");
         assert_eq!(refused.tag, Some("FILES_UNAVAILABLE"));
         assert!(refused.message.contains("SSH"), "{}", refused.message);
+    }
+
+    /// A field report: a window that runs as administrator was in front on
+    /// a Boundary computer and every click and key vanished without a word.
+    /// The computer says why now, and an agent's input is refused with that
+    /// reason until it says input reaches the desktop again.
+    #[tokio::test]
+    async fn input_the_remote_desktop_cannot_take_is_refused_with_its_reason() {
+        let mut fixture = fixture();
+        let mut peer = greeted(&fixture.ctx).await;
+        call(
+            &fixture.ctx,
+            &mut peer,
+            "limb.attach",
+            json!({ "address": "10.0.0.5", "protocol": "vnc", "port": 5900, "slot": 0 }),
+        )
+        .await;
+        let reason = "A window that runs as administrator is in front on that computer";
+        fixture
+            .ctx
+            .sessions
+            .lock()
+            .get("s1")
+            .expect("attached")
+            .facts
+            .lock()
+            .input_trouble = Some(reason.into());
+        let click = json!({
+            "sessionId": "s1",
+            "command": { "kind": "pointer", "x": 7, "y": 9, "buttonMask": 1 },
+        });
+        let refused = dispatch(&fixture.ctx, &mut peer, "limb.command", &click)
+            .await
+            .expect_err("the desktop is not taking input");
+        assert_eq!(refused.tag, Some("INPUT_BLOCKED"));
+        assert!(refused.message.contains(reason), "{}", refused.message);
+        assert!(fixture.commands.try_recv().is_err(), "nothing was sent");
+        // Input reaches the desktop again: the click goes through.
+        fixture
+            .ctx
+            .sessions
+            .lock()
+            .get("s1")
+            .expect("attached")
+            .facts
+            .lock()
+            .input_trouble = None;
+        call(&fixture.ctx, &mut peer, "limb.command", click).await;
+        assert!(fixture.commands.try_recv().is_ok());
     }
 
     /// A person taking the wheel stops a file transfer, exactly as it stops a

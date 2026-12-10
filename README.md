@@ -58,6 +58,15 @@ private service and share the displayed four digit groups, such as
 remote computer still approves the session. A full invitation remains available
 when no code service is configured.
 
+Support sessions carry sound too. Every session starts muted, and while it is
+muted the other computer captures and sends nothing; the speaker button in the
+session toolbar unmutes it, and Preferences, Session can start sessions
+unmuted. Sound travels as Opus in 10 ms packets on QUIC datagrams, so a lost
+packet is concealed rather than waited for, and the helper keeps 20 to 80 ms of
+it, lined up with the picture. Windows computers send what they play; Macs need
+macOS 13 or later. The person at the shared computer sees while sound is going
+out and can stop it.
+
 No account is required for an attended support session. Screen Recording and
 Accessibility permissions are requested on macOS when sharing or control needs
 them. The recipient can revoke control or end the session at any time.
@@ -73,12 +82,85 @@ private provider deployment are still in development. The release page
 contains the runnable support apps and the
 repository's `14-support-codes.md` file documents private code services.
 
+### Unattended access with DeskVNC Support
+
+For a computer you look after when nobody is in front of it, the person
+there opens **Settings** in DeskVNC Support and ticks **Allow unattended
+access**. The screen lists what a helper may do, each with a checkbox and a
+line on what it means:
+
+* control the mouse and keyboard
+* work at the lock screen, the sign in screen and permission (UAC) prompts
+* control windows that run as administrator
+* let helper tools run commands and copy files
+* see and set the clipboard
+* hear the computer's sound (the helper's viewer keeps it muted until they
+  turn it on)
+* start before anyone signs in, and be allowed through the firewall
+
+**Select all** ticks all of it. **Set up everything that is missing** does
+whatever needs an administrator in one step, so Windows shows one UAC
+prompt (macOS and Linux one password prompt): it installs or updates the
+service, adds the firewall rules and records what only an administrator may
+choose. Nothing asks again after that, a restart included. When the app is
+updated and the installed copy is older, it asks once more and says why. The
+same screen keeps showing what is allowed and what is missing, and which
+rights the app runs with right now.
+
+Paired helpers get their own copy of the list, and so does the unattended
+password. A helper who connects with the password is paired with exactly
+what the password's list allows and comes back without it; change or remove
+them under **Paired helpers**.
+
+Running a helper's commands at the sign in screen and while the computer is
+locked happens as the system account, with full control of the computer.
+On Windows that is a permission of its own: off by default, never part of
+Select all, asked about a second time and confirmed by an administrator.
+Every command run that way is shown on the sharing screen.
+
+Where a platform cannot do something, the screen says so. The full checklist
+of what was tested and what needs a person at the computer is in
+[docs/unattended-setup.md](docs/unattended-setup.md).
+
 Addresses can be written the way you already think of them: `10.0.0.4`,
 `10.0.0.4:5901`, `rdp://frontdesk`, `ssh://ops@jump-01`. If you do not know the
 address, press **Scan network** and DeskVNC will find what is listening nearby.
+Read [what a scan sends](#what-a-network-scan-sends) first if you are on a
+network somebody else looks after.
 
 Full install notes, checksum verification and the permissions the app asks for
 are in [docs/INSTALL.md](docs/INSTALL.md).
+
+### What a network scan sends
+
+DeskVNC never scans on its own. A scan runs only when you press **Scan
+network**, pick a range from the menu beside it, or press one of the find
+buttons in an empty library or in first run setup, and the first time you do,
+it tells you what follows and asks.
+
+A scan opens a TCP connection to every address in the range: port 5900 for VNC,
+3389 for Remote Desktop and 5940 for Boundary. The default range is the
+network you are on, at most a /22 (1,022 addresses); bigger ranges ask again
+with the count, and nothing larger than a /16 or outside the private ranges can
+be scanned at all. It goes at up to 500 new connections a second with at most
+200 open at once. On VNC it only reads the 12 byte greeting and writes nothing.
+On Remote Desktop it sends the 19 byte X.224 negotiation request and reads the
+server certificate. It never logs in to anything. Addresses that answered get
+ports 5901 to 5906 tried as well, and are asked for their name over reverse
+DNS, NetBIOS (UDP 137), LLMNR and mDNS, plus RPC on port 135 and the Remote
+Desktop certificate unless **Look up names from other services** is off.
+
+To an intrusion detection system or a network monitor that is a port scan, and
+it will usually say so. Going slower would not help: those tools count how
+many different addresses one machine touches over several minutes, and any
+scan of a whole network crosses that line. If you are on an office or shared
+network, ask whoever runs it before you scan. Saved computers and addresses
+you type connect without any scan.
+
+The one thing DeskVNC does without being asked is listen for computers that
+advertise themselves over Bonjour (mDNS). That sends the same short multicast
+questions every Mac and network printer sends, to the local multicast group
+only, and connects to nothing. You can turn it off under Preferences, Network.
 
 ## In a session
 
@@ -247,7 +329,8 @@ where several of those releases came from.
 
 ## Building from source
 
-You need **Rust 1.95 or newer**, **Node 22 or newer**, and the
+You need **Rust 1.95 or newer**, **Node 22 or newer**, **CMake** (libopus,
+for sound, is built from source), and the
 [Tauri 2 system dependencies](https://v2.tauri.app/start/prerequisites/) for
 your platform.
 

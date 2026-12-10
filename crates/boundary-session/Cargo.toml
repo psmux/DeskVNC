@@ -50,3 +50,5 @@ boundary-platform = { path = "../boundary-platform" }
 # The bench decodes the video it is sent, to find the pointer in it.
 openh264 = "0.9.9"
 fast_image_resize.workspace = true
+# Tests that wait out deadlines run on a paused clock.
+tokio = { workspace = true, features = ["test-util"] }

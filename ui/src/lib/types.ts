@@ -234,10 +234,47 @@ export interface SshTunnelSettings {
   /** Same auth kinds as the Files panel; secrets stay in the keychain. */
   auth: "stored" | "key-file" | "agent";
   keyPath: string | null;
+  /**
+   * The Files panel's own SSH login for a VNC or RDP host (issue #135),
+   * mirrors `FilesLogin` in `src-tauri/src/tunnel.rs`. `null` when none is
+   * saved. The user name and the password or key passphrase are not here:
+   * they are `sftpUser` / `sftpPassword` in the credential store.
+   */
+  files: FilesLoginSettings | null;
+}
+
+export interface FilesLoginSettings {
+  /** SSH port on the host; null keeps the old default (see `filesLogin`). */
+  port: number | null;
+  auth: "password" | "key-file" | "agent";
+  keyPath: string | null;
+  /** A saved credential to sign in with instead of the host's own login. */
+  credentialId: string | null;
 }
 
 export function blankSshTunnel(): SshTunnelSettings {
-  return { enabled: false, host: "", port: 22, user: "", auth: "stored", keyPath: null };
+  return { enabled: false, host: "", port: 22, user: "", auth: "stored", keyPath: null, files: null };
+}
+
+export function blankFilesLogin(): FilesLoginSettings {
+  return { port: null, auth: "password", keyPath: null, credentialId: null };
+}
+
+function parseFilesLogin(v: unknown): FilesLoginSettings | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const auth = o.auth === undefined ? "password" : o.auth;
+  // An auth this build does not know reads as no login, as it does in Rust.
+  if (auth !== "password" && auth !== "key-file" && auth !== "agent") return null;
+  return {
+    port:
+      typeof o.port === "number" && Number.isInteger(o.port) && o.port >= 1 && o.port <= 65535
+        ? o.port
+        : null,
+    auth,
+    keyPath: typeof o.keyPath === "string" && o.keyPath ? o.keyPath : null,
+    credentialId: typeof o.credentialId === "string" && o.credentialId ? o.credentialId : null,
+  };
 }
 
 /**
@@ -259,6 +296,7 @@ export function parseSshTunnel(raw: string | null | undefined): SshTunnelSetting
       user: typeof o.user === "string" ? o.user : "",
       auth: o.auth === "key-file" || o.auth === "agent" ? o.auth : "stored",
       keyPath: typeof o.keyPath === "string" && o.keyPath ? o.keyPath : null,
+      files: parseFilesLogin(o.files),
     };
   } catch {
     return null;
@@ -284,12 +322,18 @@ export interface SideChannelLogin {
   keyPath: string | null;
 }
 
+/** Two spellings of one address: case, spaces and a trailing dot aside. */
+function sameAddress(a: string, b: string): boolean {
+  const key = (s: string): string => s.trim().replace(/\.$/, "").toLowerCase();
+  return key(a) === key(b);
+}
+
 export function sideChannelLogin(
   address: string,
   tunnel: SshTunnelSettings | null,
 ): SideChannelLogin {
   const gateway = tunnel?.host.trim() ?? "";
-  if (!tunnel || (gateway && gateway.toLowerCase() !== address.trim().toLowerCase())) {
+  if (!tunnel || (gateway && !sameAddress(gateway, address))) {
     return { host: address, port: 22, username: "", auth: "stored", keyPath: null };
   }
   return {
@@ -298,6 +342,37 @@ export function sideChannelLogin(
     username: tunnel.user.trim(),
     auth: tunnel.auth,
     keyPath: tunnel.auth === "key-file" ? tunnel.keyPath : null,
+  };
+}
+
+/**
+ * Where and how the Files panel signs in (issue #135). Without a saved Files
+ * login it is exactly {@link sideChannelLogin}. With one, the port is the
+ * saved one and the rest is left to Rust, which reads the login from the host
+ * itself: the webview sends "stored" and no user name. `viaGateway` says the
+ * host's tunnel goes through another machine, which then carries the
+ * transfer too, so probing the host's SSH port from here says nothing.
+ *
+ * The port must match `files_route` in `src-tauri/src/tunnel.rs`, which
+ * refuses a host's saved login on any other port.
+ */
+export interface FilesLoginTarget extends SideChannelLogin {
+  viaGateway: boolean;
+}
+
+export function filesLogin(address: string, tunnel: SshTunnelSettings | null): FilesLoginTarget {
+  const base = sideChannelLogin(address, tunnel);
+  const gateway = tunnel?.host.trim() ?? "";
+  const viaGateway = Boolean(tunnel?.enabled && gateway && !sameAddress(gateway, address));
+  const files = tunnel?.files ?? null;
+  if (!files) return { ...base, viaGateway };
+  return {
+    host: address,
+    port: files.port ?? base.port,
+    username: "",
+    auth: "stored",
+    keyPath: null,
+    viaGateway,
   };
 }
 
@@ -315,7 +390,8 @@ export function serializeSshTunnel(t: SshTunnelSettings | null): string | null {
     t.port === blank.port &&
     t.user === blank.user &&
     t.auth === blank.auth &&
-    t.keyPath === blank.keyPath;
+    t.keyPath === blank.keyPath &&
+    !t.files;
   return untouched ? null : JSON.stringify(t);
 }
 
@@ -378,6 +454,9 @@ export interface StoredCredentials {
   vencryptUser?: string | null;
   vencryptPass?: string | null;
   sshPassphrase?: string | null;
+  /** The Files panel's SSH login on a VNC or RDP host (issue #135). */
+  sftpUser?: string | null;
+  sftpPassword?: string | null;
   /** Bare `sAMAccountName` with the domain beside it, or a UPN like
    *  `alice@corp.example` with `rdpDomain` left null. Stored as typed. */
   rdpUser?: string | null;
@@ -685,6 +764,18 @@ export interface BoundaryRoute {
 }
 
 /**
+ * A Boundary session's sound. `available`: the computer sends sound and this
+ * app can play it. `allowed`: the person there lets this helper hear it.
+ * `on`: unmuted here. Every session starts muted, and while muted the
+ * computer captures and sends nothing.
+ */
+export interface BoundarySound {
+  available: boolean;
+  allowed: boolean;
+  on: boolean;
+}
+
+/**
  * JSON payload of `session://event`. The discriminator and `sessionId` are on
  * the SAME object, the payload is flat, there is no nested `event` field.
  * Cursor SHAPES are not here: they arrive as binary msg_type 2 on the channel.
@@ -695,6 +786,8 @@ export type SessionEvent =
   | { type: "boundary-route"; route: BoundaryRouteKind; addr?: string | null }
   /** Why the computer is not taking typing and clicks, or null once it does again. */
   | { type: "boundary-input"; trouble: string | null }
+  | { type: "boundary-desktop"; secure: boolean }
+  | { type: "boundary-sound"; available: boolean; allowed: boolean; on: boolean }
   | { type: "state-changed"; state: SessionState }
   | { type: "desktop-resize"; width: number; height: number }
   | { type: "desktop-name"; name: string }

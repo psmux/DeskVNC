@@ -82,7 +82,8 @@ impl MediaFoundation {
             if !list.is_null() {
                 CoTaskMemFree(Some(list as *const _));
             }
-            let mut last = anyhow::anyhow!("No hardware H.264 encoder");
+            // Every encoder that would not start says why, not only the last.
+            let mut refused = Vec::new();
             for activate in activates {
                 let opened = Self::open(&activate, w, h).and_then(|mut encoder| {
                     encoder.width = width;
@@ -94,11 +95,14 @@ impl MediaFoundation {
                     Ok(encoder) => return Ok(encoder),
                     Err(error) => {
                         let _ = activate.ShutdownObject();
-                        last = error;
+                        refused.push(format!("{error:#}"));
                     }
                 }
             }
-            Err(last)
+            if refused.is_empty() {
+                bail!("No hardware H.264 encoder is registered");
+            }
+            bail!("{}", refused.join("; "))
         }
     }
 
@@ -159,10 +163,20 @@ impl MediaFoundation {
                 &MF_MT_MPEG2_PROFILE,
                 eAVEncH264VProfile_ConstrainedBase.0 as u32,
             )?;
-            if transform.SetOutputType(0, &out, 0).is_err() {
+            let mut set = transform.SetOutputType(0, &out, 0);
+            if set.is_err() {
                 out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32)?;
-                transform.SetOutputType(0, &out, 0)?;
+                set = transform.SetOutputType(0, &out, 0);
             }
+            if set.is_err() {
+                // An encoder that refuses to be told the colours: the
+                // pictures are still converted to BT.601 here, which is
+                // what a decoder assumes when it is not told.
+                let _ = out.DeleteItem(&MF_MT_YUV_MATRIX);
+                let _ = out.DeleteItem(&MF_MT_VIDEO_NOMINAL_RANGE);
+                set = transform.SetOutputType(0, &out, 0);
+            }
+            set.with_context(|| format!("{name}: the H.264 output type"))?;
             let input = MFCreateMediaType()?;
             input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
@@ -170,7 +184,24 @@ impl MediaFoundation {
             input.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
             input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
             input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            transform.SetInputType(0, &input, 0)?;
+            if let Err(error) = transform.SetInputType(0, &input, 0) {
+                // Some encoders take only an input type they offered
+                // themselves: take their NV12 one and give it the size.
+                let offered = (0..64)
+                    .map_while(|i| transform.GetInputAvailableType(0, i).ok())
+                    .find(|t| {
+                        t.GetGUID(&MF_MT_SUBTYPE)
+                            .is_ok_and(|g| g == MFVideoFormat_NV12)
+                    })
+                    .with_context(|| format!("{name}: the NV12 input type: {error}"))?;
+                offered.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
+                offered.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
+                offered.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
+                offered.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                transform
+                    .SetInputType(0, &offered, 0)
+                    .with_context(|| format!("{name}: the NV12 input type it offered"))?;
+            }
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             let events = if asynchronous {

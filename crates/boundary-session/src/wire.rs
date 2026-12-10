@@ -61,6 +61,23 @@ pub enum HostNotice {
     },
     /// Input reaches the computer again.
     InputBack,
+    /// Which desktop the screen shows. Sent only to a helper that declared
+    /// `desktop` in its hello.
+    Desktop(DesktopKind),
+}
+
+/// Which of Windows' desktops the shared screen is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DesktopKind {
+    /// The person's own desktop, with their programs on it.
+    Normal,
+    /// The secure desktop: a UAC prompt, the lock screen or the Ctrl+Alt+Del
+    /// screen. The picture comes from DeskVNC Support's service while it is
+    /// up, and holds still where there is none to show it.
+    Secure,
+    /// A kind added later, read as this by a helper that does not know it.
+    #[serde(other)]
+    Other,
 }
 
 /// The longest reason a host puts in a notice, in bytes.
@@ -98,7 +115,7 @@ impl HostNotice {
                     reason.trim()
                 ))
             }
-            Self::InputBack => None,
+            Self::InputBack | Self::Desktop(_) => None,
         }
     }
 }
@@ -248,6 +265,11 @@ pub enum Message {
         /// it does not know.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         notices: bool,
+        /// The helper reads [`HostNotice::Desktop`] as well. One that says
+        /// `notices` but not this ends the session on that notice, so it is
+        /// never sent one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        desktop: bool,
     },
     Granted {
         control: bool,
@@ -264,6 +286,11 @@ pub enum Message {
         /// An older host leaves it out, and an older helper ignores it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         computer: Option<String>,
+        /// Present only from a host that can send sound: whether the person
+        /// there lets the helper hear it right now. An older host leaves it
+        /// out, and an older helper ignores it and never asks for sound.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<bool>,
     },
     Denied,
     Control(bool),
@@ -315,6 +342,11 @@ pub enum Message {
         /// it does not know.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         notices: bool,
+        /// The helper reads [`HostNotice::Desktop`] as well. One that says
+        /// `notices` but not this ends the session on that notice, so it is
+        /// never sent one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        desktop: bool,
     },
     /// Sent during an attended session when the person being helped chooses
     /// to let this helper connect any time. `machine` is the ID the helper
@@ -336,6 +368,14 @@ pub enum Message {
     /// its input is not reaching the computer. Sent only to a helper that
     /// declared `notices`.
     Notice(HostNotice),
+    /// The helper starts or stops listening to the computer's sound. Sent
+    /// only to a host whose grant said it sends sound. A host that reads it
+    /// also stamps its video with the clock sound is stamped with
+    /// (`crate::video`), which only a helper that sends this can read.
+    Listen(bool),
+    /// The person changed whether the helper may hear the computer. Sent
+    /// only to a helper that has sent [`Message::Listen`].
+    Sound(bool),
 }
 pub async fn write<T: Serialize>(stream: &mut SendStream, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
@@ -420,6 +460,12 @@ pub async fn read<T: DeserializeOwned>(stream: &mut RecvStream) -> Result<T> {
 }
 /// The one video codec a host sends today.
 pub const H264: &str = "h264";
+/// Named beside [`H264`] by a helper that draws a picture of video into a
+/// part of the screen and stretches it to fill that part
+/// (`crate::video::KIND_VIDEO_AREA`). A host sends such pictures only to a
+/// helper that named it: one from before it ignores what it does not know,
+/// so it would never say it had shown them.
+pub const H264_AREA: &str = "h264-area";
 
 /// How screens go to a helper, from what its first message said it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,11 +476,17 @@ pub enum Screens {
     /// Rectangles, and H.264 while much of the screen moves, on one stream
     /// that starts with [`crate::screen::MAGIC_VIDEO`].
     Video,
+    /// As [`Screens::Video`], and pictures of video may cover only the part
+    /// of the screen that moves, or be made smaller than that part and
+    /// stretched to fill it again.
+    VideoArea,
 }
 impl Screens {
     pub fn from_hello(jpeg: bool, tiles: bool, video: &[String]) -> Self {
+        let named = |codec: &str| video.iter().any(|c| c == codec);
         match (jpeg, tiles) {
-            (_, true) if video.iter().any(|c| c == H264) => Self::Video,
+            (_, true) if named(H264) && named(H264_AREA) => Self::VideoArea,
+            (_, true) if named(H264) => Self::Video,
             (_, true) => Self::Tiles,
             (true, false) => Self::Jpeg,
             (false, false) => Self::Png,
@@ -442,7 +494,11 @@ impl Screens {
     }
     /// Whether the helper says when it has shown each update.
     pub fn acknowledged(self) -> bool {
-        matches!(self, Self::Tiles | Self::Video)
+        matches!(self, Self::Tiles | Self::Video | Self::VideoArea)
+    }
+    /// Whether moving parts of the screen go as video.
+    pub fn video(self) -> bool {
+        matches!(self, Self::Video | Self::VideoArea)
     }
 }
 /// What a helper said in its hello that the host goes on.
@@ -455,6 +511,8 @@ pub struct Hello {
     pub clipboard: bool,
     /// It reads [`Message::Notice`].
     pub notices: bool,
+    /// It reads [`HostNotice::Desktop`].
+    pub desktop: bool,
 }
 /// The helper's name, what it can do, and how it takes screens.
 pub fn validate_hello(message: Message, invite: &Invitation) -> Result<Hello> {
@@ -469,6 +527,7 @@ pub fn validate_hello(message: Message, invite: &Invitation) -> Result<Hello> {
         video,
         clipboard,
         notices,
+        desktop,
     } = message
     {
         ensure!(
@@ -486,6 +545,7 @@ pub fn validate_hello(message: Message, invite: &Invitation) -> Result<Hello> {
             screens: Screens::from_hello(jpeg, tiles, &video),
             clipboard,
             notices,
+            desktop: notices && desktop,
         })
     } else {
         bail!("Expected session handshake")
@@ -557,6 +617,7 @@ mod tests {
             video: vec![H264.into()],
             clipboard: false,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         assert!(matches!(
@@ -573,6 +634,7 @@ mod tests {
             video: vec![H264.into()],
             clipboard: false,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         assert!(matches!(
@@ -608,6 +670,7 @@ mod tests {
             video: Vec::new(),
             clipboard: false,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         assert_eq!(plain, String::from_utf8(old).unwrap());
@@ -622,6 +685,48 @@ mod tests {
             Screens::from_hello(true, true, &[H264.into()]),
             Screens::Video
         );
+    }
+
+    #[test]
+    fn video_in_part_of_the_screen_is_offered_without_breaking_older_peers() {
+        let codecs = vec![H264.to_string(), H264_AREA.to_string()];
+        // A host from before it reads the hello as one that takes H.264
+        // and sends whole screens of video, which this helper still draws.
+        let hello = serde_json::to_vec(&Message::Hello {
+            version: 1,
+            secret: [7; 32],
+            name: "Helper".into(),
+            tools: false,
+            jpeg: true,
+            tiles: true,
+            video: codecs.clone(),
+            clipboard: false,
+            notices: false,
+            desktop: false,
+        })
+        .unwrap();
+        let Message::Hello {
+            jpeg, tiles, video, ..
+        } = serde_json::from_slice(&hello).unwrap()
+        else {
+            panic!("not a hello");
+        };
+        assert_eq!(video, codecs);
+        // What a host from before reads from that list: H.264 is named.
+        assert!(video.iter().any(|c| c == H264));
+        assert_eq!(Screens::from_hello(jpeg, tiles, &video), Screens::VideoArea);
+        // An older helper names H.264 alone and gets whole screens of video.
+        assert_eq!(
+            Screens::from_hello(true, true, &[H264.into()]),
+            Screens::Video
+        );
+        // Video in part of the screen alone is not video at all.
+        assert_eq!(
+            Screens::from_hello(true, true, &[H264_AREA.into()]),
+            Screens::Tiles
+        );
+        assert!(Screens::VideoArea.acknowledged() && Screens::VideoArea.video());
+        assert!(Screens::Video.video() && !Screens::Tiles.video());
     }
 
     /// The grant as 0.34.1 wrote and read it, before clipboard.
@@ -653,6 +758,7 @@ mod tests {
                     read: true,
                 }),
                 computer: Some("Front Desk".into()),
+                audio: Some(true),
             },
         ] {
             let bytes = serde_json::to_vec(&message).unwrap();
@@ -669,6 +775,7 @@ mod tests {
             video: Vec::new(),
             clipboard: true,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         let Message::Hello { clipboard, .. } = serde_json::from_slice(&hello).unwrap() else {
@@ -717,6 +824,7 @@ mod tests {
             video: Vec::new(),
             clipboard: true,
             notices: false,
+            desktop: false,
         })
         .unwrap();
         assert!(matches!(
@@ -734,13 +842,14 @@ mod tests {
             tools,
             clipboard,
             computer,
+            audio,
         } = serde_json::from_slice(&old).unwrap()
         else {
             panic!("not a grant");
         };
         assert_eq!(
-            (control, tools, clipboard, computer),
-            (true, Some(false), None, None)
+            (control, tools, clipboard, computer, audio),
+            (true, Some(false), None, None, None)
         );
         // A grant to a helper that did not ask about clipboard is written
         // exactly as an older host wrote it, and one with rights is still
@@ -750,6 +859,7 @@ mod tests {
             tools: Some(false),
             clipboard: None,
             computer: None,
+            audio: None,
         })
         .unwrap();
         assert_eq!(plain, old);
@@ -761,6 +871,7 @@ mod tests {
                 read: true,
             }),
             computer: Some("Front Desk".into()),
+            audio: Some(false),
         })
         .unwrap();
         assert!(matches!(
@@ -861,6 +972,7 @@ mod tests {
             video: Vec::new(),
             clipboard: false,
             notices: true,
+            desktop: false,
         })
         .unwrap();
         assert!(String::from_utf8_lossy(&knock).contains("\"notices\":true"));
@@ -878,6 +990,7 @@ mod tests {
             video: Vec::new(),
             clipboard: false,
             notices: true,
+            desktop: false,
         };
         let invite = Invitation {
             version: 1,
@@ -886,6 +999,79 @@ mod tests {
             expires: now() + 60,
         };
         assert!(validate_hello(hello, &invite).unwrap().notices);
+    }
+
+    #[test]
+    fn desktop_notices_go_only_to_a_helper_that_asked() {
+        let invite = Invitation {
+            version: 1,
+            address: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()),
+            secret: [7; 32],
+            expires: now() + 60,
+        };
+        let hello = |notices, desktop| Message::Hello {
+            version: 1,
+            secret: [7; 32],
+            name: "Helper".into(),
+            tools: false,
+            jpeg: true,
+            tiles: true,
+            video: Vec::new(),
+            clipboard: false,
+            notices,
+            desktop,
+        };
+        assert!(validate_hello(hello(true, true), &invite).unwrap().desktop);
+        assert!(!validate_hello(hello(true, false), &invite).unwrap().desktop);
+        // Not without notices, which is what carries it.
+        assert!(!validate_hello(hello(false, true), &invite).unwrap().desktop);
+        // A helper from before this leaves it out.
+        let old = br#"{"Hello":{"version":1,"secret":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"name":"Helper","notices":true}}"#;
+        let message: Message = serde_json::from_slice(old).unwrap();
+        assert!(!validate_hello(message, &invite).unwrap().desktop);
+        // The notice itself, and a kind from a later host.
+        let notice = HostNotice::Desktop(DesktopKind::Secure);
+        let bytes = serde_json::to_vec(&notice).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<HostNotice>(&bytes).unwrap(),
+            notice
+        );
+        assert_eq!(notice.text(), None);
+        let later: HostNotice = serde_json::from_slice(br#"{"Desktop":"Remote"}"#).unwrap();
+        assert_eq!(later, HostNotice::Desktop(DesktopKind::Other));
+    }
+
+    #[test]
+    fn sound_is_offered_without_breaking_older_peers() {
+        for message in [Message::Listen(true), Message::Sound(false)] {
+            let bytes = serde_json::to_vec(&message).unwrap();
+            let back: Message = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(serde_json::to_vec(&back).unwrap(), bytes);
+        }
+        // A grant that offers sound is still read by an older helper, which
+        // never asks for it.
+        let grant = serde_json::to_vec(&Message::Granted {
+            control: true,
+            tools: None,
+            clipboard: None,
+            computer: None,
+            audio: Some(true),
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice(&grant).unwrap(),
+            before_clipboard::Message::Granted { control: true, .. }
+        ));
+        // A host with no sound writes exactly what it did before.
+        let plain = serde_json::to_string(&Message::Granted {
+            control: false,
+            tools: None,
+            clipboard: None,
+            computer: None,
+            audio: None,
+        })
+        .unwrap();
+        assert!(!plain.contains("audio"), "{plain}");
     }
 
     #[test]

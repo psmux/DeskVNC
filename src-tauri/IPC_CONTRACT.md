@@ -249,7 +249,7 @@ direction, but it still fails.
 | `save_password` | `invoke("save_password", { hostId, creds })` | `void` |
 | `has_password` | `invoke("has_password", { hostId, protocol? })` | `boolean` |
 | `saved_user_names` | `invoke("saved_user_names", { hostId })` | `{ vncUser, rdpUser, rdpDomain, sshUser }`, each `string \| null` |
-| `delete_password` | `invoke("delete_password", { hostId })` | `void` |
+| `delete_password` | `invoke("delete_password", { hostId, keepUserNames? })` | `void` |
 | `credential_backend` | `invoke("credential_backend")` | `"OsKeychain" \| "EncryptedFile" \| "Locked"` |
 | `unlock_credentials` | `invoke("unlock_credentials", { masterPassword })` | `string[]`: host ids whose saves waited for the unlock and are now written. Creates the encrypted file the first time. |
 | `credential_status` | `invoke("credential_status")` | `{ backend, vaultExists, parkedSaves }` |
@@ -262,6 +262,14 @@ rdpPassword? }`.
 holds a password of any kind (an SSH key passphrase alone does not count), and
 `delete_password` clears it. `saved_user_names` returns account names only, so
 the editor can show them; no password ever comes back.
+
+`delete_password` without `keepUserNames` (or with `false`) drops the host's
+whole entry, as it always has. With `keepUserNames: true` it removes only the
+secrets: `vncPassword`, `vencryptPass`, `sshPassphrase`, `rdpPassword`,
+`rdgPassword` and `sshPassword`. `vencryptUser`, `rdpUser`, `rdpDomain` and
+`sshUser` stay. When no user name or domain is left the entry is dropped. A
+store that cannot be read (locked) is an error, not a whole delete. The
+host editor's and the library's "Forget saved password" send `true`.
 
 `has_password`'s `protocol` narrows the question to "a credential this
 protocol could use": `"rdp"` asks for `rdpPassword`, `"vnc"` for
@@ -621,6 +629,7 @@ Results stream as events; these commands do not return hosts.
 | `request_resize` | `invoke("request_resize", { sessionId, width, height })` | `void` |
 | `refresh_session` | `invoke("refresh_session", { sessionId })` | `void` |
 | `set_view_only` | `invoke("set_view_only", { sessionId, viewOnly })` | `void` |
+| `boundary_sound` | `invoke("boundary_sound", { sessionId, on })` | `boolean`, false when there is no such Boundary session. Unmutes or mutes its sound; see `boundary-sound` below |
 | `send_clipboard` | `invoke("send_clipboard", { sessionId, text })` | `void` |
 | `reconnect_now` | `invoke("reconnect_now", { sessionId })` | `void` |
 | `release_all_keys` | `invoke("release_all_keys", { sessionId })` | `void` |
@@ -1034,6 +1043,7 @@ discriminator, there is no nested `event` object.
 | `auto-reconnect-armed` | none, deliberately. A fast reconnect is now possible; the cookie itself is a bearer secret and never crosses IPC |
 | `license-warning` | `message`. RDP only |
 | `audio-format` | `sampleRate`, `channels`. Emitted once, and again only when the server changes format, never per packet |
+| `boundary-sound` | `available`, `allowed`, `on`. Boundary only, sent when the computer first says and on every change. `available`: the computer sends sound and this build plays it (Windows and macOS). `allowed`: the person there lets this helper hear it. `on`: unmuted here. Every session starts muted, and while muted the computer captures and sends nothing. A computer whose support app predates sound never sends it, and the toolbar shows no sound button |
 
 **Unknown `type` values must be ignored.** The webview's handler already ends
 in a `default: break`, so a shell emitting an event a given UI build predates
@@ -1569,13 +1579,48 @@ to, never from a remote directory listing.
 ### `files_connect`
 
 `config` is a `FilesConnectRequest`:
-`{ host, port? username, auth? keyPath? profileId? defaultRemoteDir? conflict? }`.
+`{ host, port? username, auth? keyPath? profileId? defaultRemoteDir? conflict? password? remember? rememberName? }`.
 
 - `auth` is `"stored" | "key-file" | "agent"` (default `"stored"`).
-- **SECURITY INVARIANT: no secret is ever part of `config`.** The webview picks
-  an auth *kind*; the passphrase/password is read from the keychain inside
-  `files_connect` on a blocking thread. `vnc_files::SshAuth` implements
-  `Deserialize` but **not** `Serialize`, so it cannot travel back out.
+- **SECURITY INVARIANT: no stored secret is ever part of `config`.** The
+  webview picks an auth *kind*; the passphrase/password is read from the
+  keychain inside `files_connect` on a blocking thread. `vnc_files::SshAuth`
+  implements `Deserialize` but **not** `Serialize`, so it cannot travel back
+  out. The one exception travels JS to Rust only: `password`, typed by the
+  person into the panel's login form after a `login-needed` outcome. It signs
+  in as `username` whatever `auth` says, is redacted in `Debug`, and is wiped
+  when dropped. `remember: true` saves that login for the host once it worked
+  (below).
+- **A saved VNC or RDP host (issue #135).** When `profileId` names one at
+  `host` (the dialled address check), Rust works out the host's SFTP target
+  itself from its `sshTunnel` blob (`tunnel::files_route`): the port is
+  `files.port`, else the tunnel's port when the tunnel's SSH server is the
+  host itself, else 22. A `port` other than that drops the profile, and the
+  connect goes on with no saved secret and no tunnel, as an address mismatch
+  does. The blob's optional `files` object,
+  `{ port?, auth: "password" | "key-file" | "agent", keyPath?, credentialId? }`,
+  is the host's Files login; its user name and its password or key
+  passphrase are `sftpUser` / `sftpPassword` in the host's credential entry,
+  and `credentialId` names a saved credential instead (one kept in a password
+  manager is checked against `host`, `port` and the gateway below). With a
+  `files` login Rust ignores `auth`, `keyPath` and `username` from the
+  webview. `remember` with a non blank `rememberName` (what the panel
+  sends) makes a `password` kind saved credential of that name holding the
+  typed user name and password, exactly as `save_saved_credential` would
+  (while the encrypted file is locked the row is saved and the password waits
+  for the unlock), and sets `files` to `{ auth: "password", credentialId:
+  <its id> }`, keeping `files.port` and the rest of the blob. `remember`
+  without a name (an older webview) writes `sftpUser` / `sftpPassword` and
+  sets `files.auth` to `"password"` with no `credentialId`. Neither counts
+  toward `hasPassword`. Nothing is saved when the host's `files.credentialId`
+  names a credential kept in a password manager: that link is kept, and
+  `canRemember` is false.
+- **Through the tunnel.** When that host's tunnel is enabled and its SSH
+  server is another machine, the sidecar dials the gateway with the tunnel's
+  own login and runs its SSH connection to `host:port` inside a
+  `direct-tcpip` channel from there. The far machine's host key is still
+  pinned under its own `host` and `port`; an unknown gateway key comes back
+  as `host-key-prompt` for the gateway first.
 - An empty `username` means "the same user as this machine".
 - `conflict` is `"resume" | "skip" | "overwrite" | "rename"` (default
   `"resume"`, the only policy that satisfies "an interrupted transfer resumes
@@ -1588,6 +1633,10 @@ to, never from a remote directory listing.
 | `connected` | `host`, `port`, `username`, `home` | ready |
 | `host-key-prompt` | `host`, `port`, `keyType`, `fingerprint` | first contact, show the fingerprint, then call `files_connect` again with `acceptHostKey` set to it |
 | `host-key-changed` | `host`, `port`, `expected`, `actual` | **hard stop**; `acceptHostKey` cannot override it |
+| `login-needed` | `host`, `port`, `username`, `reason`, `detail`, `canRemember` | nothing saved signs in (`reason: "none-saved"`, the SSH agent was tried and could not) or the login was refused (`"refused"`). Ask for a user name and password and call `files_connect` again with `password` set; `canRemember` says `remember` will be honoured (false for an address that is not a saved VNC or RDP host's own, and for a Files login on a password manager credential). Only a person's connect returns it; an agent's sidecar never prompts |
+
+A connect that cannot reach SSH at all fails with a sentence naming the
+endpoint (and the gateway, through a tunnel) rather than a bare socket error.
 
 Host-key pins live in `<appData>/ssh_host_keys.json`
 (`vnc_files::HostKeyStore`, camelCase), the SSH analogue of the `cert_pins`

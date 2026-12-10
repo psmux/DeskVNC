@@ -235,6 +235,9 @@ pub struct ProtocolRegistry {
 impl ProtocolRegistry {
     pub fn new(host_keys: Arc<Mutex<ssh_transport::HostKeyStore>>) -> Self {
         let boundary = Arc::new(boundary_driver::BoundaryDriver::default());
+        // The window's renderer and the agent's mirror both stretch a picture
+        // of video into the part of the screen it covers.
+        boundary.set_video_area(true);
         Self {
             boundary: boundary.clone(),
             drivers: vec![
@@ -336,6 +339,11 @@ pub struct SessionFacts {
     /// said, which is every support app older than clipboard over Boundary,
     /// and then both directions stay off.
     pub clipboard: Option<ClipboardRights>,
+    /// A Boundary session only: why the computer says typing and clicks are
+    /// not reaching its desktop now, such as a window that runs as
+    /// administrator in front. `None` while they are. An agent's input is
+    /// refused with this reason rather than dropped without a word.
+    pub input_trouble: Option<String>,
     /// An RDP session only: a Server Redirection sent it on from the address
     /// the person dialled to another machine (or another session behind the
     /// same address). From then on the certificate it meets is the target's,
@@ -390,6 +398,7 @@ impl Default for SessionFacts {
             control: None,
             remote_clipboard: None,
             clipboard: None,
+            input_trouble: None,
             redirected: false,
         }
     }

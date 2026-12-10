@@ -111,6 +111,7 @@ async fn main() -> Result<()> {
         HostOptions::default(),
         Abilities {
             notices: true,
+            desktop: false,
             ..Abilities::default()
         },
     );

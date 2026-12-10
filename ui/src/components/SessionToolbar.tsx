@@ -13,8 +13,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { t } from "../i18n";
 import type {
   BoundaryRoute,
+  BoundarySound,
   DisplayOption,
   ProtocolKind,
   QualityPreset,
@@ -29,9 +31,16 @@ import { classNames, formatBps, fullscreenHint, isMac, modKeyLabel } from "../li
 import { usePaneVisible } from "./Pane";
 import {
   IconActivity, IconCamera, IconChevronDown, IconClipboard, IconDisconnect, IconEye,
-  IconFile, IconGripVertical, IconKeyboard, IconMaximize, IconMonitor, IconPin,
-  IconCursor, IconRefresh, IconSearch, IconSplitDown, IconSplitRight, IconTerminal,
+  IconFile, IconGripVertical, IconKeyboard, IconMaximize, IconMinimize, IconMonitor, IconPin,
+  IconCursor, IconRefresh, IconSearch, IconSplitDown, IconSplitRight, IconTabs, IconTerminal,
+  IconVolume, IconVolumeOff,
 } from "./icons";
+import {
+  revealTabs,
+  SESSION_INSET_EVENT,
+  useChromeHidden,
+  useWindowFullscreen,
+} from "../lib/fullscreen";
 
 type Edge = "top" | "bottom" | "left" | "right";
 
@@ -126,6 +135,9 @@ export interface SessionToolbarProps {
   stats: SessionStats | null;
   /** A Boundary session's route, shown with the status figures. */
   boundaryRoute?: BoundaryRoute | null;
+  /** A Boundary session's sound: a mute button while its computer offers any. */
+  boundarySound?: BoundarySound | null;
+  onBoundarySound?: (on: boolean) => void;
   scalingMode: ScalingMode;
   zoom: number;
   quality: QualityPreset;
@@ -209,6 +221,8 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
   const posRef = useRef(pos);
   posRef.current = pos;
   const owns = usePaneVisible();
+  const fullscreen = useWindowFullscreen();
+  const chromeHidden = useChromeHidden();
 
   // Follow the shared layout while other tabs' toolbars are mounted alongside.
   useEffect(() => {
@@ -254,7 +268,11 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
     };
     measure();
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
+    window.addEventListener(SESSION_INSET_EVENT, measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener(SESSION_INSET_EVENT, measure);
+    };
   }, [owns]);
 
   /**
@@ -264,8 +282,10 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
    * viewport coordinates a `position: fixed` box wants.
    *
    * A pane rectangle already starts below the tab strip, so a framed toolbar
-   * needs no inset of its own; the shell's inset only exists to keep a
-   * window-wide toolbar off the tabs.
+   * normally needs no inset of its own; the shell's inset only exists to keep a
+   * window-wide toolbar off the tabs. In full screen the tabs come back drawn
+   * over the panes (issue #104), and then the part of the inset that reaches
+   * into the pane is what a framed toolbar has to keep clear of.
    */
   const { frame } = props;
   const origin = useMemo(
@@ -276,7 +296,7 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
     () => (frame ? { w: frame.width, h: frame.height } : windowSize),
     [frame, windowSize],
   );
-  const insetTop = frame ? 0 : windowInsetTop;
+  const insetTop = frame ? Math.max(0, windowInsetTop - frame.y) : windowInsetTop;
 
   // The collapsed chevron is a fraction of the width of the open toolbar, and
   // the open one grows and shrinks with the capture badge, so the box is
@@ -652,6 +672,17 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
           ) : null}
         </ToolButton>
 
+        {props.boundarySound?.available ? (
+          <ToolButton
+            label={soundLabel(props.boundarySound)}
+            toggled={props.boundarySound.on && props.boundarySound.allowed}
+            disabled={!props.boundarySound.allowed}
+            onClick={() => props.onBoundarySound?.(!props.boundarySound?.on)}
+          >
+            {props.boundarySound.on && props.boundarySound.allowed ? <IconVolume size={15} /> : <IconVolumeOff size={15} />}
+          </ToolButton>
+        ) : null}
+
         <Divider />
 
         <ToolButton label="Scaling" active={openMenu === "scale"} onClick={() => setOpenMenu(openMenu === "scale" ? null : "scale")}>
@@ -740,9 +771,25 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
 
         <Divider />
 
-        <ToolButton label={`Fullscreen (${fullscreenHint})`} onClick={props.onFullscreen}>
-          <IconMaximize size={15} />
+        <ToolButton
+          label={
+            fullscreen
+              ? `${t("Exit full screen")} (${fullscreenHint})`
+              : `Fullscreen (${fullscreenHint})`
+          }
+          onClick={props.onFullscreen}
+        >
+          {fullscreen ? <IconMinimize size={15} /> : <IconMaximize size={15} />}
         </ToolButton>
+
+        {/* Full screen hides the tab strip (issue #104). The top edge of the
+            window brings it back too, but on macOS the menu bar claims that
+            edge, so the tabs are one click away here as well. */}
+        {chromeHidden ? (
+          <ToolButton label={t("Show tabs")} onClick={revealTabs}>
+            <IconTabs size={15} />
+          </ToolButton>
+        ) : null}
 
         {/* Only a session shown in a tab has panes to divide. A window has
             nothing to put a second desktop beside. */}
@@ -1166,6 +1213,12 @@ function scaleLabel(m: ScalingMode): string {
     default:
       return "Zoom";
   }
+}
+
+/** What the sound button says it does, and why it cannot when it cannot. */
+export function soundLabel(sound: BoundarySound): string {
+  if (!sound.allowed) return t("The person at that computer has turned its sound off");
+  return sound.on ? t("Mute sound") : t("Unmute sound");
 }
 
 function ToolButton({

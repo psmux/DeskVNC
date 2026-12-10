@@ -25,6 +25,8 @@ import { usePaneVisible } from "./Pane";
 import { usePanelEscape } from "./primitives";
 import { pickLocalDirectory, pickLocalFiles } from "../lib/tauri";
 import { classNames, fingerprintMnemonic } from "../lib/util";
+import { useT } from "../i18n";
+import { defaultCredentialName } from "../lib/savedCredentials";
 import {
   IconAlert,
   IconChevronRight,
@@ -182,6 +184,20 @@ export function FilePanel({ files, hostName, onClose }: FilePanelProps): ReactNo
             expected={conn.expected}
             actual={conn.actual}
             onClose={onClose}
+          />
+        ) : null}
+
+        {conn.state === "login-needed" ? (
+          <FilesLoginForm
+            key={`${conn.host}:${conn.port}:${conn.detail}`}
+            host={conn.host}
+            port={conn.port}
+            username={conn.username}
+            reason={conn.reason}
+            detail={conn.detail}
+            canRemember={conn.canRemember}
+            onSubmit={files.signIn}
+            onCancel={onClose}
           />
         ) : null}
 
@@ -728,6 +744,119 @@ function stateLabel(t: Transfer): string {
 }
 
 // ------------------------------------------------------------- host keys
+
+/**
+ * The SSH login the Files panel asks for when nothing saved signs in (issue
+ * #135), in place of "no ssh agent is available". The password goes to Rust
+ * with this one connect and is not kept here. "Save as a saved credential"
+ * asks Rust to keep it, once it has worked, as a named saved credential the
+ * host's file transfer then signs in with, and that any other host can pick.
+ */
+export function FilesLoginForm({
+  host,
+  port,
+  username,
+  reason,
+  detail,
+  canRemember,
+  onSubmit,
+  onCancel,
+}: {
+  host: string;
+  port: number;
+  username: string;
+  reason: "none-saved" | "refused";
+  detail: string;
+  canRemember: boolean;
+  /** `saveAs` is the saved credential's name, or null to keep nothing. */
+  onSubmit: (username: string, password: string, saveAs: string | null) => void;
+  onCancel: () => void;
+}): ReactNode {
+  const t = useT();
+  const [user, setUser] = useState(username);
+  const [password, setPassword] = useState("");
+  const [save, setSave] = useState(canRemember);
+  // `null` follows the user name typed; anything typed in the box is kept.
+  const [name, setName] = useState<string | null>(null);
+  const suggested = defaultCredentialName(user, host);
+  const shownName = name ?? suggested;
+  return (
+    <form
+      className="border-b border-subtle bg-raised px-4 py-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit(user, password, canRemember && save ? shownName.trim() || suggested : null);
+        setPassword("");
+      }}
+    >
+      <p className="flex items-center gap-2 text-sm font-medium text-primary">
+        <IconLock size={15} className="text-accent" />
+        {t("Sign in to {host} for file transfer", { host: `${host}:${port}` })}
+      </p>
+      <p className="mt-1 text-xs text-secondary">
+        {reason === "refused"
+          ? t("The SSH server did not accept the saved login. Enter the user name and password for your account on that computer.")
+          : t("File transfer signs in to that computer over SSH, and no SSH login is saved for it. Enter the user name and password for your account there.")}
+      </p>
+      {detail ? <p className="mt-1 text-2xs text-tertiary">{detail}</p> : null}
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <input
+          className="field text-sm"
+          aria-label={t("SSH user name")}
+          placeholder={t("Same as this computer")}
+          value={user}
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(e) => setUser(e.target.value)}
+        />
+        <input
+          className="field text-sm"
+          type="password"
+          aria-label={t("SSH password")}
+          placeholder={t("Password")}
+          value={password}
+          autoComplete="off"
+          autoFocus
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </div>
+      {canRemember ? (
+        <div className="mt-2 flex items-center gap-2 text-xs text-secondary">
+          <label className="flex shrink-0 items-center gap-2">
+            <input
+              type="checkbox"
+              className="accent-(--accent)"
+              checked={save}
+              onChange={(e) => setSave(e.target.checked)}
+            />
+            {t("Save as a saved credential named")}
+          </label>
+          <input
+            className="field min-w-0 flex-1 text-xs"
+            aria-label={t("Saved credential name")}
+            value={shownName}
+            disabled={!save}
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+      ) : null}
+      <div className="mt-2 flex items-center justify-end gap-2">
+        <div className="flex gap-2">
+          <button type="button" className="btn-secondary px-3 py-1 text-xs" onClick={onCancel}>
+            {t("Cancel")}
+          </button>
+          <button type="submit" className="btn-primary px-3 py-1 text-xs" disabled={!password}>
+            {t("Sign in")}
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
 
 function HostKeyPrompt({
   host,

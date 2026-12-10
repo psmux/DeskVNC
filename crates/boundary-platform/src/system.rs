@@ -268,17 +268,14 @@ thread_local! {
     static ATTACHED: std::cell::RefCell<Option<(HDESK, String)>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Attach the calling thread to the input desktop, if it moved. Called before
-/// every capture and every input event; a no op unless asked for.
-pub(crate) fn on_input_desktop() {
-    if !FOLLOW.load(Ordering::Relaxed) {
-        return;
-    }
-    // SAFETY: the handle is closed below unless it is kept for the thread.
-    let desk = unsafe { OpenInputDesktop(0, 0, GENERIC_ALL) };
-    if desk.is_null() {
-        return;
-    }
+/// Whether this process follows the input desktop, as the copies the
+/// service starts do.
+pub(crate) fn following() -> bool {
+    FOLLOW.load(Ordering::Relaxed)
+}
+
+/// The name of a desktop handle, such as `Default` or `Winlogon`.
+fn desktop_name(desk: HDESK) -> String {
     let mut name = [0u16; 128];
     let mut needed = 0u32;
     // SAFETY: the buffer and its size match.
@@ -292,7 +289,50 @@ pub(crate) fn on_input_desktop() {
         );
     }
     let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    let name = String::from_utf16_lossy(&name[..end]);
+    String::from_utf16_lossy(&name[..end])
+}
+
+/// The desktop a person works on. Every other one in the window station,
+/// `Winlogon` above all, is a secure desktop.
+const PERSON_DESKTOP: &str = "Default";
+
+/// Whether the desktop with the input is the person's own: `Some(false)`
+/// on the secure desktop, for a UAC prompt, the lock screen or the
+/// Ctrl+Alt+Del screen, and `None` when that cannot be told.
+///
+/// A program the person runs is not allowed to open the secure desktop at
+/// all, and that refusal is the answer here. Costs a few microseconds, so it
+/// may be asked on every capture.
+pub(crate) fn on_person_desktop() -> Option<bool> {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
+    use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_READOBJECTS;
+    // SAFETY: the handle is closed below.
+    let desk = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if desk.is_null() {
+        // SAFETY: no arguments.
+        return (unsafe { GetLastError() } == ERROR_ACCESS_DENIED).then_some(false);
+    }
+    let own = desktop_name(desk).eq_ignore_ascii_case(PERSON_DESKTOP);
+    // SAFETY: opened above and not kept.
+    unsafe {
+        CloseDesktop(desk);
+    }
+    Some(own)
+}
+
+/// Attach the calling thread to the input desktop, if it moved. Called before
+/// every capture and every input event; a no op unless asked for. True when
+/// the thread moved to another desktop just now.
+pub(crate) fn on_input_desktop() -> bool {
+    if !FOLLOW.load(Ordering::Relaxed) {
+        return false;
+    }
+    // SAFETY: the handle is closed below unless it is kept for the thread.
+    let desk = unsafe { OpenInputDesktop(0, 0, GENERIC_ALL) };
+    if desk.is_null() {
+        return false;
+    }
+    let name = desktop_name(desk);
     ATTACHED.with(|attached| {
         let mut attached = attached.borrow_mut();
         if attached
@@ -303,22 +343,35 @@ pub(crate) fn on_input_desktop() {
             unsafe {
                 CloseDesktop(desk);
             }
-            return;
+            return false;
         }
         // SAFETY: a thread with no windows of its own may switch desktops.
         if unsafe { SetThreadDesktop(desk) } == 0 {
             unsafe {
                 CloseDesktop(desk);
             }
-            return;
+            return false;
         }
+        let moved = attached.is_some();
         if let Some((old, _)) = attached.replace((desk, name)) {
             // SAFETY: the thread no longer uses it.
             unsafe {
                 CloseDesktop(old);
             }
         }
-    });
+        moved
+    })
+}
+
+/// Whether the calling thread, following the input desktop, is on a secure
+/// desktop rather than the person's own.
+pub(crate) fn attached_secure() -> bool {
+    ATTACHED.with(|attached| {
+        attached
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, name)| !name.eq_ignore_ascii_case(PERSON_DESKTOP))
+    })
 }
 
 /// The desktop the calling thread last attached to, for the host's log.
@@ -336,7 +389,7 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE) {
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: state,
         dwControlsAccepted: if state == SERVICE_RUNNING {
-            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
+            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE
         } else {
             0
         },
@@ -354,8 +407,171 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE) {
 unsafe extern "system" fn control(code: u32, _: u32, _: *mut c_void, _: *mut c_void) -> u32 {
     if code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN {
         STOP.store(true, Ordering::Relaxed);
+        wake();
+    }
+    // Somebody signed in or out, locked or unlocked: the service looks at
+    // once instead of at its next tick.
+    if code == SERVICE_CONTROL_SESSIONCHANGE {
+        wake();
     }
     NO_ERROR
+}
+
+/// What `SetServiceStatus` is told the service takes. Session changes are
+/// how it hears of a sign in, a sign out, a lock and an unlock the moment
+/// they happen.
+const SERVICE_CONTROL_SESSIONCHANGE: u32 = 0x0000_000E;
+const SERVICE_ACCEPT_SESSIONCHANGE: u32 = 0x0000_0080;
+
+/// Set by [`wake`], taken by [`wait_for_change`].
+static CHANGED: (std::sync::Mutex<bool>, std::sync::Condvar) =
+    (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+fn wake() {
+    let (flag, ready) = &CHANGED;
+    if let Ok(mut changed) = flag.lock() {
+        *changed = true;
+        ready.notify_all();
+    }
+}
+
+/// Wait up to `most` for a session change or a stop. True when one came.
+/// The service's loop waits here rather than sleeping, so a sign in is
+/// acted on within milliseconds, and still looks at least every `most`.
+pub fn wait_for_change(most: std::time::Duration) -> bool {
+    let (flag, ready) = &CHANGED;
+    let Ok(changed) = flag.lock() else {
+        std::thread::sleep(most);
+        return false;
+    };
+    match ready.wait_timeout_while(changed, most, |changed| !*changed) {
+        Ok((mut changed, _)) => std::mem::take(&mut *changed),
+        Err(_) => false,
+    }
+}
+
+/// The full administrator token linked to a person's filtered one, when
+/// they are an administrator working without elevation. A caller running as
+/// SYSTEM gets a primary token it can start a program with.
+fn linked_token(token: HANDLE) -> Option<HANDLE> {
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TokenElevationType,
+        TokenElevationTypeLimited, TokenLinkedToken,
+    };
+    let mut kind: TOKEN_ELEVATION_TYPE = 0;
+    let mut size = 0u32;
+    // SAFETY: the buffer and its size match.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevationType,
+            (&mut kind as *mut TOKEN_ELEVATION_TYPE).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+            &mut size,
+        )
+    };
+    if ok == 0 || kind != TokenElevationTypeLimited {
+        return None;
+    }
+    let mut linked = TOKEN_LINKED_TOKEN {
+        LinkedToken: std::ptr::null_mut(),
+    };
+    // SAFETY: the buffer and its size match; the handle is the caller's.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenLinkedToken,
+            (&mut linked as *mut TOKEN_LINKED_TOKEN).cast(),
+            std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32,
+            &mut size,
+        )
+    };
+    (ok != 0 && !linked.LinkedToken.is_null()).then_some(linked.LinkedToken)
+}
+
+/// Start `exe` with `args` as the person signed in to `session`, with their
+/// own environment, on their desktop, as Windows would at sign in. Only a
+/// SYSTEM service may do this. Used to start the app in the tray at once,
+/// rather than when Windows gets to the programs it starts at sign in,
+/// which can be two minutes later.
+///
+/// With `elevated`, and a person who is an administrator, it starts with
+/// their full administrator token, the one a UAC prompt would hand over,
+/// and so with no prompt. Windows links that token to the one the person
+/// works with; a service running as SYSTEM may use it. A person who is not
+/// an administrator has no such token, and the app starts as usual.
+pub fn spawn_as_user(session: u32, exe: &Path, args: &str, elevated: bool) -> Result<Child> {
+    use windows_sys::Win32::System::Environment::{
+        CreateEnvironmentBlock, DestroyEnvironmentBlock,
+    };
+    use windows_sys::Win32::System::RemoteDesktop::WTSQueryUserToken;
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: a valid out pointer; closed below.
+    if unsafe { WTSQueryUserToken(session, &mut token) } == 0 {
+        bail!(
+            "Cannot read the token of the person in session {session}: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    struct Token(HANDLE);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            // SAFETY: closed once, here.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let mut token = Token(token);
+    if elevated && let Some(full) = linked_token(token.0) {
+        token = Token(full);
+    }
+    let mut environment: *mut c_void = std::ptr::null_mut();
+    // SAFETY: a valid token and out pointer; destroyed below.
+    if unsafe { CreateEnvironmentBlock(&mut environment, token.0, 0) } == 0 {
+        environment = std::ptr::null_mut();
+    }
+    let mut line = wide(&format!("\"{}\" {args}", exe.display()));
+    let mut desktop = wide("winsta0\\default");
+    let directory = exe.parent().map(|d| wide(&d.to_string_lossy()));
+    // SAFETY: a zeroed STARTUPINFOW with its size set is a valid one.
+    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    startup.lpDesktop = desktop.as_mut_ptr();
+    // SAFETY: filled in by the call.
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: every buffer outlives the call; the command line is mutable as
+    // the call requires.
+    let started = unsafe {
+        CreateProcessAsUserW(
+            token.0,
+            std::ptr::null(),
+            line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_UNICODE_ENVIRONMENT,
+            environment,
+            directory.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+            &startup,
+            &mut info,
+        )
+    };
+    let error = std::io::Error::last_os_error();
+    if !environment.is_null() {
+        // SAFETY: made by CreateEnvironmentBlock above, destroyed once.
+        unsafe {
+            DestroyEnvironmentBlock(environment);
+        }
+    }
+    if started == 0 {
+        bail!("Cannot start the app for the person in session {session}: {error}");
+    }
+    // SAFETY: the thread handle is not needed.
+    unsafe {
+        CloseHandle(info.hThread);
+    }
+    Ok(Child(info.hProcess))
 }
 
 unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {

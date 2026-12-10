@@ -29,7 +29,7 @@ use crate::commands::files::{build_auth, local_username, AuthKind, FilesState};
 /// a blob that fails to parse fails the connect instead of silently skipping
 /// the tunnel, connecting in the clear when the user asked for a tunnel is
 /// exactly the failure mode this feature exists to prevent.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshTunnelSettings {
     #[serde(default)]
@@ -48,6 +48,90 @@ pub struct SshTunnelSettings {
     /// Private key path for `key-file` auth.
     #[serde(default)]
     pub key_path: Option<String>,
+    /// The Files panel's own SSH login for this host (issue #135), kept as
+    /// raw JSON and read by [`SshTunnelSettings::files_login`]. Raw so that a
+    /// value this build does not understand there can never fail the
+    /// tunnel's own parse, which would stop the desktop from connecting.
+    #[serde(default)]
+    pub files: Option<serde_json::Value>,
+}
+
+/// How a VNC or RDP host's Files panel signs in over SSH (issue #135): the
+/// `files` object inside the `ssh_tunnel` blob. It lives there because the
+/// tunnel blob is already this host's "how to reach it over SSH" record, and
+/// a build that predates it ignores the key.
+///
+/// None of it is secret. The user name and the password (or key passphrase)
+/// are in the credential store under the host's id, as `sftpUser` and
+/// `sftpPassword`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesLogin {
+    /// The SSH port on the host. `None` keeps the port the Files panel has
+    /// always used: the tunnel's when the tunnel's server is this machine,
+    /// otherwise 22.
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub auth: FilesAuth,
+    /// The private key file for `key-file`.
+    #[serde(default)]
+    pub key_path: Option<String>,
+    /// A saved credential to sign in with instead of the host's own login.
+    #[serde(default)]
+    pub credential_id: Option<String>,
+}
+
+/// How [`FilesLogin`] signs in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilesAuth {
+    #[default]
+    Password,
+    KeyFile,
+    Agent,
+}
+
+/// Where the Files panel of a VNC or RDP host lands, and how it gets there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilesRoute {
+    /// The machine the SFTP login is for: the host's own address.
+    pub address: String,
+    /// Its SSH port.
+    pub port: u16,
+    /// The tunnel to go through, when the host's tunnel is on and its SSH
+    /// server is another machine (a gateway in front of a LAN, issue #135).
+    /// `None` dials the host directly.
+    pub via: Option<SshTunnelSettings>,
+    /// The Files login saved for the host, when one is.
+    pub login: Option<FilesLogin>,
+}
+
+/// The Files route for a host at `address` with these tunnel settings.
+///
+/// The port mirrors what the session window has always asked for
+/// (`sideChannelLogin` in `ui/src/lib/types.ts`): the saved Files port, else
+/// the tunnel's port when the tunnel's server is this same machine, else 22.
+/// The two must agree, because `files_connect` uses a host's saved login only
+/// when the port it was asked to dial is this one.
+pub fn files_route(address: &str, tunnel: Option<&SshTunnelSettings>) -> FilesRoute {
+    let login = tunnel.and_then(SshTunnelSettings::files_login);
+    let same_machine = tunnel.is_some_and(|t| {
+        t.host.trim().is_empty()
+            || crate::commands::session::same_address(&t.gateway_host(address), address)
+    });
+    let port = login
+        .as_ref()
+        .and_then(|l| l.port)
+        .or_else(|| tunnel.filter(|_| same_machine).map(|t| t.port))
+        .unwrap_or(vnc_files::DEFAULT_SSH_PORT);
+    let via = tunnel.filter(|t| t.enabled && !same_machine).cloned();
+    FilesRoute {
+        address: address.to_string(),
+        port,
+        via,
+        login,
+    }
 }
 
 fn default_ssh_port() -> u16 {
@@ -78,6 +162,19 @@ impl SshTunnelSettings {
             vnc_address.to_string()
         } else {
             self.host.trim().to_string()
+        }
+    }
+
+    /// The Files login saved in this blob, or `None` when there is none or
+    /// it does not parse (then the panel behaves as it did before #135).
+    pub fn files_login(&self) -> Option<FilesLogin> {
+        let raw = self.files.as_ref().filter(|v| v.is_object())?;
+        match serde_json::from_value(raw.clone()) {
+            Ok(login) => Some(login),
+            Err(e) => {
+                tracing::warn!("the saved file transfer login could not be read: {e}");
+                None
+            }
         }
     }
 }
@@ -115,6 +212,65 @@ pub async fn establish(
     profile_id: Option<&str>,
     accept_host_key: Option<&str>,
 ) -> Result<TunnelOutcome, String> {
+    Ok(
+        match dial_gateway(app, settings, vnc_address, profile_id, accept_host_key).await? {
+            GatewayOutcome::Ready(tunnel) => {
+                TunnelOutcome::Ready(vnc_core::Connector(Arc::new(TunnelConnector { tunnel })))
+            }
+            GatewayOutcome::HostKeyPrompt {
+                host,
+                port,
+                key_type,
+                fingerprint,
+            } => TunnelOutcome::HostKeyPrompt {
+                host,
+                port,
+                key_type,
+                fingerprint,
+            },
+            GatewayOutcome::HostKeyChanged {
+                host,
+                port,
+                expected,
+                actual,
+            } => TunnelOutcome::HostKeyChanged {
+                host,
+                port,
+                expected,
+                actual,
+            },
+        },
+    )
+}
+
+/// What [`dial_gateway`] produced: the live SSH connection to the gateway, or
+/// the same host key outcomes as [`TunnelOutcome`].
+pub enum GatewayOutcome {
+    Ready(Arc<SshTunnel>),
+    HostKeyPrompt {
+        host: String,
+        port: u16,
+        key_type: String,
+        fingerprint: String,
+    },
+    HostKeyChanged {
+        host: String,
+        port: u16,
+        expected: String,
+        actual: String,
+    },
+}
+
+/// Dial and sign in to a tunnel's SSH server, with the tunnel's own login.
+/// Shared by the desktop session ([`establish`]) and the Files panel, which
+/// reaches a host behind the same gateway through it (issue #135).
+pub async fn dial_gateway(
+    app: &AppHandle,
+    settings: &SshTunnelSettings,
+    vnc_address: &str,
+    profile_id: Option<&str>,
+    accept_host_key: Option<&str>,
+) -> Result<GatewayOutcome, String> {
     let auth = build_auth(app, settings.auth, settings.key_path.as_deref(), profile_id).await?;
     let username = if settings.user.trim().is_empty() {
         local_username()?
@@ -148,7 +304,7 @@ pub async fn establish(
                     .await
                     .map_err(|e| e.to_string())?
             } else {
-                return Ok(TunnelOutcome::HostKeyPrompt {
+                return Ok(GatewayOutcome::HostKeyPrompt {
                     host,
                     port,
                     key_type,
@@ -164,7 +320,7 @@ pub async fn establish(
             actual,
         }) => {
             tracing::error!(%host, port, "ssh host key CHANGED, refusing to tunnel");
-            return Ok(TunnelOutcome::HostKeyChanged {
+            return Ok(GatewayOutcome::HostKeyChanged {
                 host,
                 port,
                 expected,
@@ -177,11 +333,7 @@ pub async fn establish(
     // A successful connect means the pin verified; refresh last-seen.
     files.touch_host_key(&cfg.host, cfg.port);
 
-    Ok(TunnelOutcome::Ready(vnc_core::Connector(Arc::new(
-        TunnelConnector {
-            tunnel: Arc::new(tunnel),
-        },
-    ))))
+    Ok(GatewayOutcome::Ready(Arc::new(tunnel)))
 }
 
 /// Adapter: a [`SshTunnel`] as the session core's [`StreamConnector`].
@@ -265,6 +417,92 @@ mod tests {
     fn a_malformed_blob_is_an_error_not_a_silent_skip() {
         assert!(SshTunnelSettings::parse("{not json").is_err());
         assert!(SshTunnelSettings::parse(r#"{"enabled": "maybe"}"#).is_err());
+    }
+
+    fn parsed(json: &str) -> SshTunnelSettings {
+        SshTunnelSettings::parse(json).unwrap().unwrap()
+    }
+
+    /// Issue #135. With no tunnel and no Files login the panel dials port 22
+    /// on the host itself, as it always has.
+    #[test]
+    fn a_host_with_nothing_saved_gets_files_on_port_22_directly() {
+        let route = files_route("192.0.2.10", None);
+        assert_eq!(route.address, "192.0.2.10");
+        assert_eq!(route.port, 22);
+        assert!(route.via.is_none());
+        assert!(route.login.is_none());
+    }
+
+    /// A tunnel whose SSH server is the host itself lends its port, the same
+    /// as `sideChannelLogin` in the webview, and is not a jump.
+    #[test]
+    fn a_tunnel_to_the_host_itself_lends_its_port_and_is_no_jump() {
+        let tunnel = parsed(r#"{ "enabled": true, "port": 2222 }"#);
+        let route = files_route("box.example.com", Some(&tunnel));
+        assert_eq!(route.port, 2222);
+        assert!(route.via.is_none());
+
+        let spelled = parsed(r#"{ "enabled": true, "host": "BOX.example.com.", "port": 2200 }"#);
+        let route = files_route("box.example.com", Some(&spelled));
+        assert_eq!(route.port, 2200);
+        assert!(route.via.is_none());
+    }
+
+    /// A host behind NAT: the tunnel's server is a gateway, so the Files
+    /// panel goes through it to the host's own SSH port.
+    #[test]
+    fn a_tunnel_through_a_gateway_carries_the_file_transfer() {
+        let tunnel = parsed(
+            r#"{ "enabled": true, "host": "gate.example.com", "port": 2222, "user": "jump",
+                 "files": { "port": 22, "auth": "password" } }"#,
+        );
+        let route = files_route("192.0.2.20", Some(&tunnel));
+        assert_eq!(route.address, "192.0.2.20");
+        assert_eq!(route.port, 22);
+        assert_eq!(route.via.as_ref().map(|v| v.port), Some(2222));
+        assert_eq!(
+            route.login.as_ref().map(|l| l.auth),
+            Some(FilesAuth::Password)
+        );
+
+        // Switched off, the tunnel carries nothing, and its port is the
+        // gateway's, not the host's.
+        let off = parsed(r#"{ "enabled": false, "host": "gate.example.com", "port": 2222 }"#);
+        let route = files_route("192.0.2.20", Some(&off));
+        assert!(route.via.is_none());
+        assert_eq!(route.port, 22);
+    }
+
+    #[test]
+    fn a_saved_files_login_names_its_port_and_sign_in() {
+        let tunnel = parsed(
+            r#"{ "files": { "port": 2022, "auth": "key-file", "keyPath": "/k/id", "credentialId": "c1" } }"#,
+        );
+        let route = files_route("192.0.2.30", Some(&tunnel));
+        assert_eq!(route.port, 2022);
+        assert_eq!(
+            route.login,
+            Some(FilesLogin {
+                port: Some(2022),
+                auth: FilesAuth::KeyFile,
+                key_path: Some("/k/id".into()),
+                credential_id: Some("c1".into()),
+            })
+        );
+    }
+
+    /// A Files login this build cannot read must not stop the desktop from
+    /// connecting through its tunnel: it is dropped, and the panel behaves as
+    /// it did before there was one.
+    #[test]
+    fn an_unreadable_files_login_never_breaks_the_tunnel() {
+        let tunnel = parsed(r#"{ "enabled": true, "files": { "auth": "smartcard" } }"#);
+        assert!(tunnel.enabled);
+        assert!(tunnel.files_login().is_none());
+        let tunnel = parsed(r#"{ "enabled": true, "files": "nonsense" }"#);
+        assert!(tunnel.files_login().is_none());
+        assert_eq!(files_route("h", Some(&tunnel)).port, 22);
     }
 
     /// A blob written by a newer build with extra fields must still parse.

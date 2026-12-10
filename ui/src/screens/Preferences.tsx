@@ -23,9 +23,13 @@ import {
   PREF_COMPACT_AGENT_ROW,
   PREF_HIDE_AGENT_STATUS,
   PREF_HIDE_TOOLBAR,
+  PREF_FULLSCREEN_SHOW_CHROME,
+  PREF_BOUNDARY_SOUND,
   PREF_MATCH_LOCAL_LAYOUT,
   PREF_NATURAL_SCROLL,
   PREF_ZOOM_LOCKED,
+  PREF_ASK_BEFORE_SCAN,
+  PREF_MDNS,
   readBoolPref,
   writeBoolPref,
 } from "../lib/prefs";
@@ -248,8 +252,11 @@ export function Preferences({
   const [typeLocalPaste, setTypeLocalPaste] = usePref(PREF_TYPE_LOCAL_PASTE, true);
   const [confirmFileOverwrite, setConfirmFileOverwrite] = usePref("confirmFileOverwrite", true);
   const [strictTofu, setStrictTofu] = usePref("strictTofu", true);
-  const [mdnsEnabled, setMdnsEnabled] = usePref("mdnsEnabled", true);
+  const [mdnsEnabled, setMdnsEnabled] = usePref(PREF_MDNS, true);
+  const [askBeforeScan, setAskBeforeScan] = usePref(PREF_ASK_BEFORE_SCAN, true);
   const [hideToolbar, setHideToolbar] = usePref(PREF_HIDE_TOOLBAR, false);
+  const [fullscreenChrome, setFullscreenChrome] = usePref(PREF_FULLSCREEN_SHOW_CHROME, false);
+  const [boundarySoundDefault, setBoundarySoundDefault] = usePref(PREF_BOUNDARY_SOUND, false);
   const [zoomLocked, setZoomLocked] = usePref(PREF_ZOOM_LOCKED, false);
   const [edgePan, setEdgePan] = usePref(PREF_EDGE_PAN, true);
   const [hideAgentStatus, setHideAgentStatus] = usePref(PREF_HIDE_AGENT_STATUS, false);
@@ -523,6 +530,18 @@ export function Preferences({
                   onChange={setHideToolbar}
                 />
                 <Toggle
+                  label={t("In full screen, show tabs and status bar")}
+                  description={t("Off, a session in full screen shows only the remote desktop and its floating toolbar. Move the pointer to the top edge of the screen, or use Show tabs on the toolbar, to bring the tabs back for a moment.")}
+                  value={fullscreenChrome}
+                  onChange={setFullscreenChrome}
+                />
+                <Toggle
+                  label={t("Play sound from support sessions")}
+                  description={t("Every support session starts muted, and while it is muted the other computer sends no sound at all. With this on, sound starts as soon as that computer offers it. Mute or unmute any session from its toolbar.")}
+                  value={boundarySoundDefault}
+                  onChange={setBoundarySoundDefault}
+                />
+                <Toggle
                   label={t("Lock zoom")}
                   description={t("Ignore pinch-to-zoom, which is easy to trigger by accident mid-scroll on a trackpad. The zoom controls still work.")}
                   value={zoomLocked}
@@ -716,6 +735,12 @@ export function Preferences({
             {tab === "Network" ? (
               <>
                 <Toggle
+                  label={t("Ask before scanning the network")}
+                  description={t("Show what a scan sends before it starts. A scan connects to every address on the network, which network monitoring tools report as a port scan.")}
+                  value={askBeforeScan}
+                  onChange={setAskBeforeScan}
+                />
+                <Toggle
                   label={t("Look up names from other services")}
                   description={t("Some Windows machines block every name service. Reading the name they publish on RDP or RPC names them anyway, but it means connecting briefly to ports you are not connecting through, which strict network monitoring may flag. Turn off to use name services only.")}
                   value={deepNames}
@@ -731,7 +756,7 @@ export function Preferences({
                   label={t("Discover computers automatically (mDNS/Bonjour)")}
                   // Unchanged, and deliberately: mDNS discovery really is VNC
                   // only. There is no Bonjour service for Remote Desktop.
-                  description={t("Listen for VNC servers advertising themselves on your local network")}
+                  description={t("Listen for VNC servers and Boundary computers advertising themselves on your local network. This sends standard Bonjour questions to the local multicast group and connects to nothing, so it is not a scan.")}
                   value={mdnsEnabled}
                   onChange={setMdnsEnabled}
                 />

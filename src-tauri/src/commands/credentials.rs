@@ -23,7 +23,8 @@ use crate::state::AppState;
 /// they are saved from different places in the UI; replacing wholesale meant
 /// saving one silently erased the other. This is the same rule the
 /// post-connect save applies (`PendingCredentialSave::merge_into`). Removing
-/// credentials is `delete_password`, which drops the whole entry.
+/// credentials is `delete_password`, which drops the whole entry, or with
+/// `keep_user_names` only the secrets in it.
 ///
 /// `forget_rdp_password` is the one field level removal, and it exists for
 /// the explicit blank of issue #124: a host saved as "this account has no
@@ -124,6 +125,8 @@ pub struct SavedUserNames {
     pub rdp_user: Option<String>,
     pub rdp_domain: Option<String>,
     pub ssh_user: Option<String>,
+    /// The SSH account a VNC or RDP host's Files panel signs in as (#135).
+    pub sftp_user: Option<String>,
     /// The RDP password saved is the explicit blank of issue #124, so the
     /// editor can show its "this account has no password" box ticked. A
     /// choice the person made, not a secret: the blank is the absence of one.
@@ -137,6 +140,7 @@ impl From<&StoredCredentials> for SavedUserNames {
             rdp_user: c.rdp_user.clone(),
             rdp_domain: c.rdp_domain.clone(),
             ssh_user: c.ssh_user.clone(),
+            sftp_user: c.sftp_user.clone(),
             rdp_blank_password: c.rdp_password.as_deref() == Some(""),
         }
     }
@@ -182,6 +186,8 @@ fn merge_dialog_write(creds: StoredCredentials, existing: StoredCredentials) -> 
         ssh_user: creds.ssh_user.or(existing.ssh_user),
         ssh_password: creds.ssh_password.or(existing.ssh_password),
         rdg_password: creds.rdg_password.or(existing.rdg_password),
+        sftp_user: creds.sftp_user.or(existing.sftp_user),
+        sftp_password: creds.sftp_password.or(existing.sftp_password),
         // Only a saved credential's own entry has one, and this writes a
         // host's: whatever the webview sent here is dropped.
         secret: None,
@@ -216,18 +222,49 @@ pub async fn has_password(
     .await
 }
 
+/// Forget what a host keeps for itself.
+///
+/// Without `keep_user_names` (what every older webview sends) the whole entry
+/// goes. With it, only the secrets go and the account names stay, through
+/// [`StoredCredentials::without_secrets`]: the host editor's and the
+/// library's "Forget saved password" mean the password, not the user name.
+/// An entry left with no name at all is dropped rather than kept empty.
 #[tauri::command]
-pub async fn delete_password(state: State<'_, AppState>, host_id: String) -> Result<(), String> {
+pub async fn delete_password(
+    state: State<'_, AppState>,
+    host_id: String,
+    keep_user_names: Option<bool>,
+) -> Result<(), String> {
     refuse_saved_credential_account(&host_id)?;
     let credentials = state.credentials.clone();
     let store = state.store.clone();
     super::blocking(move || {
-        credentials.delete(&host_id)?;
+        forget(&credentials, &host_id, keep_user_names.unwrap_or(false))?;
         // Without this the key icon came back on the next start.
         mark_saved(&store, &host_id, false);
         Ok::<(), vnc_store::Error>(())
     })
     .await
+}
+
+/// The store side of [`delete_password`]. A store that cannot be read
+/// (locked) is an error here rather than a quiet whole delete: the person
+/// asked to keep the names, and failing says so.
+fn forget(
+    credentials: &vnc_store::CredentialStore,
+    host_id: &str,
+    keep_user_names: bool,
+) -> Result<(), vnc_store::Error> {
+    if !keep_user_names {
+        return credentials.delete(host_id);
+    }
+    match credentials
+        .load(host_id)?
+        .and_then(StoredCredentials::without_secrets)
+    {
+        Some(names) => credentials.save(host_id, &names),
+        None => credentials.delete(host_id),
+    }
 }
 
 /// Which backend is in use (`"OsKeychain"`, `"EncryptedFile"`, or
@@ -412,7 +449,7 @@ mod tests {
         let json = serde_json::to_string(&names).unwrap();
         assert_eq!(
             json,
-            r#"{"vncUser":"alice","rdpUser":"bob","rdpDomain":"CORP","sshUser":null,"rdpBlankPassword":false}"#
+            r#"{"vncUser":"alice","rdpUser":"bob","rdpDomain":"CORP","sshUser":null,"sftpUser":null,"rdpBlankPassword":false}"#
         );
     }
 
@@ -448,6 +485,70 @@ mod tests {
         let replaced = dialog_write(sent(r#"{"rdpPassword":"new"}"#), blank, true);
         assert_eq!(replaced.rdp_password.as_deref(), Some("new"));
         assert!(!SavedUserNames::from(&replaced).rdp_blank_password);
+    }
+
+    fn open_store() -> (tempfile::TempDir, vnc_store::CredentialStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = vnc_store::CredentialStore::new_with_file_backend(dir.path().to_path_buf());
+        store.unlock("master").unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn forgetting_with_names_kept_takes_only_the_secrets() {
+        let (_dir, store) = open_store();
+        let host = "8f14e45f-ceea-4f6a-9fa1-2b3c4d5e6f70";
+        store
+            .save(
+                host,
+                &sent(
+                    r#"{"vncPassword":"v","vencryptUser":"alex","vencryptPass":"vp","sshPassphrase":"k",
+                        "rdpUser":"bob","rdpDomain":"CORP","rdpPassword":"rp","rdgPassword":"gw",
+                        "sshUser":"ops","sshPassword":"sp"}"#,
+                ),
+            )
+            .unwrap();
+        forget(&store, host, true).unwrap();
+        let left = store.load(host).unwrap().expect("the names stay");
+        assert!(!holds_password(&left));
+        assert_eq!(left.ssh_passphrase, None);
+        assert_eq!(left.rdg_password, None);
+        let names = SavedUserNames::from(&left);
+        assert_eq!(names.vnc_user.as_deref(), Some("alex"));
+        assert_eq!(names.rdp_user.as_deref(), Some("bob"));
+        assert_eq!(names.rdp_domain.as_deref(), Some("CORP"));
+        assert_eq!(names.ssh_user.as_deref(), Some("ops"));
+    }
+
+    #[test]
+    fn forgetting_drops_an_entry_with_no_name_left() {
+        let (_dir, store) = open_store();
+        let host = "host-a";
+        store
+            .save(host, &sent(r#"{"vncPassword":"v","sshPassphrase":"k"}"#))
+            .unwrap();
+        forget(&store, host, true).unwrap();
+        assert!(store.load(host).unwrap().is_none());
+        // Nothing saved at all is not an error.
+        forget(&store, "host-none", true).unwrap();
+    }
+
+    #[test]
+    fn forgetting_without_the_option_still_drops_everything() {
+        let (_dir, store) = open_store();
+        let host = "host-b";
+        store
+            .save(host, &sent(r#"{"rdpUser":"bob","rdpPassword":"rp"}"#))
+            .unwrap();
+        forget(&store, host, false).unwrap();
+        assert!(store.load(host).unwrap().is_none());
+    }
+
+    #[test]
+    fn forgetting_on_a_locked_store_fails_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = vnc_store::CredentialStore::new_with_file_backend(dir.path().to_path_buf());
+        assert!(forget(&store, "host-c", true).is_err());
     }
 
     #[test]

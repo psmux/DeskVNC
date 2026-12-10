@@ -26,6 +26,9 @@ import {
   type ThumbnailUpdate,
 } from "../lib/mock";
 
+/** Sent by the shell after it changes a saved host (see files.rs). */
+const HOSTS_CHANGED_EVENT = "deskvnc://hosts-changed";
+
 /**
  * Broadcast by the shell after `capture_thumbnail` writes a PNG (see
  * `src-tauri/src/thumbnail.rs`). The session that captured it lives in a
@@ -90,7 +93,12 @@ interface HostsContextValue {
    * them never disturbs a VNC password or an SSH passphrase on the same host.
    */
   saveRdpCredentials: (hostId: string, creds: RdpCredentialInput) => Promise<void>;
-  deletePassword: (hostId: string) => Promise<void>;
+  /**
+   * Forget what a host keeps for itself. `keepUserNames` removes only the
+   * secrets and leaves the user names and domain; without it the whole entry
+   * goes. Throws when the store could not do it.
+   */
+  deletePassword: (hostId: string, opts?: { keepUserNames?: boolean }) => Promise<void>;
   wakeHost: (hostId: string) => Promise<void>;
   /**
    * blob: URL for a thumbnail, or null.
@@ -255,6 +263,21 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
     const onUnlocked = (): void => void refresh();
     window.addEventListener(CREDENTIALS_UNLOCKED, onUnlocked);
     return () => window.removeEventListener(CREDENTIALS_UNLOCKED, onUnlocked);
+  }, [refresh]);
+
+  // The shell changed a host itself (the Files panel keeping a typed login),
+  // so the rows here are stale; a save from them would undo that change.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void safeListen<unknown>(HOSTS_CHANGED_EVENT, () => void refresh()).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, [refresh]);
 
   useEffect(() => {
@@ -561,8 +584,13 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
   );
 
   const deletePassword = useCallback(
-    async (hostId: string): Promise<void> => {
-      await safeInvoke("delete_password", { hostId }, null);
+    async (hostId: string, opts?: { keepUserNames?: boolean }): Promise<void> => {
+      // mustInvoke, not safeInvoke: the person asked for the password to go,
+      // and a store that could not drop it (locked, say) must say so rather
+      // than let the key icon go out while the secret stays.
+      if (inTauri()) {
+        await mustInvoke("delete_password", { hostId, keepUserNames: Boolean(opts?.keepUserNames) });
+      }
       setHosts((prev) => prev.map((h) => (h.id === hostId ? { ...h, hasPassword: false } : h)));
     },
     [],

@@ -161,8 +161,10 @@ async fn main() -> anyhow::Result<()> {
         Abilities {
             tools: false,
             video: true,
+            video_area: false,
             clipboard: false,
             notices: false,
+            desktop: false,
         },
     );
     loop {

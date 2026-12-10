@@ -31,8 +31,10 @@ import { encodeTerminalInput, encodeTerminalResize } from "../render/input";
 import type { PromptAnswer } from "../lib/credentials";
 import { nextRemoteClipboard, type RemoteClipboard } from "../lib/clipboardEcho";
 import { initTrace, traceMark } from "../render/trace";
+import { PREF_BOUNDARY_SOUND, readBoolPref } from "../lib/prefs";
 import type {
   BoundaryRoute,
+  BoundarySound,
   CertificateDigests,
   CredentialRequest,
   PinScheme,
@@ -142,6 +144,14 @@ export interface SessionApi {
    * input lands, and for every other protocol.
    */
   boundaryInputTrouble: string | null;
+  /**
+   * A Boundary session only: the Windows computer shows its secure desktop
+   * (a UAC prompt, the lock screen or the Ctrl+Alt+Del screen). `false` on its
+   * own desktop, and for every other protocol.
+   */
+  boundarySecureDesktop: boolean;
+  /** A Boundary session only: its sound, once the computer says; `null` until then and for every other protocol. */
+  boundarySound: BoundarySound | null;
   state: SessionState;
   desktopName: string;
   /**
@@ -198,6 +208,8 @@ export interface SessionApi {
   reconnectNow: () => void;
   setQuality: (preset: QualityPreset) => void;
   setViewOnly: (viewOnly: boolean) => void;
+  /** Unmute or mute a Boundary session's sound. */
+  setBoundarySound: (on: boolean) => void;
   /** Re-fetch the whole screen every second (manual staleness override). */
   setAlwaysRefresh: (enabled: boolean) => void;
   refreshScreen: () => void;
@@ -397,6 +409,11 @@ export function useSession(
   );
   const [boundaryRoute, setBoundaryRoute] = useState<BoundaryRoute | null>(null);
   const [boundaryInputTrouble, setBoundaryInputTrouble] = useState<string | null>(null);
+  const [boundarySecureDesktop, setBoundarySecureDesktop] = useState(false);
+  const [boundarySound, setBoundarySoundState] = useState<BoundarySound | null>(null);
+  // The preference to unmute at once is applied once a window, so a session
+  // muted from the toolbar stays muted when its link drops and comes back.
+  const soundDefaultApplied = useRef(false);
   const [screens, setScreens] = useState<RemoteScreen[]>([]);
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [certPrompt, setCertPrompt] = useState<CertPromptState | null>(null);
@@ -547,7 +564,11 @@ export function useSession(
           }
           // A new connection starts with nothing said about input: the
           // computer says again if it still cannot take it.
-          if (next.state !== "connected") setBoundaryInputTrouble(null);
+          if (next.state !== "connected") {
+            setBoundaryInputTrouble(null);
+            setBoundarySecureDesktop(false);
+            setBoundarySoundState(null);
+          }
           break;
         }
         case "desktop-resize":
@@ -565,6 +586,20 @@ export function useSession(
         case "boundary-input":
           setBoundaryInputTrouble(typeof ev.trouble === "string" ? ev.trouble : null);
           break;
+        case "boundary-desktop":
+          setBoundarySecureDesktop(ev.secure === true);
+          break;
+        case "boundary-sound": {
+          const sound = { available: ev.available === true, allowed: ev.allowed === true, on: ev.on === true };
+          setBoundarySoundState(sound);
+          if (sound.available && sound.allowed && !sound.on && !soundDefaultApplied.current) {
+            soundDefaultApplied.current = true;
+            if (readBoolPref(PREF_BOUNDARY_SOUND, false)) {
+              void safeInvoke("boundary_sound", { sessionId: sid(), on: true }, null);
+            }
+          }
+          break;
+        }
         case "desktop-name":
           // A Boundary computer has no desktop name of its own: the driver
           // reports the generic "Boundary support". A saved host's tab keeps
@@ -991,6 +1026,11 @@ export function useSession(
     void safeInvoke("set_view_only", { sessionId: sid(), viewOnly }, null);
   }, []);
 
+  const setBoundarySound = useCallback((on: boolean): void => {
+    soundDefaultApplied.current = true;
+    void safeInvoke("boundary_sound", { sessionId: sid(), on }, null);
+  }, []);
+
   const refreshScreen = useCallback((): void => {
     void safeInvoke("refresh_session", { sessionId: sid() }, null);
   }, []);
@@ -1170,9 +1210,9 @@ export function useSession(
   }, []);
 
   return {
-    state, desktopName, boundaryControl, boundaryClipboardWrite, boundaryRoute, boundaryInputTrouble, screens, stats, certPrompt, sshHostKeyPrompt, credentialRequest, macSession, lastCredentialAnswer, remoteClipboard, bellTick,
+    state, desktopName, boundaryControl, boundaryClipboardWrite, boundaryRoute, boundaryInputTrouble, boundarySecureDesktop, boundarySound, screens, stats, certPrompt, sshHostKeyPrompt, credentialRequest, macSession, lastCredentialAnswer, remoteClipboard, bellTick,
     sshAttached, sshNotice,
-    sendInput, sendTerminalInput, sendTerminalResize, disconnect, reconnectNow, setQuality, setViewOnly, refreshScreen,
+    sendInput, sendTerminalInput, sendTerminalResize, disconnect, reconnectNow, setQuality, setViewOnly, setBoundarySound, refreshScreen,
     requestResize, sendClipboard, releaseAllKeys, captureThumbnail, trustCertificate, setAlwaysRefresh,
     dismissCertPrompt, acceptSshHostKey, dismissSshHostKeyPrompt,
     submitCredentials, dismissCredentialPrompt, chooseMacSession, cancelMacSession, retryConnect,
