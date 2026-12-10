@@ -1,6 +1,7 @@
 use crate::pace::Pace;
 use crate::{
-    ClipboardRights, Desktop, audio, Frame, HostNotice, Input, InputTrouble, InputUnavailable, Invitation,
+    ClipboardRights, Desktop, Frame, HostNotice, Input, InputTrouble, InputUnavailable, Invitation,
+    audio,
     screen::{self, Rect},
     tools,
     video::{self, Update, VideoEncoder, VideoEncoders, VideoUnit},
@@ -2375,10 +2376,7 @@ fn link_rate(connection: &Connection, pace: &mut Pace, av: &audio::VideoSide) ->
         });
     let bits = pace.bitrate(video::bitrate(cwnd.max(MIN_BYTES_IN_FLIGHT), rtt));
     // Room for sound while it plays.
-    let bits = crate::pace::less_audio(
-        bits,
-        av.bitrate.load(std::sync::atomic::Ordering::Relaxed),
-    );
+    let bits = crate::pace::less_audio(bits, av.bitrate.load(std::sync::atomic::Ordering::Relaxed));
     (bits, video::frame_rate(bits))
 }
 

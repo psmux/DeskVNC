@@ -45,8 +45,15 @@ impl Framer {
     /// Add a chunk; whole frames come out of [`Framer::next`].
     pub fn push(&mut self, chunk: Chunk) {
         let stereo = resample::to_stereo(&chunk.samples, chunk.channels);
-        if self.resampler.as_ref().is_none_or(|(rate, _)| *rate != chunk.rate) {
-            self.resampler = Some((chunk.rate, resample::Resampler::new(chunk.rate, SAMPLE_RATE)));
+        if self
+            .resampler
+            .as_ref()
+            .is_none_or(|(rate, _)| *rate != chunk.rate)
+        {
+            self.resampler = Some((
+                chunk.rate,
+                resample::Resampler::new(chunk.rate, SAMPLE_RATE),
+            ));
         }
         // Samples already waiting were captured before this chunk, at the
         // wire's rate once resampled.
@@ -54,7 +61,9 @@ impl Framer {
         self.start = Some(
             chunk
                 .at
-                .checked_sub(Duration::from_micros(waiting * 1_000_000 / SAMPLE_RATE as u64))
+                .checked_sub(Duration::from_micros(
+                    waiting * 1_000_000 / SAMPLE_RATE as u64,
+                ))
                 .unwrap_or(chunk.at),
         );
         if let Some((_, resampler)) = self.resampler.as_mut() {

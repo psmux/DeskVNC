@@ -98,7 +98,10 @@ mod tests {
     #[test]
     fn channels_are_mapped_both_ways() {
         assert_eq!(to_stereo(&[0.5, -0.5], 1), vec![0.5, 0.5, -0.5, -0.5]);
-        assert_eq!(to_stereo(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 3), vec![1.0, 2.0, 4.0, 5.0]);
+        assert_eq!(
+            to_stereo(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 3),
+            vec![1.0, 2.0, 4.0, 5.0]
+        );
         let mut out = Vec::new();
         from_stereo(&[1.0, 0.0], 1, &mut out);
         assert_eq!(out, vec![0.5]);
@@ -133,7 +136,10 @@ mod tests {
                 r.process(&input, &mut out);
             }
             let frames = out.len() / 2;
-            assert!((frames as i64 - to as i64).abs() <= 2, "{from} to {to}: {frames}");
+            assert!(
+                (frames as i64 - to as i64).abs() <= 2,
+                "{from} to {to}: {frames}"
+            );
             // No jump bigger than a 440 Hz sine can make between samples.
             let most = 440.0 * std::f32::consts::TAU / to as f32 * 1.05;
             for pair in out.chunks_exact(2).collect::<Vec<_>>().windows(2) {

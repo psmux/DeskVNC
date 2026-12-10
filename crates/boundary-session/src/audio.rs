@@ -232,11 +232,13 @@ pub(crate) async fn host(connection: &Connection, link: Arc<Link>, video: VideoS
                 eprintln!("Sound stopped: {error:#}");
                 link.listen.send_replace(false);
             }
-            Some(_) => link.listen.send_replace(false),
+            Some(_) => {
+                link.listen.send_replace(false);
+            }
             None => {
                 let _ = thread.await;
             }
-        };
+        }
     }
 }
 
@@ -263,9 +265,7 @@ fn run_capture(
     asked: Instant,
 ) -> Result<()> {
     let mut capture = captures()?;
-    video
-        .bitrate
-        .store(capture.bitrate(), Ordering::Relaxed);
+    video.bitrate.store(capture.bitrate(), Ordering::Relaxed);
     let mut first = true;
     if stats_on() {
         eprintln!("sound: capture open after {:?}", asked.elapsed());
@@ -274,7 +274,11 @@ fn run_capture(
         let Some(packet) = capture.next(CAPTURE_WAIT)? else {
             continue;
         };
-        let datagram = encode_datagram(packet.seq, video.clock.micros(packet.captured), &packet.data);
+        let datagram = encode_datagram(
+            packet.seq,
+            video.clock.micros(packet.captured),
+            &packet.data,
+        );
         let length = datagram.len() as u64;
         match connection.send_datagram(datagram.into()) {
             Ok(()) => {}
@@ -282,7 +286,10 @@ fn run_capture(
             Err(error) => anyhow::bail!("Cannot send sound: {error}"),
         }
         if first && stats_on() {
-            eprintln!("sound: first packet sent {:?} after unmute", asked.elapsed());
+            eprintln!(
+                "sound: first packet sent {:?} after unmute",
+                asked.elapsed()
+            );
         }
         first = false;
         link.bytes.fetch_add(length, Ordering::Relaxed);

@@ -130,7 +130,10 @@ mod tests {
         }
         // Near the bit rate asked: 50 frames are half a second.
         let rate = bytes * 8 * 2;
-        assert!(rate > BITRATE as usize / 2 && rate < BITRATE as usize * 2, "{rate}");
+        assert!(
+            rate > BITRATE as usize / 2 && rate < BITRATE as usize * 2,
+            "{rate}"
+        );
         decoder.decode(Source::Conceal, &mut out);
         decoder.decode(Source::Silence, &mut out);
         assert!(out.iter().all(|s| *s == 0.0));

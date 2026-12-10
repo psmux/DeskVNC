@@ -54,6 +54,10 @@ pub struct Stats {
     pub av_offset_ms: Option<f32>,
     /// Callbacks that found nothing to play while playing.
     pub underruns: u64,
+    /// When the first packet arrived, and when the first sound that is not
+    /// silence reaches the speaker.
+    pub first_packet: Option<Instant>,
+    pub first_sound: Option<Instant>,
 }
 
 struct State {
@@ -74,9 +78,32 @@ struct State {
     underruns: u64,
     decoded: Vec<f32>,
     stereo: Vec<f32>,
+    first_packet: Option<Instant>,
+    first_sound: Option<Instant>,
 }
 
 impl State {
+    fn new(rate: u32, channels: usize) -> Result<Self> {
+        Ok(Self {
+            jitter: Jitter::new(),
+            decoder: Decoder::new()?,
+            queue: VecDeque::new(),
+            resampler: resample::Resampler::new(SAMPLE_RATE, rate),
+            rate,
+            channels,
+            epoch: Instant::now(),
+            baseline: None,
+            video_us: None,
+            delay_us: None,
+            device_us: 0.0,
+            underruns: 0,
+            decoded: Vec::new(),
+            stereo: Vec::new(),
+            first_packet: None,
+            first_sound: None,
+        })
+    }
+
     fn local_us(&self, at: Instant) -> i64 {
         at.saturating_duration_since(self.epoch).as_micros() as i64
     }
@@ -95,9 +122,11 @@ impl State {
     /// now.
     fn fill(&mut self, out: &mut [f32], device_us: f64) {
         self.device_us = device_us;
-        let now = self.local_us(Instant::now());
+        let instant = Instant::now();
+        let now = self.local_us(instant);
         while self.queue.len() < out.len() {
-            let waiting_us = (self.queue.len() / self.channels.max(1)) as f64 * 1e6 / self.rate as f64;
+            let waiting_us =
+                (self.queue.len() / self.channels.max(1)) as f64 * 1e6 / self.rate as f64;
             let mut decoded = std::mem::take(&mut self.decoded);
             decoded.resize(FRAME * CHANNELS, 0.0);
             let decoder = &mut self.decoder;
@@ -106,16 +135,20 @@ impl State {
                 decoder.decode(source, &mut decoded);
                 real
             });
-            if played
-                && let (Some(stamp), Some(baseline)) = (self.jitter.playing(), self.baseline)
+            if played && let (Some(stamp), Some(baseline)) = (self.jitter.playing(), self.baseline)
             {
                 // When this frame reaches the speaker, against when it would
                 // have on the fastest path.
-                let delay = (now as f64 + waiting_us + device_us) - (stamp as f64 + baseline as f64);
+                let delay =
+                    (now as f64 + waiting_us + device_us) - (stamp as f64 + baseline as f64);
                 self.delay_us = Some(match self.delay_us {
                     Some(d) => d + (delay - d) * 0.05,
                     None => delay,
                 });
+            }
+            if played && self.first_sound.is_none() && !crate::frames::silent(&decoded) {
+                self.first_sound =
+                    Some(instant + Duration::from_micros((waiting_us + device_us) as u64));
             }
             self.stereo.clear();
             self.resampler.process(&decoded, &mut self.stereo);
@@ -151,6 +184,8 @@ impl State {
                 _ => None,
             },
             underruns: self.underruns,
+            first_packet: self.first_packet,
+            first_sound: self.first_sound,
         }
     }
 }
@@ -166,6 +201,16 @@ impl Player {
     /// Open the default output device. Takes some tens of milliseconds, so
     /// it is done as a helper unmutes, while the host starts capturing.
     pub fn open() -> Result<Self> {
+        Self::open_with(false)
+    }
+
+    /// A player that decodes and keeps time like a speaker but plays
+    /// nothing, for measuring on a machine with no sound output.
+    pub fn open_silent() -> Result<Self> {
+        Self::open_with(true)
+    }
+
+    fn open_with(silent: bool) -> Result<Self> {
         let (opened_tx, opened) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         // cpal's stream stays on the thread that made it.
@@ -174,6 +219,30 @@ impl Player {
             .spawn({
                 let stop = stop.clone();
                 move || {
+                    if silent {
+                        let state = match State::new(SAMPLE_RATE, CHANNELS) {
+                            Ok(state) => Arc::new(Mutex::new(state)),
+                            Err(error) => {
+                                let _ = opened_tx.send(Err(format!("{error:#}")));
+                                return;
+                            }
+                        };
+                        let _ = opened_tx.send(Ok(state.clone()));
+                        // A speaker that asks for a frame every 10 ms.
+                        let mut buffer = vec![0.0; FRAME * CHANNELS];
+                        let start = Instant::now();
+                        let mut n = 0u32;
+                        while !stop.load(Ordering::Relaxed) {
+                            state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .fill(&mut buffer, 0.0);
+                            n += 1;
+                            let next = start + Duration::from_micros(FRAME_MICROS) * n;
+                            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                        }
+                        return;
+                    }
                     let stream = match open_stream() {
                         Ok((stream, state)) => {
                             let _ = opened_tx.send(Ok(state));
@@ -230,6 +299,7 @@ impl Player {
 impl AudioSink for Player {
     fn packet(&self, seq: u32, captured: u64, data: &[u8], arrived: Instant) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.first_packet.get_or_insert(arrived);
         state.note_arrival(captured, arrived);
         state.jitter.push(seq, captured, data);
     }
@@ -253,22 +323,10 @@ fn open_stream() -> Result<(cpal::Stream, Arc<Mutex<State>>)> {
         .context("Cannot read the sound output's format")?;
     let format = supported.sample_format();
     let mut config = supported.config();
-    let state = Arc::new(Mutex::new(State {
-        jitter: Jitter::new(),
-        decoder: Decoder::new()?,
-        queue: VecDeque::new(),
-        resampler: resample::Resampler::new(SAMPLE_RATE, config.sample_rate),
-        rate: config.sample_rate,
-        channels: config.channels as usize,
-        epoch: Instant::now(),
-        baseline: None,
-        video_us: None,
-        delay_us: None,
-        device_us: 0.0,
-        underruns: 0,
-        decoded: Vec::new(),
-        stereo: Vec::new(),
-    }));
+    let state = Arc::new(Mutex::new(State::new(
+        config.sample_rate,
+        config.channels as usize,
+    )?));
     // A device buffer of one frame: the least delay the device allows.
     config.buffer_size = cpal::BufferSize::Fixed(config.sample_rate / 100);
     let stream = build_any(&device, &config, format, state.clone()).or_else(|_| {

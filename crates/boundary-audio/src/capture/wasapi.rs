@@ -120,8 +120,8 @@ fn open_stream(chunks: Chunks, failed: Arc<AtomicBool>) -> Result<cpal::Stream> 
     // Loopback hands over a packet each device period whatever is asked;
     // this only keeps WASAPI's own buffer short.
     config.buffer_size = cpal::BufferSize::Fixed(crate::FRAME as u32);
-    let stream = build_any(&device, &config, format, chunks.clone(), failed.clone())
-        .or_else(|_| {
+    let stream =
+        build_any(&device, &config, format, chunks.clone(), failed.clone()).or_else(|_| {
             // Some drivers refuse a fixed buffer.
             config.buffer_size = cpal::BufferSize::Default;
             build_any(&device, &config, format, chunks, failed)

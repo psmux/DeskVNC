@@ -621,9 +621,7 @@ impl Unattended {
                         );
                     }
                     if hearing {
-                        ui.label(
-                            egui::RichText::new(crate::HEARING).color(egui::Color32::WHITE),
-                        );
+                        ui.label(egui::RichText::new(crate::HEARING).color(egui::Color32::WHITE));
                     }
                     for line in &active.activity {
                         ui.label(

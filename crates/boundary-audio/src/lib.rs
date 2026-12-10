@@ -47,6 +47,13 @@ pub fn can_play() -> bool {
     cfg!(any(windows, target_os = "macos"))
 }
 
+/// Start capturing what this computer plays, as a session would when a
+/// helper unmutes: for measuring it on its own.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn open_capture() -> anyhow::Result<Box<dyn boundary_session::audio::AudioCapture>> {
+    Ok(Box::new(capture::open()?))
+}
+
 /// Let sessions this process hosts send sound. Call once at start; a host
 /// without it tells helpers it has no sound.
 pub fn install_capture() {

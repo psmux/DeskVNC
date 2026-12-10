@@ -1,7 +1,7 @@
 [package]
 name = "boundary-audio"
 version.workspace = true
-edition.workspace = true
+edition = "2024"
 license.workspace = true
 rust-version = "1.95"
 description = "Sound for Boundary sessions: capture of what a computer plays, Opus, a jitter buffer and playback"
@@ -28,3 +28,8 @@ objc2-screen-capture-kit = "0.3.2"
 dispatch2 = "0.3"
 block2 = "0.6"
 libc = "0.2"
+
+# The examples that measure sound host a real session with the real screen.
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+boundary-platform.workspace = true
+tokio.workspace = true
