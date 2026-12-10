@@ -67,11 +67,14 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A box as left, top, right and bottom.
+type Box4 = (u32, u32, u32, u32);
+
 fn area(rects: &[Rect]) -> u64 {
     rects.iter().map(|r| r.width as u64 * r.height as u64).sum()
 }
 
-fn bounds(rects: &[Rect]) -> Option<(u32, u32, u32, u32)> {
+fn bounds(rects: &[Rect]) -> Option<Box4> {
     rects.iter().fold(None, |acc, r| {
         let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.width, r.y + r.height);
         Some(match acc {
@@ -81,7 +84,7 @@ fn bounds(rects: &[Rect]) -> Option<(u32, u32, u32, u32)> {
     })
 }
 
-fn show(b: Option<(u32, u32, u32, u32)>) -> String {
+fn show(b: Option<Box4>) -> String {
     b.map_or("-".into(), |(x0, y0, x1, y1)| {
         format!("{x0},{y0}..{x1},{y1}")
     })
@@ -89,10 +92,7 @@ fn show(b: Option<(u32, u32, u32, u32)>) -> String {
 
 /// Pixels that differ, the largest difference of one channel, and the box
 /// around them.
-fn moved(
-    a: &boundary_session::Frame,
-    b: &boundary_session::Frame,
-) -> (u64, u8, Option<(u32, u32, u32, u32)>) {
+fn moved(a: &boundary_session::Frame, b: &boundary_session::Frame) -> (u64, u8, Option<Box4>) {
     let w = a.width as usize;
     let (mut n, mut peak, mut bound) = (0u64, 0u8, None::<(u32, u32, u32, u32)>);
     for (i, (p, q)) in a
