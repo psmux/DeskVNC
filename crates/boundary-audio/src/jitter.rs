@@ -338,10 +338,8 @@ mod tests {
         j.trouble();
         j.trouble();
         assert_eq!(j.target(), 4);
-        let mut seq = 0;
-        for _ in 0..(CALM * 2 + 10) {
+        for seq in 0..(CALM as u32 * 2 + 10) {
             j.push(seq, 0, &[0]);
-            seq += 1;
             take(&mut j);
         }
         assert_eq!(j.target(), MIN_TARGET);

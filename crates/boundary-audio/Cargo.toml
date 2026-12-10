@@ -8,7 +8,6 @@ description = "Sound for Boundary sessions: capture of what a computer plays, Op
 
 [dependencies]
 anyhow.workspace = true
-boundary-session.workspace = true
 # Opus, with libopus built from its own source by cmake, so no system
 # library is needed on Windows, macOS or Linux.
 opus = "0.4"
@@ -18,6 +17,7 @@ opus = "0.4"
 # needs the ALSA headers the builds do not install yet.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 cpal = "0.18"
+boundary-session.workspace = true
 
 # What a Mac plays, through ScreenCaptureKit (macOS 13 and later).
 [target.'cfg(target_os = "macos")'.dependencies]
