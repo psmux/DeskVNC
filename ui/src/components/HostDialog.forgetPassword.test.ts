@@ -55,7 +55,8 @@ function draft(
 ): HostDraft {
   return draftFromHost({
     ...blankHostProfile(protocol),
-    id: saved ? `host-${protocol}` : undefined,
+    // An empty id is what a host not saved yet has.
+    id: saved ? `host-${protocol}` : "",
     friendlyName: "Box",
     address: "192.0.2.20",
     hasPassword,
