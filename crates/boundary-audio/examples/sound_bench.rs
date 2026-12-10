@@ -6,10 +6,12 @@
 //!     the capture hands the session, decoded: the host's share of the delay
 //!     (device to loopback, framing, Opus). Then counts what capture sends
 //!     with nothing playing.
-//! sound_bench host <seconds> <invitation file> [--music]
+//! sound_bench host <seconds> <invitation file> [--music] [--motion]
 //!     Hosts a session of this computer's screen and sound, letting the
 //!     first helper in to watch. With --music it plays a quiet chord that
-//!     moves, for the whole time.
+//!     moves, for the whole time. With --motion it shares a made up screen
+//!     that moves all the time instead of the real one, so video flows
+//!     without anything on the person's screen.
 //! sound_bench listen <invitation file> <seconds> [--silent]
 //!     Joins as a helper that takes video, unmutes at once and plays what
 //!     comes (--silent: keeps time but plays nothing). Says how long sound
@@ -184,16 +186,74 @@ mod bench {
         0.012 * env * s
     }
 
-    pub async fn host(seconds: u64, invitation: &str, with_music: bool) -> Result<()> {
+    /// A 1280 by 720 screen whose bands slide every 16 ms, like a video.
+    struct Moving {
+        n: u32,
+        next: Instant,
+    }
+
+    impl Moving {
+        fn new() -> Self {
+            Self {
+                n: 0,
+                next: Instant::now(),
+            }
+        }
+    }
+
+    impl boundary_session::Desktop for Moving {
+        fn capture(&mut self) -> Result<boundary_session::Frame> {
+            std::thread::sleep(self.next.saturating_duration_since(Instant::now()));
+            self.next = Instant::now() + Duration::from_millis(16);
+            self.n += 1;
+            let (w, h) = (1280u32, 720u32);
+            let mut rgba = vec![255u8; (w * h * 4) as usize];
+            for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                let v = ((x + y + self.n * 8) / 32 % 2 * 160 + 40) as u8;
+                p[0] = v;
+                p[1] = ((x + self.n * 3) % 256) as u8;
+                p[2] = 255 - v;
+            }
+            Ok(boundary_session::Frame {
+                width: w,
+                height: h,
+                rgba,
+            })
+        }
+        fn input(&mut self, _: boundary_session::Input) -> Result<()> {
+            Ok(())
+        }
+        fn release(&mut self) {}
+        fn video(&self) -> Option<boundary_session::video::VideoEncoders> {
+            Some(boundary_platform::video::encoders())
+        }
+    }
+
+    pub async fn host(
+        seconds: u64,
+        invitation: &str,
+        with_music: bool,
+        motion: bool,
+    ) -> Result<()> {
         boundary_audio::install_capture();
         let started = Instant::now();
-        let display = boundary_platform::displays()?
-            .first()
-            .map(|d| d.id)
-            .context("no display to share")?;
-        let mut session = boundary_session::host(HostOptions::default(), move || {
-            boundary_platform::open(display)
-        });
+        let mut session = if motion {
+            // A screen of its own that moves all the time, encoded with this
+            // machine's real encoder, so video flows without putting anything
+            // on the person's screen.
+            boundary_session::host(HostOptions::default(), || {
+                Ok(Box::new(Moving::new()) as Box<dyn boundary_session::Desktop>)
+            })
+        } else {
+            let display = boundary_platform::displays()?
+                .first()
+                .map(|d| d.id)
+                .context("no display to share")?;
+            boundary_session::host(HostOptions::default(), move || {
+                boundary_platform::open(display)
+            })
+        };
         let _music = if with_music {
             Some(play(music, Vec::new())?.0)
         } else {
@@ -387,6 +447,7 @@ async fn main() -> anyhow::Result<()> {
                 arg(1).and_then(|n| n.parse().ok()).unwrap_or(120),
                 arg(2).unwrap_or("invitation.txt"),
                 args.iter().any(|a| a == "--music"),
+                args.iter().any(|a| a == "--motion"),
             )
             .await
         }
@@ -399,7 +460,7 @@ async fn main() -> anyhow::Result<()> {
             .await
         }
         _ => anyhow::bail!(
-            "usage: sound_bench capture [bursts] | host <s> <file> [--music] | listen <file> <s> [--silent]"
+            "usage: sound_bench capture [bursts] | host <s> <file> [--music] [--motion] | listen <file> <s> [--silent]"
         ),
     }
 }
