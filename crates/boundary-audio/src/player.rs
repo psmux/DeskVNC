@@ -73,6 +73,8 @@ struct State {
     /// the fastest path, with the two clocks' difference in it.
     baseline: Option<i64>,
     video_us: Option<f64>,
+    /// Whether sound waits for its pictures, within the buffer's 80 ms.
+    lip_sync: bool,
     delay_us: Option<f64>,
     device_us: f64,
     underruns: u64,
@@ -94,6 +96,7 @@ impl State {
             epoch: Instant::now(),
             baseline: None,
             video_us: None,
+            lip_sync: true,
             delay_us: None,
             device_us: 0.0,
             underruns: 0,
@@ -317,7 +320,20 @@ impl Player {
         // already holds it for.
         let wait = smooth + VIDEO_SHOWN_US - state.device_us;
         let frames = (wait / FRAME_MICROS as f64).round().max(0.0) as usize;
-        state.jitter.set_floor(frames);
+        if state.lip_sync {
+            state.jitter.set_floor(frames);
+        }
+    }
+
+    /// Whether sound waits for its pictures (on unless turned off). Off,
+    /// sound plays as early as the network allows and pictures that lag
+    /// show it.
+    pub fn set_lip_sync(&self, on: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.lip_sync = on;
+        if !on {
+            state.jitter.set_floor(0);
+        }
     }
 
     pub fn stats(&self) -> Stats {

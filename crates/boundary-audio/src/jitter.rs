@@ -9,8 +9,8 @@
 //! * Ten seconds without either: one frame less, down to the floor.
 //! * The floor is set from how far video lags sound, so sound waits for
 //!   the picture it belongs to rather than running ahead of it.
-//! * Holding two frames more than the target for two seconds, as when the
-//!   two computers' sound clocks drift apart, drops one, quietly if it can.
+//! * Holding a frame more than the target for two seconds, as when the
+//!   two computers' sound clocks drift apart, drops one.
 //!
 //! A missing frame is recovered from the next packet's FEC if that is here,
 //! else concealed; three missing in a row with nothing after them is the
@@ -246,7 +246,7 @@ impl Jitter {
     /// while: the far side's sound clock runs fast against this one's, or a
     /// burst of late packets landed at once.
     fn drift(&mut self, next: u32) {
-        let over = self.packets.len() > self.target() + 2;
+        let over = self.packets.len() > self.target() + 1;
         if !over {
             self.over_since = None;
             return;

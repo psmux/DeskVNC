@@ -14,12 +14,13 @@
 //!     moves, for the whole time. With --motion it shares a made up screen
 //!     that moves all the time instead of the real one, so video flows
 //!     without anything on the person's screen.
-//! sound_bench listen <invitation file> <seconds> [--silent]
+//! sound_bench listen <invitation file> <seconds> [--silent] [--no-sync]
 //!     Joins as a helper that takes video, unmutes at once and plays what
 //!     comes (--silent: keeps time but plays nothing). Says how long sound
 //!     took to start, then every ten seconds what the jitter buffer saw,
 //!     the delay, the A/V offset and the bit rate; at the end mutes and
-//!     checks the computer stopped sending.
+//!     checks the computer stopped sending. --no-sync: sound does not wait
+//!     for its pictures.
 //! ```
 #[cfg(any(windows, target_os = "macos"))]
 mod bench {
@@ -370,7 +371,12 @@ mod bench {
         Ok(())
     }
 
-    pub async fn listen(invitation: &str, seconds: u64, silent: bool) -> Result<()> {
+    pub async fn listen(
+        invitation: &str,
+        seconds: u64,
+        silent: bool,
+        lip_sync: bool,
+    ) -> Result<()> {
         let ticket = std::fs::read_to_string(invitation)?.trim().to_string();
         let mut session = boundary_session::viewer_with(
             ticket,
@@ -419,6 +425,7 @@ mod bench {
             .await??,
         );
         let opened = unmuted.elapsed();
+        player.set_lip_sync(lip_sync);
         session.set_audio_sink(Some(player.clone()));
         let mut tick = tokio::time::interval(Duration::from_secs(10));
         tick.tick().await;
@@ -519,11 +526,12 @@ async fn main() -> anyhow::Result<()> {
                 arg(1).unwrap_or("invitation.txt"),
                 arg(2).and_then(|n| n.parse().ok()).unwrap_or(60),
                 args.iter().any(|a| a == "--silent"),
+                !args.iter().any(|a| a == "--no-sync"),
             )
             .await
         }
         _ => anyhow::bail!(
-            "usage: sound_bench codec | capture [bursts] | host <s> <file> [--music] [--motion] | listen <file> <s> [--silent]"
+            "usage: sound_bench codec | capture [bursts] | host <s> <file> [--music] [--motion] | listen <file> <s> [--silent] [--no-sync]"
         ),
     }
 }
