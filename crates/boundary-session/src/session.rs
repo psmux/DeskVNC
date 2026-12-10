@@ -2148,6 +2148,8 @@ struct Coder {
     held: Option<Unit>,
     /// The link carries a cut's tiles in a few milliseconds.
     fast: bool,
+    /// The video encoder's name was logged.
+    named: bool,
 }
 enum Work {
     /// A new capture, and what the desktop said changed since the last one
@@ -2175,6 +2177,7 @@ impl Coder {
             last: None,
             held: None,
             fast: false,
+            named: false,
         }
     }
     /// The messages that carry `work` to the helper, numbered from `seq` on,
@@ -2357,8 +2360,18 @@ impl Coder {
             Some(v) if v.width == frame.width && v.height == frame.height => v,
             _ => {
                 let make = self.encoders.as_ref().context("No video encoder")?;
+                let encoder = make(frame.width, frame.height)?;
+                // Once a session, so a measurement says what encoded it.
+                if !std::mem::replace(&mut self.named, true) {
+                    eprintln!(
+                        "Video encoder: {} at {}x{}",
+                        encoder.name(),
+                        frame.width,
+                        frame.height
+                    );
+                }
                 Video {
-                    encoder: make(frame.width, frame.height)?,
+                    encoder,
                     width: frame.width,
                     height: frame.height,
                     fresh: true,

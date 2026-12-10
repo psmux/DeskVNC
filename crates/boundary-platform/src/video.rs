@@ -40,8 +40,13 @@ fn best(width: u32, height: u32) -> Result<Box<dyn VideoEncoder>> {
         return Shadowed::wrap(Box::new(encoder), true, true);
     }
     #[cfg(windows)]
-    if let Ok(encoder) = crate::mf::MediaFoundation::new(width, height) {
-        return Shadowed::wrap(Box::new(encoder), false, false);
+    match crate::mf::MediaFoundation::new(width, height) {
+        Ok(encoder) => return Shadowed::wrap(Box::new(encoder), false, false),
+        // Said once, so a host that encodes in software says why.
+        Err(error) => {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("No Media Foundation hardware H.264 encoder: {error:#}"));
+        }
     }
     Shadowed::wrap(Box::new(OpenH264::new(width, height)?), false, false)
 }
