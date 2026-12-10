@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.0] (2026-12-11)
+
 ### Added
 
 * Sound in Boundary support sessions. What the shared computer plays comes
