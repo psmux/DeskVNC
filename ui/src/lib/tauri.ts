@@ -416,7 +416,8 @@ export type FilesConnectOutcome =
   /**
    * Issue #135: nothing is saved that signs in (or the saved login was
    * refused). Ask for a user name and password, then call `filesConnect`
-   * again with `password` set and, if ticked, `remember`.
+   * again with `password` set and, to keep it as a saved credential,
+   * `remember` and `rememberName`.
    */
   | {
       status: "login-needed";
@@ -455,6 +456,11 @@ export interface FilesConnectConfig {
   password?: string;
   /** Save that typed login for the host once it works. */
   remember?: boolean;
+  /**
+   * With `remember`: save it as a saved credential of this name, which the
+   * host's Files login then names, rather than on the host alone.
+   */
+  rememberName?: string;
 }
 
 /**

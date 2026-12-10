@@ -1569,7 +1569,7 @@ to, never from a remote directory listing.
 ### `files_connect`
 
 `config` is a `FilesConnectRequest`:
-`{ host, port? username, auth? keyPath? profileId? defaultRemoteDir? conflict? password? remember? }`.
+`{ host, port? username, auth? keyPath? profileId? defaultRemoteDir? conflict? password? remember? rememberName? }`.
 
 - `auth` is `"stored" | "key-file" | "agent"` (default `"stored"`).
 - **SECURITY INVARIANT: no stored secret is ever part of `config`.** The
@@ -1594,9 +1594,17 @@ to, never from a remote directory listing.
   and `credentialId` names a saved credential instead (one kept in a password
   manager is checked against `host`, `port` and the gateway below). With a
   `files` login Rust ignores `auth`, `keyPath` and `username` from the
-  webview. `remember` writes `sftpUser` / `sftpPassword` and sets
-  `files.auth` to `"password"` (keeping `files.port` and the rest of the
-  blob). Neither field counts toward `hasPassword`.
+  webview. `remember` with a non blank `rememberName` (what the panel
+  sends) makes a `password` kind saved credential of that name holding the
+  typed user name and password, exactly as `save_saved_credential` would
+  (while the encrypted file is locked the row is saved and the password waits
+  for the unlock), and sets `files` to `{ auth: "password", credentialId:
+  <its id> }`, keeping `files.port` and the rest of the blob. `remember`
+  without a name (an older webview) writes `sftpUser` / `sftpPassword` and
+  sets `files.auth` to `"password"` with no `credentialId`. Neither counts
+  toward `hasPassword`. Nothing is saved when the host's `files.credentialId`
+  names a credential kept in a password manager: that link is kept, and
+  `canRemember` is false.
 - **Through the tunnel.** When that host's tunnel is enabled and its SSH
   server is another machine, the sidecar dials the gateway with the tunnel's
   own login and runs its SSH connection to `host:port` inside a
@@ -1615,7 +1623,7 @@ to, never from a remote directory listing.
 | `connected` | `host`, `port`, `username`, `home` | ready |
 | `host-key-prompt` | `host`, `port`, `keyType`, `fingerprint` | first contact, show the fingerprint, then call `files_connect` again with `acceptHostKey` set to it |
 | `host-key-changed` | `host`, `port`, `expected`, `actual` | **hard stop**; `acceptHostKey` cannot override it |
-| `login-needed` | `host`, `port`, `username`, `reason`, `detail`, `canRemember` | nothing saved signs in (`reason: "none-saved"`, the SSH agent was tried and could not) or the login was refused (`"refused"`). Ask for a user name and password and call `files_connect` again with `password` set; `canRemember` says `remember` will be honoured. Only a person's connect returns it; an agent's sidecar never prompts |
+| `login-needed` | `host`, `port`, `username`, `reason`, `detail`, `canRemember` | nothing saved signs in (`reason: "none-saved"`, the SSH agent was tried and could not) or the login was refused (`"refused"`). Ask for a user name and password and call `files_connect` again with `password` set; `canRemember` says `remember` will be honoured (false for an address that is not a saved VNC or RDP host's own, and for a Files login on a password manager credential). Only a person's connect returns it; an agent's sidecar never prompts |
 
 A connect that cannot reach SSH at all fails with a sentence naming the
 endpoint (and the gateway, through a tunnel) rather than a bare socket error.

@@ -879,7 +879,7 @@
   "How the Files panel signs in to this computer over SSH. Without one it asks when you open it.": "文件面板通过 SSH 登录这台电脑的方式。未设置时，打开面板会询问。",
   "File transfer goes through the SSH tunnel's server, like the connection itself.": "文件传输与连接本身一样，经由 SSH 隧道的服务器。",
   "File transfer sign in": "文件传输登录方式",
-  "No saved credential yet. Add one from the Credential picker above, or pick another way to sign in.": "还没有已保存的凭据。请在上方的凭据选择器中添加，或选择其他登录方式。",
+  "No saved credential yet. Choose New saved credential to make one, or pick another way to sign in.": "还没有已保存的凭据。选择“新建已保存的凭据”来创建一个，或选择其他登录方式。",
   "File transfer credential": "文件传输凭据",
   "File transfer user": "文件传输用户",
   "File transfer SSH port": "文件传输 SSH 端口",
@@ -890,6 +890,10 @@
   "The SSH server did not accept the saved login. Enter the user name and password for your account on that computer.": "SSH 服务器未接受已保存的登录信息。请输入您在那台电脑上的账户用户名和密码。",
   "File transfer signs in to that computer over SSH, and no SSH login is saved for it. Enter the user name and password for your account there.": "文件传输通过 SSH 登录那台电脑，但尚未为其保存 SSH 登录信息。请输入您在那台电脑上的账户用户名和密码。",
   "SSH user name": "SSH 用户名",
-  "Remember for this host": "为此主机记住",
+  "Save as a saved credential named": "另存为已保存的凭据，名称为",
+  "Saved credential name": "已保存的凭据名称",
+  "Save as a saved credential": "另存为已保存的凭据",
+  "Kept with the saved credential, not with this host.": "保存在该已保存的凭据中，而不是保存在此主机上。",
+  "Could not save the saved credential: {error}": "无法保存该已保存的凭据：{error}",
   "Sign in": "登录"
 }

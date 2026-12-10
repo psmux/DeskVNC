@@ -99,8 +99,12 @@ export interface FilesApi {
   connect: (config: FilesConnectConfig, acceptHostKey?: string) => Promise<void>;
   /** Re-run the last connect, pinning the fingerprint the user just accepted. */
   acceptHostKey: (fingerprint: string) => void;
-  /** Answer a `login-needed` state with a typed login (issue #135). */
-  signIn: (username: string, password: string, remember: boolean) => void;
+  /**
+   * Answer a `login-needed` state with a typed login (issue #135). `saveAs`
+   * is the name of the saved credential to keep it as, or null to keep
+   * nothing.
+   */
+  signIn: (username: string, password: string, saveAs: string | null) => void;
   disconnect: () => void;
   navigate: (pane: Pane, path: string) => void;
   goUp: (pane: Pane) => void;
@@ -231,15 +235,20 @@ export function connStateFor(
 
 /**
  * The connect to send for a typed login: the last one, with the user name
- * and password from the form. Exported for tests.
+ * and password from the form, and the name to save it under as a saved
+ * credential when one is given. Exported for tests.
  */
 export function withTypedLogin(
   config: FilesConnectConfig,
   username: string,
   password: string,
-  remember: boolean,
+  saveAs: string | null,
 ): FilesConnectConfig {
-  return { ...config, username: username.trim(), password, remember };
+  const name = saveAs?.trim() ?? "";
+  const next: FilesConnectConfig = { ...config, username: username.trim(), password, remember: Boolean(name) };
+  if (name) next.rememberName = name;
+  else delete next.rememberName;
+  return next;
 }
 
 export function useFiles(sessionId: string, enabled: boolean): FilesApi {
@@ -347,7 +356,12 @@ export function useFiles(sessionId: string, enabled: boolean): FilesApi {
             // A typed password is only needed to finish this connect (a host
             // key prompt retries it verbatim); it does not linger here.
             if (lastConfig.current?.password) {
-              lastConfig.current = { ...lastConfig.current, password: undefined, remember: false };
+              lastConfig.current = {
+                ...lastConfig.current,
+                password: undefined,
+                remember: false,
+                rememberName: undefined,
+              };
             }
             await loadRemote(config.defaultRemoteDir || outcome.home);
             break;
@@ -371,9 +385,9 @@ export function useFiles(sessionId: string, enabled: boolean): FilesApi {
   );
 
   const signIn = useCallback(
-    (username: string, password: string, remember: boolean): void => {
+    (username: string, password: string, saveAs: string | null): void => {
       const config = lastConfig.current;
-      if (config) void connect(withTypedLogin(config, username, password, remember));
+      if (config) void connect(withTypedLogin(config, username, password, saveAs));
     },
     [connect],
   );

@@ -66,6 +66,16 @@ export function credentialFits(c: Pick<SavedCredential, "kind">, protocol: Proto
   return false;
 }
 
+/**
+ * The name offered for a login saved as a saved credential (issue #135):
+ * `user@address`, or the address alone when no user name was given.
+ */
+export function defaultCredentialName(user: string, address: string): string {
+  const u = user.trim();
+  const a = address.trim();
+  return u && a ? `${u}@${a}` : u || a;
+}
+
 /** The credentials the editor offers for this protocol, by name. */
 export function credentialsFor(all: SavedCredential[], protocol: ProtocolKind): SavedCredential[] {
   return all

@@ -44,11 +44,28 @@ describe("Files login prompt", () => {
       auth: "stored" as const,
       profileId: "p1",
     };
-    expect(withTypedLogin(last, " ops ", "pw", true)).toEqual({
+    expect(withTypedLogin(last, " ops ", "pw", " ops@192.0.2.4 ")).toEqual({
       ...last,
       username: "ops",
       password: "pw",
       remember: true,
+      rememberName: "ops@192.0.2.4",
     });
+  });
+
+  it("keeps nothing when no saved credential name is given", () => {
+    const last = {
+      host: "192.0.2.4",
+      username: "",
+      remember: true,
+      rememberName: "old",
+    };
+    expect(withTypedLogin(last, "ops", "pw", null)).toEqual({
+      host: "192.0.2.4",
+      username: "ops",
+      password: "pw",
+      remember: false,
+    });
+    expect(withTypedLogin(last, "ops", "pw", "  ").remember).toBe(false);
   });
 });

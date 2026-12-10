@@ -17,11 +17,18 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   port, and a password, a key file, the SSH agent or a saved credential. The
   password or key passphrase goes into the keychain or the encrypted file like
   every other host secret, and is kept apart from the desktop's own password.
-  Switching a new host from SSH to VNC or RDP keeps the SSH login you typed as
+  Saved credential is the first choice, with "New saved credential…" right
+  there, and the SSH port can be set for it too. A password or passphrase
+  typed in the section can be kept as a named saved credential instead
+  ("Save as a saved credential", named `user@address` unless you change it),
+  so the next host can pick it rather than having it typed again. Switching a new host from SSH to VNC or RDP keeps the SSH login you typed as
   that host's file transfer login instead of dropping it.
 * When nothing saved signs in, the Files panel asks for the SSH user name and
-  password, with a Remember box, instead of stopping at "no ssh agent is
-  available".
+  password instead of stopping at "no ssh agent is available". Ticking "Save
+  as a saved credential named" keeps the login, once it works, as a saved
+  credential (named `user@host` unless you change it) that the host's file
+  transfer then uses and any other host can pick. A host whose file transfer
+  uses a credential kept in a password manager keeps that link.
 * A host that connects through an SSH tunnel whose server is another machine
   gets its files through that same server, so a computer behind NAT that is
   only reachable through the tunnel has file transfer too.
