@@ -43,13 +43,24 @@ export const PANE_HEADER_PX = 24;
  * "resize remote to fit" those 24 pixels resized the remote desktop between an
  * agent's screenshot and its click (issue #52). With the plane on it is
  * reserved for as long as the plane stays on.
+ *
+ * Full screen is the exception (issue #104). A person who put a lone session
+ * in full screen asked for the desktop and nothing else, so the reserved strip
+ * goes; it still appears while an agent actually holds the machine, since that
+ * is the one thing they must be able to see and stop.
  */
 export function paneHeaderShown(
   split: boolean,
   planeOn: boolean,
   agent: AgentActivity | null,
+  fullscreen = false,
 ): boolean {
-  return split || planeOn || drivenByAgent(agent ?? undefined) || agent?.preempted != null;
+  return (
+    split ||
+    (planeOn && !fullscreen) ||
+    drivenByAgent(agent ?? undefined) ||
+    agent?.preempted != null
+  );
 }
 
 /** Same colours the tab strip uses, so one connection reads the same everywhere. */

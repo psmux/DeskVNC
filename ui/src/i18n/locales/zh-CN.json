@@ -734,7 +734,6 @@
   "Trust and connect": "信任并连接",
   "Trust new identity": "信任新身份",
   "Trusted before": "之前信任的",
-  "Presented now": "现在出示的",
   "I know why this server's identity changed, and I want to trust the new one.": "我知道这台服务器的身份为什么变了，并且要信任新的身份。",
   "Tick the box above to enable Trust new identity.": "勾选上方的复选框后才能点击“信任新身份”。",
   "Trust this computer": "信任这台电脑",
@@ -874,5 +873,9 @@
   "{range}, {addresses}.": "{range}，{addresses}。",
   "{status}, agent driving": "{status}，智能体正在操作",
   "~/.ssh/id_ed25519": "~/.ssh/id_ed25519",
-  "••••••••  (unchanged)": "••••••••  （未更改）"
+  "••••••••  (unchanged)": "••••••••  （未更改）",
+  "Exit full screen": "退出全屏",
+  "Show tabs": "显示标签页",
+  "In full screen, show tabs and status bar": "全屏时显示标签页和状态栏",
+  "Off, a session in full screen shows only the remote desktop and its floating toolbar. Move the pointer to the top edge of the screen, or use Show tabs on the toolbar, to bring the tabs back for a moment.": "关闭时，全屏会话只显示远程桌面及其浮动工具栏。将指针移到屏幕顶部边缘，或使用工具栏上的“显示标签页”，可暂时调出标签页。"
 }

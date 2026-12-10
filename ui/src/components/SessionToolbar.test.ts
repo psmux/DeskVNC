@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { SessionToolbar, type SessionToolbarProps } from "./SessionToolbar";
 import { readPos } from "./SessionToolbar";
+import { REVEAL_TABS_EVENT, setChromeHidden } from "../lib/fullscreen";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -187,5 +188,40 @@ describe("readPos", () => {
 
     localStorage.setItem("deskvnc.toolbar.pos", JSON.stringify(null));
     expect(readPos()).toEqual({ edge: "top", ratio: 0.5, x: 0.5, y: 0 });
+  });
+});
+
+describe("SessionToolbar in full screen (issue #104)", () => {
+  afterEach(() => {
+    setChromeHidden(false);
+    delete (document as { fullscreenElement?: unknown }).fullscreenElement;
+  });
+
+  it("offers Show tabs only while the shell's chrome is hidden, and it asks for the tabs", () => {
+    mount();
+    expect(host.querySelector('[aria-label="Show tabs"]')).toBeNull();
+
+    act(() => setChromeHidden(true));
+    const show = host.querySelector<HTMLButtonElement>('[aria-label="Show tabs"]');
+    expect(show).not.toBeNull();
+    const asked = vi.fn();
+    window.addEventListener(REVEAL_TABS_EVENT, asked);
+    act(() => show!.click());
+    window.removeEventListener(REVEAL_TABS_EVENT, asked);
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a visible way out, labelled as one once the window is full screen", async () => {
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => document.body,
+    });
+    const onFullscreen = vi.fn();
+    act(() => root.render(createElement(SessionToolbar, { ...props(), onFullscreen })));
+    await act(async () => {});
+    const exit = host.querySelector<HTMLButtonElement>('[aria-label^="Exit full screen"]');
+    expect(exit).not.toBeNull();
+    act(() => exit!.click());
+    expect(onFullscreen).toHaveBeenCalledTimes(1);
   });
 });

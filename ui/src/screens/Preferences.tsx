@@ -23,6 +23,7 @@ import {
   PREF_COMPACT_AGENT_ROW,
   PREF_HIDE_AGENT_STATUS,
   PREF_HIDE_TOOLBAR,
+  PREF_FULLSCREEN_SHOW_CHROME,
   PREF_MATCH_LOCAL_LAYOUT,
   PREF_NATURAL_SCROLL,
   PREF_ZOOM_LOCKED,
@@ -250,6 +251,7 @@ export function Preferences({
   const [strictTofu, setStrictTofu] = usePref("strictTofu", true);
   const [mdnsEnabled, setMdnsEnabled] = usePref("mdnsEnabled", true);
   const [hideToolbar, setHideToolbar] = usePref(PREF_HIDE_TOOLBAR, false);
+  const [fullscreenChrome, setFullscreenChrome] = usePref(PREF_FULLSCREEN_SHOW_CHROME, false);
   const [zoomLocked, setZoomLocked] = usePref(PREF_ZOOM_LOCKED, false);
   const [edgePan, setEdgePan] = usePref(PREF_EDGE_PAN, true);
   const [hideAgentStatus, setHideAgentStatus] = usePref(PREF_HIDE_AGENT_STATUS, false);
@@ -521,6 +523,12 @@ export function Preferences({
                   description={t("Leave nothing on top of the remote desktop. Everything the toolbar does stays available from the View and Session menus, which show what each session is set to.")}
                   value={hideToolbar}
                   onChange={setHideToolbar}
+                />
+                <Toggle
+                  label={t("In full screen, show tabs and status bar")}
+                  description={t("Off, a session in full screen shows only the remote desktop and its floating toolbar. Move the pointer to the top edge of the screen, or use Show tabs on the toolbar, to bring the tabs back for a moment.")}
+                  value={fullscreenChrome}
+                  onChange={setFullscreenChrome}
                 />
                 <Toggle
                   label={t("Lock zoom")}
