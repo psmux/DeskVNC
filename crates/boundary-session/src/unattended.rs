@@ -498,6 +498,7 @@ where
         video,
         clipboard,
         notices: host_notices,
+        desktop: host_desktop,
     } = message
     else {
         refuse(connection, send, "This computer accepts only unattended connections on this ID. Ask for an invitation instead".into());
@@ -587,7 +588,7 @@ where
         let result = tokio::select! {
             _ = stop.cancelled() => Ok(()),
             _ = ended.cancelled() => Ok(()),
-            result = session::serve(&mut worker, &connection, send, recv, peer, session::Offer { control, tools, clipboard, notices: host_notices }, wire::Screens::from_hello(jpeg, tiles, &video), move || desktop()) => result,
+            result = session::serve(&mut worker, &connection, send, recv, peer, session::Offer { control, tools, clipboard, notices: host_notices, desktop_notices: host_notices && host_desktop }, wire::Screens::from_hello(jpeg, tiles, &video), move || desktop()) => result,
         };
         // The app stopping, for an update or a restart, ends nothing the
         // person decided, so the helper is told the link went and
@@ -860,6 +861,7 @@ pub fn connect_with_tools(
             video: false,
             clipboard: false,
             notices: false,
+            desktop: false,
         },
     )
 }
@@ -1012,6 +1014,7 @@ pub fn connect_to_with_tools(
             video: false,
             clipboard: false,
             notices: false,
+            desktop: false,
         },
     )
 }
@@ -1103,6 +1106,7 @@ async fn visit(
             video: abilities.codecs(),
             clipboard: abilities.clipboard,
             notices: abilities.notices,
+            desktop: abilities.desktop,
         },
     )
     .await

@@ -155,6 +155,14 @@ fn other_mode(args: &[String]) -> Option<i32> {
     };
     let result = if args.iter().any(|a| a == "--login-screen") {
         login::host()
+    } else if cfg!(windows) && args.iter().any(|a| a == "--secure-desktop") {
+        // The SYSTEM copy the service runs beside a signed in person, which
+        // shows the app in the tray the secure desktop.
+        #[cfg(windows)]
+        let result = boundary_platform::secure::serve();
+        #[cfg(not(windows))]
+        let result = Ok(());
+        result
     } else if cfg!(target_os = "macos")
         && let Some(at) = args.iter().position(|a| {
             matches!(
@@ -739,6 +747,12 @@ impl App {
                     // On the helper's side: why what is typed and clicked
                     // here is not reaching that computer, and when it does
                     // again.
+                    // Which desktop that computer shows, such as a UAC
+                    // prompt on Windows.
+                    Event::Notice(boundary_session::HostNotice::Desktop(kind)) => {
+                        self.status = desktop_status(kind).into();
+                        self.error = false;
+                    }
                     Event::Notice(notice) => {
                         self.status = notice.text().unwrap_or_else(|| INPUT_BACK.into());
                         self.error = false;
@@ -1661,6 +1675,15 @@ const SHARE_AGAIN_HOVER: &str = "Ends this session and forgets the permission yo
 const SHARE_AGAIN_STATUS: &str = "Sharing again. Give your helper the new code. When your desktop asks which screen to share, leave Allow Clipboard Access on";
 /// Said to a helper once its input reaches the other computer again.
 const INPUT_BACK: &str = "That computer is taking your typing and clicks again";
+/// Said to a helper when the other computer switches desktop.
+fn desktop_status(kind: boundary_session::DesktopKind) -> &'static str {
+    match kind {
+        boundary_session::DesktopKind::Secure => {
+            "That computer is showing its secure desktop: a permission prompt, the lock screen or the Ctrl+Alt+Del screen"
+        }
+        _ => "That computer is back on its own desktop",
+    }
+}
 /// What this copy of Support says it can do when it connects as a helper:
 /// take and give clipboard text, which the person there still has to allow,
 /// and hear why its input is not reaching that computer.
@@ -1668,6 +1691,7 @@ fn abilities() -> Abilities {
     Abilities {
         clipboard: true,
         notices: true,
+        desktop: true,
         ..Abilities::default()
     }
 }

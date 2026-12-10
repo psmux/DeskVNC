@@ -36,6 +36,7 @@ const ABILITIES: Abilities = Abilities {
     video: !cfg!(target_os = "linux"),
     clipboard: true,
     notices: true,
+    desktop: true,
 };
 struct Pending {
     ticket: String,
@@ -599,6 +600,11 @@ async fn drive(
                 Some(Event::ClipboardText(text)) => emit(events, SessionEvent::ClipboardText(text)).await?,
                 // Why typing and clicks are not reaching that computer, such
                 // as a Mac at its lock screen, and when they do again.
+                // Which desktop the screen is on, such as a UAC prompt.
+                Some(Event::Notice(boundary_session::HostNotice::Desktop(kind))) => {
+                    let secure = kind == boundary_session::DesktopKind::Secure;
+                    emit(events, SessionEvent::Protocol(remote_core::ProtocolEvent::BoundaryDesktop { secure })).await?;
+                }
                 Some(Event::Notice(notice)) => emit(events, SessionEvent::Protocol(remote_core::ProtocolEvent::BoundaryInput { trouble: notice.text() })).await?,
                 Some(Event::Paired { machine, name }) => {
                     if let Some(paired) = paired.as_ref() { paired(machine, name); }

@@ -170,6 +170,10 @@ impl Duplication {
     pub fn fresh(&self) -> bool {
         self.fresh
     }
+    /// Read the next picture whole, as after one that was thrown away.
+    pub fn refresh(&mut self) {
+        self.fresh = true;
+    }
 
     /// The next picture and the parts of it that changed, waiting up to
     /// `wait_ms` for the desktop to be drawn, or `None` if it was not.

@@ -99,6 +99,7 @@ fn abilities(clipboard: bool) -> Abilities {
         video: false,
         clipboard,
         notices: false,
+        desktop: false,
     }
 }
 

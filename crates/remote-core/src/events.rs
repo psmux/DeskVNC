@@ -248,6 +248,14 @@ pub enum ProtocolEvent {
     BoundaryInput {
         trouble: Option<String>,
     },
+    /// Whether a support session's Windows computer shows its secure
+    /// desktop: a UAC prompt, the lock screen or the Ctrl+Alt+Del screen.
+    /// Sent when it switches, so the window can say why the picture changed
+    /// under the helper. A computer whose support app predates this never
+    /// says.
+    BoundaryDesktop {
+        secure: bool,
+    },
     Rdp(RdpEvent),
     Ssh(SshEvent),
     /// A Mac with someone at its screen, before the session starts.

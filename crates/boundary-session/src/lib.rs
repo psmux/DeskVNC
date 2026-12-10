@@ -29,7 +29,8 @@ const JPEG_QUALITY: u8 = 70;
 pub use screen::Rect;
 pub use video::{Update, VideoUnit};
 pub use wire::{
-    Button, ClipboardRights, HostNotice, Input, InputTrouble, Invitation, Key, MAX_CLIPBOARD,
+    Button, ClipboardRights, DesktopKind, HostNotice, Input, InputTrouble, Invitation, Key,
+    MAX_CLIPBOARD,
 };
 
 /// Why [`Desktop::input`] could not deliver an event, for a backend that
@@ -96,6 +97,13 @@ pub trait Desktop {
     /// Whether this desktop can read and write the person's clipboard at all.
     fn has_clipboard(&self) -> bool {
         false
+    }
+    /// Which desktop the screen is on right now, looked at after every
+    /// capture. A switch is told to a helper that reads it, and the first
+    /// screen after one is sent sharp at once. Normal, the default, for a
+    /// backend that has only one.
+    fn desktop_kind(&self) -> DesktopKind {
+        DesktopKind::Normal
     }
     /// Text the person copied since the last call, or None if nothing changed.
     /// The first call only records where the clipboard stands and returns None,

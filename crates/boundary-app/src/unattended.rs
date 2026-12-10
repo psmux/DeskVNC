@@ -235,6 +235,13 @@ impl Unattended {
             return;
         }
         if self.login && screen_locked() {
+            // A helper already in stays in on Windows, seeing and typing on
+            // the lock screen through the service's SYSTEM copy, rather than
+            // being cut off to connect again to the copy at the lock screen.
+            // The ID goes to that copy once they leave.
+            if self.listener.is_some() && !self.active.is_empty() && secure_desktop_served() {
+                return;
+            }
             if self.listener.is_some() {
                 self.halt();
                 self.handed_over = true;
@@ -927,6 +934,15 @@ fn notice_dismissed() -> bool {
     notice_path().is_some_and(|path| path.exists())
 }
 
+/// Whether the service's SYSTEM copy shows this app the secure desktop.
+#[cfg(windows)]
+fn secure_desktop_served() -> bool {
+    boundary_platform::secure::served()
+}
+#[cfg(not(windows))]
+fn secure_desktop_served() -> bool {
+    false
+}
 /// Whether this session is on the physical screen and locked.
 #[cfg(windows)]
 fn screen_locked() -> bool {

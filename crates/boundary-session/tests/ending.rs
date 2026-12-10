@@ -86,6 +86,7 @@ async fn ended_by_the_helper(approval: Approval, clipboard: bool) -> anyhow::Res
             video: false,
             clipboard,
             notices: false,
+            desktop: false,
         },
     );
     connected(&mut host, Some(approval)).await;

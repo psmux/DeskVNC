@@ -163,6 +163,7 @@ async fn main() -> anyhow::Result<()> {
             video: true,
             clipboard: false,
             notices: false,
+            desktop: false,
         },
     );
     loop {

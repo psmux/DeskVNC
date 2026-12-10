@@ -308,32 +308,56 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
         return;
     };
     let mut child: Option<(u32, system::Child)> = None;
+    let mut secure: Option<(u32, system::Child)> = None;
     while !stop.load(Ordering::Relaxed) {
+        let console = system::console();
         // Nobody signed in, or locked: either way the screen is the secure
         // desktop, which the app in the tray cannot see.
-        let wanted = system::console()
+        let wanted = console
+            .as_ref()
             .filter(|c| !c.signed_in || c.locked)
             .map(|c| c.session);
-        let current = child.as_ref().filter(|(_, c)| c.running()).map(|(s, _)| *s);
-        if wanted != current {
-            if let Some((_, old)) = child.take() {
-                old.kill();
-            }
-            if let Some(session) = wanted {
-                child = system::spawn_in_session(
-                    session,
-                    &exe,
-                    "--login-screen",
-                    &[("LOCALAPPDATA", owner.as_str())],
-                )
-                .ok()
-                .map(|c| (session, c));
-            }
-        }
+        keep(&mut child, wanted, || {
+            system::spawn_in_session(
+                wanted?,
+                &exe,
+                "--login-screen",
+                &[("LOCALAPPDATA", owner.as_str())],
+            )
+            .ok()
+        });
+        // Somebody signed in, locked or not: the copy that shows the app in
+        // the tray a UAC prompt or the lock screen, so a session it serves
+        // goes on through them. Kept running, since starting it at the
+        // prompt would make the prompt wait for it.
+        let wanted = console.filter(|c| c.signed_in).map(|c| c.session);
+        keep(&mut secure, wanted, || {
+            system::spawn_in_session(wanted?, &exe, "--secure-desktop", &[]).ok()
+        });
         std::thread::sleep(Duration::from_secs(1));
+    }
+    for (_, old) in [child.take(), secure.take()].into_iter().flatten() {
+        old.kill();
+    }
+}
+
+/// Keep `child` running in the session `wanted`, or none when that is
+/// `None`, starting it with `start`.
+#[cfg(windows)]
+fn keep(
+    child: &mut Option<(u32, boundary_platform::system::Child)>,
+    wanted: Option<u32>,
+    start: impl FnOnce() -> Option<boundary_platform::system::Child>,
+) {
+    let current = child.as_ref().filter(|(_, c)| c.running()).map(|(s, _)| *s);
+    if wanted == current {
+        return;
     }
     if let Some((_, old)) = child.take() {
         old.kill();
+    }
+    if let Some(session) = wanted {
+        *child = start().map(|c| (session, c));
     }
 }
 

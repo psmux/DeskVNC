@@ -166,6 +166,7 @@ async fn main() -> anyhow::Result<()> {
                 Abilities {
                     clipboard: true,
                     notices: false,
+                    desktop: false,
                     ..Abilities::default()
                 },
             );

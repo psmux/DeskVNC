@@ -364,6 +364,7 @@ async fn main() -> anyhow::Result<()> {
                     video: !tiles_only,
                     clipboard: false,
                     notices: false,
+                    desktop: false,
                 },
             );
             loop {

@@ -268,17 +268,14 @@ thread_local! {
     static ATTACHED: std::cell::RefCell<Option<(HDESK, String)>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Attach the calling thread to the input desktop, if it moved. Called before
-/// every capture and every input event; a no op unless asked for.
-pub(crate) fn on_input_desktop() {
-    if !FOLLOW.load(Ordering::Relaxed) {
-        return;
-    }
-    // SAFETY: the handle is closed below unless it is kept for the thread.
-    let desk = unsafe { OpenInputDesktop(0, 0, GENERIC_ALL) };
-    if desk.is_null() {
-        return;
-    }
+/// Whether this process follows the input desktop, as the copies the
+/// service starts do.
+pub(crate) fn following() -> bool {
+    FOLLOW.load(Ordering::Relaxed)
+}
+
+/// The name of a desktop handle, such as `Default` or `Winlogon`.
+fn desktop_name(desk: HDESK) -> String {
     let mut name = [0u16; 128];
     let mut needed = 0u32;
     // SAFETY: the buffer and its size match.
@@ -292,7 +289,50 @@ pub(crate) fn on_input_desktop() {
         );
     }
     let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    let name = String::from_utf16_lossy(&name[..end]);
+    String::from_utf16_lossy(&name[..end])
+}
+
+/// The desktop a person works on. Every other one in the window station,
+/// `Winlogon` above all, is a secure desktop.
+const PERSON_DESKTOP: &str = "Default";
+
+/// Whether the desktop with the input is the person's own: `Some(false)`
+/// on the secure desktop, for a UAC prompt, the lock screen or the
+/// Ctrl+Alt+Del screen, and `None` when that cannot be told.
+///
+/// A program the person runs is not allowed to open the secure desktop at
+/// all, and that refusal is the answer here. Costs a few microseconds, so it
+/// may be asked on every capture.
+pub(crate) fn on_person_desktop() -> Option<bool> {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
+    use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_READOBJECTS;
+    // SAFETY: the handle is closed below.
+    let desk = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if desk.is_null() {
+        // SAFETY: no arguments.
+        return (unsafe { GetLastError() } == ERROR_ACCESS_DENIED).then_some(false);
+    }
+    let own = desktop_name(desk).eq_ignore_ascii_case(PERSON_DESKTOP);
+    // SAFETY: opened above and not kept.
+    unsafe {
+        CloseDesktop(desk);
+    }
+    Some(own)
+}
+
+/// Attach the calling thread to the input desktop, if it moved. Called before
+/// every capture and every input event; a no op unless asked for. True when
+/// the thread moved to another desktop just now.
+pub(crate) fn on_input_desktop() -> bool {
+    if !FOLLOW.load(Ordering::Relaxed) {
+        return false;
+    }
+    // SAFETY: the handle is closed below unless it is kept for the thread.
+    let desk = unsafe { OpenInputDesktop(0, 0, GENERIC_ALL) };
+    if desk.is_null() {
+        return false;
+    }
+    let name = desktop_name(desk);
     ATTACHED.with(|attached| {
         let mut attached = attached.borrow_mut();
         if attached
@@ -303,22 +343,35 @@ pub(crate) fn on_input_desktop() {
             unsafe {
                 CloseDesktop(desk);
             }
-            return;
+            return false;
         }
         // SAFETY: a thread with no windows of its own may switch desktops.
         if unsafe { SetThreadDesktop(desk) } == 0 {
             unsafe {
                 CloseDesktop(desk);
             }
-            return;
+            return false;
         }
+        let moved = attached.is_some();
         if let Some((old, _)) = attached.replace((desk, name)) {
             // SAFETY: the thread no longer uses it.
             unsafe {
                 CloseDesktop(old);
             }
         }
-    });
+        moved
+    })
+}
+
+/// Whether the calling thread, following the input desktop, is on a secure
+/// desktop rather than the person's own.
+pub(crate) fn attached_secure() -> bool {
+    ATTACHED.with(|attached| {
+        attached
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, name)| !name.eq_ignore_ascii_case(PERSON_DESKTOP))
+    })
 }
 
 /// The desktop the calling thread last attached to, for the host's log.

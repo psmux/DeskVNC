@@ -96,6 +96,7 @@ async fn connect(encoders: Option<VideoEncoders>, video: bool) -> Pair {
             video,
             clipboard: false,
             notices: false,
+            desktop: false,
         },
     );
     loop {
