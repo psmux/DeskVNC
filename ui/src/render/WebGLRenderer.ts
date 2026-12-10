@@ -481,6 +481,12 @@ export class WebGLRenderer {
   private uLevels: WebGLUniformLocation;
   private uTexAlpha: WebGLUniformLocation;
   private frameTex: WebGLTexture;
+  /**
+   * Where a picture of video smaller than its rect is stretched to fill it
+   * before it goes into the frame texture. Kept, so a stream of them does
+   * not make a canvas a picture.
+   */
+  private stretchCanvas: OffscreenCanvas | null = null;
   private scratchTex: WebGLTexture;
   private cursorTex: WebGLTexture;
   /** Small downscaled render target for readPreviewRGBA (Library live previews). */
@@ -1213,11 +1219,23 @@ export class WebGLRenderer {
    * Upload one decoded frame at its context's origin, cropping bottom/right:
    * the encoder pads to macroblock boundaries, so frames are routinely larger
    * than the rect and the excess must not bleed into neighbouring pixels.
+   *
+   * A picture smaller than its rect is stretched to fill it instead: a
+   * Boundary computer sends video for a part of the screen made smaller
+   * than that part when its encoder or the link cannot keep up.
    */
   private uploadVideoFrame(frame: VideoFrame, ctx: H264Context): void {
     const gl = this.gl;
     const frameW = frame.displayWidth || frame.codedWidth;
     const frameH = frame.displayHeight || frame.codedHeight;
+    if (stretched(frameW, frameH, ctx.w, ctx.h)) {
+      try {
+        this.uploadStretched(frame, frameW, frameH, ctx);
+      } finally {
+        frame.close();
+      }
+      return;
+    }
     const w = Math.min(frameW, ctx.w);
     const h = Math.min(frameH, ctx.h);
     let cropped: VideoFrame | null = null;
@@ -1238,6 +1256,28 @@ export class WebGLRenderer {
     } finally {
       cropped?.close();
       frame.close();
+    }
+  }
+
+  /** Draw `frame` over the whole of `ctx`'s rect, then upload that. */
+  private uploadStretched(frame: VideoFrame, frameW: number, frameH: number, ctx: H264Context): void {
+    try {
+      let off = this.stretchCanvas;
+      if (!off) off = this.stretchCanvas = new OffscreenCanvas(ctx.w, ctx.h);
+      if (off.width !== ctx.w || off.height !== ctx.h) {
+        off.width = ctx.w;
+        off.height = ctx.h;
+      }
+      const c2d = off.getContext("2d");
+      if (!c2d) return;
+      c2d.drawImage(frame, 0, 0, frameW, frameH, 0, 0, ctx.w, ctx.h);
+      const gl = this.gl;
+      gl.bindTexture(gl.TEXTURE_2D, this.frameTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, ctx.x, ctx.y, gl.RGBA, gl.UNSIGNED_BYTE, off);
+      this.markDirty();
+    } catch {
+      this.notice("Failed to present an H.264 frame; falling back to other encodings.");
+      this.h264Failed = true;
     }
   }
 
@@ -1707,4 +1747,14 @@ export class WebGLRenderer {
     gl.deleteFramebuffer(this.readFbo);
     gl.deleteProgram(this.program);
   }
+}
+
+/**
+ * Whether a decoded picture of `frameW` by `frameH` is stretched to fill a
+ * rect of `w` by `h`. Only one smaller by more than two pixels on a side:
+ * a picture of a screen with an odd side comes back with that side rounded
+ * down to even, and is drawn as it is, as before.
+ */
+export function stretched(frameW: number, frameH: number, w: number, h: number): boolean {
+  return frameW + 2 < w || frameH + 2 < h;
 }

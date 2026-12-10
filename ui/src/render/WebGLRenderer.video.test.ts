@@ -18,13 +18,32 @@ let holdBack = 0;
 /** The decoder fails on Annex B, as WebKitGTK's does, and takes only length prefixed chunks. */
 let rejectAnnexB = false;
 
+/** The size of the pictures a decoder gives back. */
+let pictureSize = { w: W, h: H };
+
 class FakePicture {
-  displayWidth = W;
-  displayHeight = H;
-  codedWidth = W;
-  codedHeight = H;
+  displayWidth = pictureSize.w;
+  displayHeight = pictureSize.h;
+  codedWidth = pictureSize.w;
+  codedHeight = pictureSize.h;
   constructor(readonly timestamp: number) {}
   close(): void {}
+}
+
+/** Each picture drawn into a canvas to be stretched: picture, source and target size. */
+let stretches: { picture: number; from: number[]; to: number[] }[] = [];
+class FakeOffscreenCanvas {
+  constructor(
+    public width: number,
+    public height: number,
+  ) {}
+  getContext() {
+    return {
+      drawImage: (source: FakePicture, ...at: number[]) => {
+        stretches.push({ picture: source.timestamp / 1000, from: at.slice(0, 4), to: at.slice(4) });
+      },
+    };
+  }
 }
 
 class FakeChunk {
@@ -82,6 +101,10 @@ function fakeGl(): WebGL2RenderingContext {
     getProgramParameter: () => true,
     texSubImage2D: (...args: unknown[]) => {
       const source = args[args.length - 1];
+      if (source instanceof FakeOffscreenCanvas) {
+        uploads.push(`s${stretches.at(-1)?.picture} at ${args[2]},${args[3]} ${source.width}x${source.height}`);
+        return;
+      }
       uploads.push(source instanceof FakePicture ? `v${source.timestamp / 1000}` : "rgba");
     },
   };
@@ -127,11 +150,14 @@ function tile(x: number, y: number, w: number, h: number): FrameMessage {
 beforeEach(() => {
   vi.useFakeTimers();
   uploads = [];
+  stretches = [];
+  pictureSize = { w: W, h: H };
   chunks = 0;
   rejectAnnexB = false;
   vi.stubGlobal("VideoDecoder", FakeDecoder);
   vi.stubGlobal("EncodedVideoChunk", FakeChunk);
   vi.stubGlobal("VideoFrame", FakePicture);
+  vi.stubGlobal("OffscreenCanvas", FakeOffscreenCanvas);
   // A display refreshing at 60 Hz, on the fake clock.
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => setTimeout(() => cb(0), 16));
   vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
@@ -261,6 +287,36 @@ describe("H.264 from a decoder that runs ahead of the display", () => {
     await vi.advanceTimersByTimeAsync(40);
     expect(uploads.at(-1)).toBe("v10");
     expect(uploads.length).toBeLessThan(10);
+    r.dispose();
+  });
+});
+
+describe("H.264 for part of the screen, made smaller (Boundary)", () => {
+  it("stretches each picture to fill its rect, at the rect's place", async () => {
+    holdBack = 0;
+    const r = renderer();
+    // A quarter of the screen, sent at half its size on each side.
+    pictureSize = { w: 16, h: 12 };
+    const part = { x: 32, y: 24, w: 32, h: 24 };
+    for (let i = 0; i < 2; i++) {
+      chunks++;
+      const key = chunks === 1;
+      r.applyFrame(message([{ ...part, h264Context: 0, h264Key: key, h264Reset: key, payload: key ? KEY : DELTA }]));
+      await vi.advanceTimersByTimeAsync(20);
+    }
+    expect(uploads).toEqual(["s1 at 32,24 32x24", "s2 at 32,24 32x24"]);
+    expect(stretches[0]).toEqual({ picture: 1, from: [0, 0, 16, 12], to: [0, 0, 32, 24] });
+    r.dispose();
+  });
+
+  it("draws a picture of its rect's size, or one a pixel short, as it is", async () => {
+    holdBack = 0;
+    const r = renderer();
+    pictureSize = { w: W - 1, h: H };
+    r.applyFrame(video());
+    await vi.advanceTimersByTimeAsync(20);
+    expect(uploads).toEqual(["v1"]);
+    expect(stretches).toEqual([]);
     r.dispose();
   });
 });

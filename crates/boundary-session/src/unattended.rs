@@ -1131,6 +1131,7 @@ pub fn connect_with_tools(
         Abilities {
             tools: true,
             video: false,
+            video_area: false,
             clipboard: false,
             notices: false,
             desktop: false,
@@ -1284,6 +1285,7 @@ pub fn connect_to_with_tools(
         Abilities {
             tools: true,
             video: false,
+            video_area: false,
             clipboard: false,
             notices: false,
             desktop: false,

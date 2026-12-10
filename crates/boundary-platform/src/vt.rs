@@ -797,6 +797,10 @@ unsafe impl Send for VtDecoder {}
 
 /// A decoded picture as 4:2:0 planes.
 pub struct Planes {
+    /// The picture's own size in pixels, which may be smaller than the part
+    /// of the screen it is drawn over.
+    pub width: usize,
+    pub height: usize,
     pub luma: Vec<u8>,
     pub stride: usize,
     pub u: Vec<u8>,
@@ -849,6 +853,7 @@ struct DecodeApi {
     plane_base: unsafe extern "C" fn(*mut c_void, usize) -> *mut u8,
     plane_stride: unsafe extern "C" fn(*mut c_void, usize) -> usize,
     plane_height: unsafe extern "C" fn(*mut c_void, usize) -> usize,
+    plane_width: unsafe extern "C" fn(*mut c_void, usize) -> usize,
     lock: unsafe extern "C" fn(*mut c_void, u64) -> i32,
     unlock: unsafe extern "C" fn(*mut c_void, u64) -> i32,
     allocator_null: CFAllocatorRef,
@@ -894,6 +899,7 @@ fn decode_api() -> Option<&'static DecodeApi> {
             plane_base: function!(cv, c"CVPixelBufferGetBaseAddressOfPlane"),
             plane_stride: function!(cv, c"CVPixelBufferGetBytesPerRowOfPlane"),
             plane_height: function!(cv, c"CVPixelBufferGetHeightOfPlane"),
+            plane_width: function!(cv, c"CVPixelBufferGetWidthOfPlane"),
             lock: function!(cv, c"CVPixelBufferLockBaseAddress"),
             unlock: function!(cv, c"CVPixelBufferUnlockBaseAddress"),
             allocator_null: constant(cf, c"kCFAllocatorNull")?,
@@ -1120,6 +1126,7 @@ unsafe extern "C" fn decoded(
             return;
         }
         let (stride, height) = ((api.plane_stride)(image, 0), (api.plane_height)(image, 0));
+        let width = (api.plane_width)(image, 0);
         let (cstride, cheight) = ((api.plane_stride)(image, 1), (api.plane_height)(image, 1));
         let (y, uv) = ((api.plane_base)(image, 0), (api.plane_base)(image, 1));
         let planes = (!y.is_null() && !uv.is_null()).then(|| {
@@ -1137,6 +1144,8 @@ unsafe extern "C" fn decoded(
                 }
             }
             Planes {
+                width,
+                height,
                 luma,
                 stride,
                 u,

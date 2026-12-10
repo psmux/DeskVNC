@@ -362,6 +362,7 @@ async fn main() -> anyhow::Result<()> {
                 Abilities {
                     tools: false,
                     video: !tiles_only,
+                    video_area: false,
                     clipboard: false,
                     notices: false,
                     desktop: false,

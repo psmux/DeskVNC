@@ -17,11 +17,13 @@ use tokio::time::timeout;
 const W: u32 = 320;
 const H: u32 = 240;
 
-/// A screen that slides along while `moving` is set, like a page scrolling.
+/// A screen that slides along while `moving` is set, like a page scrolling,
+/// or only a part of it, like a video playing in a window, when `part`.
 struct Moving {
     moving: Arc<AtomicBool>,
     step: Arc<AtomicU32>,
     encoders: Option<VideoEncoders>,
+    part: bool,
 }
 fn picture(step: u32) -> Frame {
     Frame {
@@ -45,7 +47,12 @@ impl Desktop for Moving {
         if self.moving.load(Ordering::SeqCst) {
             self.step.fetch_add(1, Ordering::SeqCst);
         }
-        Ok(picture(self.step.load(Ordering::SeqCst)))
+        let step = self.step.load(Ordering::SeqCst);
+        Ok(if self.part {
+            part_picture(step)
+        } else {
+            picture(step)
+        })
     }
     fn input(&mut self, _: Input) -> anyhow::Result<()> {
         Ok(())
@@ -53,6 +60,30 @@ impl Desktop for Moving {
     fn release(&mut self) {}
     fn video(&self) -> Option<VideoEncoders> {
         self.encoders.clone()
+    }
+}
+
+/// A screen whose part from (64, 64) to (256, 192), six of its twenty
+/// tiles, slides along: enough of it for video, little enough for video of
+/// that part alone.
+fn part_picture(step: u32) -> Frame {
+    Frame {
+        width: W,
+        height: H,
+        rgba: (0..W * H)
+            .flat_map(|i| {
+                let (x, y) = (i % W, i / W);
+                let inside = (64..256).contains(&x) && (64..192).contains(&y);
+                let v = if inside && ((x + step * 8) / 32 + y / 32).is_multiple_of(2) {
+                    40
+                } else if inside {
+                    220
+                } else {
+                    100
+                };
+                [v, y as u8, (x / 2) as u8, 255]
+            })
+            .collect(),
     }
 }
 
@@ -71,6 +102,9 @@ struct Pair {
     step: Arc<AtomicU32>,
 }
 async fn connect(encoders: Option<VideoEncoders>, video: bool) -> Pair {
+    connect_with(encoders, video, false).await
+}
+async fn connect_with(encoders: Option<VideoEncoders>, video: bool, part: bool) -> Pair {
     let moving = Arc::new(AtomicBool::new(false));
     let step = Arc::new(AtomicU32::new(0));
     let (m, s) = (moving.clone(), step.clone());
@@ -79,6 +113,7 @@ async fn connect(encoders: Option<VideoEncoders>, video: bool) -> Pair {
             moving: m,
             step: s,
             encoders,
+            part,
         }))
     });
     let ticket = loop {
@@ -94,6 +129,7 @@ async fn connect(encoders: Option<VideoEncoders>, video: bool) -> Pair {
         Abilities {
             tools: false,
             video,
+            video_area: false,
             clipboard: false,
             notices: false,
             desktop: false,
@@ -353,6 +389,37 @@ async fn a_host_without_an_encoder_sends_tiles_to_a_helper_that_decodes_video() 
         assert!(
             asked.iter().any(|(_, u)| whole(u)),
             "a refresh sends the whole screen"
+        );
+        pair.helper.stop();
+        pair.host.stop();
+    })
+    .await
+    .unwrap();
+}
+
+/// A helper that did not say it draws video into part of the screen gets
+/// whole screens of video at the screen's size, even while only a part of
+/// the screen moves: never a picture for part of it, which it would draw
+/// over the whole screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_that_does_not_draw_parts_gets_only_whole_screens_of_video() {
+    timeout(Duration::from_secs(60), async {
+        let mut pair = connect_with(Some(boundary_platform::video::software()), true, true).await;
+        gather(&mut pair.helper, Duration::from_millis(500)).await;
+        pair.moving.store(true, Ordering::SeqCst);
+        let moving = gather(&mut pair.helper, Duration::from_millis(1500)).await;
+        let units: Vec<_> = moving
+            .iter()
+            .filter_map(|(_, u)| match u {
+                Update::Video(unit) => Some(unit),
+                _ => None,
+            })
+            .collect();
+        assert!(units.len() >= 5, "{} pictures of video", units.len());
+        assert!(
+            units
+                .iter()
+                .all(|u| u.area.is_none() && (u.width, u.height) == (W, H))
         );
         pair.helper.stop();
         pair.host.stop();

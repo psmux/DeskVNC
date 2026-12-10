@@ -386,8 +386,10 @@ mod bench {
             Abilities {
                 tools: false,
                 video: true,
+                video_area: false,
                 clipboard: false,
                 notices: false,
+                desktop: false,
             },
         );
         let began = Instant::now();
