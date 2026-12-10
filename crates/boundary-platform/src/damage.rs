@@ -186,6 +186,70 @@ pub(crate) fn bgra_to_rgba(src: &[u8], dst: &mut [u8]) {
     }
 }
 
+/// The part of a shrunk screen to draw again for `changed` (in the full
+/// screen's pixels), and the part of the full screen it is drawn from, for
+/// a scaler that can draw part of its output. Each edge sits on a step at
+/// which both sizes land on whole pixels, so the part is sampled exactly
+/// where the whole screen would be; and the part reaches `margin` shrunk
+/// pixels past the change, so its edges, where the filter has nothing
+/// beyond to read, are never what is kept. `None` when the sizes meet on no
+/// small step, or the part would be most of the screen anyway.
+pub(crate) fn scaled_region(
+    changed: &[Rect],
+    from: (u32, u32),
+    to: (u32, u32),
+    margin: u32,
+) -> Option<(Rect, Rect)> {
+    if changed.is_empty() || to.0 == 0 || to.1 == 0 {
+        return None;
+    }
+    // The change shrunk as it is copied out, which takes in the pixels
+    // its blend reaches.
+    let shrunk = scale(bounds(changed), from, to);
+    let axis = |lo: u32, len: u32, from: u32, to: u32| -> Option<(u32, u32, u32, u32)> {
+        let g = gcd(from, to);
+        let (step_to, step_from) = (to / g, from / g);
+        if step_to > 16 {
+            return None;
+        }
+        let hi = (lo + len + margin)
+            .min(to)
+            .next_multiple_of(step_to)
+            .min(to);
+        let lo = lo.saturating_sub(margin) / step_to * step_to;
+        Some((
+            lo / step_to * step_from,
+            (hi - lo) / step_to * step_from,
+            lo,
+            hi - lo,
+        ))
+    };
+    let (sx, sw, dx, dw) = axis(shrunk.x, shrunk.width, from.0, to.0)?;
+    let (sy, sh, dy, dh) = axis(shrunk.y, shrunk.height, from.1, to.1)?;
+    // Past half the screen the whole of it costs about the same.
+    if (dw as u64 * dh as u64) * 2 > to.0 as u64 * to.1 as u64 {
+        return None;
+    }
+    Some((
+        Rect {
+            x: sx,
+            y: sy,
+            width: sw,
+            height: sh,
+        },
+        Rect {
+            x: dx,
+            y: dy,
+            width: dw,
+            height: dh,
+        },
+    ))
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a.max(1) } else { gcd(b, a % b) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +396,67 @@ mod tests {
         let mut dst = [0; 8];
         bgra_to_rgba(&src, &mut dst);
         assert_eq!(dst, [3, 2, 1, 255, 30, 20, 10, 255]);
+    }
+
+    /// A caret on a 2880 by 1800 screen sent at 1920 by 1200: a small part
+    /// around it, on the 3 to 2 step, sampled where the whole screen is.
+    #[test]
+    fn a_small_change_scales_only_its_part() {
+        let caret = Rect {
+            x: 1001,
+            y: 700,
+            width: 3,
+            height: 40,
+        };
+        let (src, dst) = scaled_region(&[caret], (2880, 1800), (1920, 1200), 8).unwrap();
+        // On the step: even shrunk pixels, and three source pixels for two.
+        assert_eq!(
+            (dst.x % 2, dst.y % 2, dst.width % 2, dst.height % 2),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(src.x * 2, dst.x * 3);
+        assert_eq!(src.width * 2, dst.width * 3);
+        assert_eq!(src.y * 2, dst.y * 3);
+        assert_eq!(src.height * 2, dst.height * 3);
+        // The change, shrunk, is inside with the margin to spare.
+        let shrunk = scale(caret, (2880, 1800), (1920, 1200));
+        assert!(dst.x + 8 <= shrunk.x && shrunk.x + shrunk.width + 8 <= dst.x + dst.width);
+        assert!(dst.y + 8 <= shrunk.y && shrunk.y + shrunk.height + 8 <= dst.y + dst.height);
+        assert!(dst.width * dst.height < 40 * 60, "{dst:?}");
+    }
+
+    /// At the screen's edge the part stops at the edge.
+    #[test]
+    fn a_change_in_a_corner_stays_on_the_screen() {
+        let corner = Rect {
+            x: 2870,
+            y: 1790,
+            width: 10,
+            height: 10,
+        };
+        let (src, dst) = scaled_region(&[corner], (2880, 1800), (1920, 1200), 8).unwrap();
+        assert_eq!((dst.x + dst.width, dst.y + dst.height), (1920, 1200));
+        assert_eq!((src.x + src.width, src.y + src.height), (2880, 1800));
+    }
+
+    /// A large change, or sizes that meet on no small step, are left to
+    /// the whole screen.
+    #[test]
+    fn large_or_awkward_changes_scale_the_whole_screen() {
+        let half = Rect {
+            x: 0,
+            y: 0,
+            width: 2880,
+            height: 1000,
+        };
+        assert!(scaled_region(&[half], (2880, 1800), (1920, 1200), 8).is_none());
+        let small = Rect {
+            x: 10,
+            y: 10,
+            width: 4,
+            height: 4,
+        };
+        assert!(scaled_region(&[small], (2879, 1800), (1920, 1200), 8).is_none());
+        assert!(scaled_region(&[], (2880, 1800), (1920, 1200), 8).is_none());
     }
 }
