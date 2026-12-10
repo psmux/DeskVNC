@@ -301,6 +301,65 @@ pub fn resolve_host_credentials(
     Ok(Some(out))
 }
 
+/// A saved credential read as an SSH login, for a VNC or RDP host whose file
+/// transfer settings name one (issue #135). Not `Debug`, so the secret cannot
+/// reach a log line by accident.
+pub struct CredentialSshLogin {
+    /// The credential's user name; `None` means "the same user as here".
+    pub user: Option<String>,
+    /// Its password, or its key's passphrase. Always `None` for a credential
+    /// kept in a password manager, whose login is read in the shell.
+    pub secret: Option<String>,
+    /// The private key file of an `ssh-key` credential.
+    pub key_path: Option<String>,
+    /// The password manager item it is kept in, if it is.
+    pub vault: Option<VaultRef>,
+}
+
+impl Drop for CredentialSshLogin {
+    fn drop(&mut self) {
+        if let Some(secret) = self.secret.as_mut() {
+            secret.zeroize();
+        }
+    }
+}
+
+/// The saved credential `credential_id` as an SSH login, or `None` when it no
+/// longer exists. Every kind fits an SSH login, which is what a file transfer
+/// is, whatever protocol the host's desktop speaks.
+pub fn credential_ssh_login(
+    store: &Store,
+    creds: &CredentialStore,
+    credential_id: &str,
+) -> Result<Option<CredentialSshLogin>> {
+    let Some(cred) = store.get_credential(credential_id)? else {
+        return Ok(None);
+    };
+    if !cred.fits(ProtocolKind::Ssh) {
+        return Ok(None);
+    }
+    let key_path = match cred.credential_kind() {
+        Some(CredentialKind::SshKey) => filled(&cred.key_path),
+        _ => None,
+    };
+    let secret = if cred.vault.is_none() && cred.has_secret {
+        let mut stored = creds.load(&CredentialProfile::secret_account(&cred.id))?;
+        let secret = stored.as_mut().and_then(|s| s.secret.take());
+        if let Some(mut rest) = stored {
+            rest.zeroize();
+        }
+        secret.filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    Ok(Some(CredentialSshLogin {
+        user: filled(&cred.username),
+        secret,
+        key_path,
+        vault: cred.vault.clone(),
+    }))
+}
+
 /// Saves a credential's row and, when `secret` is given and not empty, its
 /// password or passphrase. An absent secret keeps the stored one, as an
 /// empty password box does in the host editor, except when the kind changed:
@@ -507,6 +566,41 @@ mod tests {
             domain: Some("CORP".into()),
             ..Default::default()
         }
+    }
+
+    /// Issue #135: a VNC host's Files panel can sign in with a saved
+    /// credential, a password one or a key one, whatever the desktop speaks.
+    #[test]
+    fn a_saved_credential_reads_as_an_ssh_login() {
+        let (_dir, store, creds) = stores();
+        let password = test_secret();
+        let saved = save_credential_profile(&store, &creds, &admin(), Some(&password)).unwrap();
+        let login = credential_ssh_login(&store, &creds, &saved.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(login.user.as_deref(), Some("admin"));
+        assert_eq!(login.secret.as_deref(), Some(password.as_str()));
+        assert!(login.key_path.is_none());
+        assert!(login.vault.is_none());
+
+        let key = CredentialProfile {
+            name: "Lab key".into(),
+            kind: CredentialKind::SshKey.as_str().into(),
+            username: Some("ops".into()),
+            key_path: Some(" /keys/id_ed25519 ".into()),
+            ..Default::default()
+        };
+        let key = save_credential_profile(&store, &creds, &key, None).unwrap();
+        let login = credential_ssh_login(&store, &creds, &key.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(login.user.as_deref(), Some("ops"));
+        assert_eq!(login.key_path.as_deref(), Some("/keys/id_ed25519"));
+        assert!(login.secret.is_none());
+
+        assert!(credential_ssh_login(&store, &creds, "gone")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -61,7 +61,8 @@ pub use error::{Error, Result};
 pub use queue::{TransferQueue, MAX_CONCURRENT_TRANSFERS};
 pub use session::{FileWindow, RemoteEntry, SftpSession};
 pub use ssh_transport::{
-    probe_ssh, HostKeyDecision, HostKeyPin, HostKeyStore, HostKeyVerifier, SshTunnel, TunnelStream,
+    probe_ssh, CarrierStream, HostKeyDecision, HostKeyPin, HostKeyStore, HostKeyVerifier,
+    SshTunnel, TunnelStream,
 };
 pub use transfer::{
     eta_secs, ConflictOutcome, ConflictPolicy, Direction, TransferEvent, TransferPlan,

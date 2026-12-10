@@ -142,3 +142,23 @@ export function rdpCredentialPayload(creds: RdpCredentialInput): {
   const forgetPassword = Boolean(creds.forgetPassword) && payload.rdpPassword === undefined;
   return { payload, forgetPassword };
 }
+
+/**
+ * What a host editor save writes for the Files panel's SSH login on a VNC or
+ * RDP host (issue #135), or `null` for nothing. Only filled boxes are sent:
+ * the Rust side merges, so a blank box keeps what is stored. Nothing is sent
+ * while the host has no Files login, nor for any other protocol.
+ */
+export function filesLoginPayload(d: {
+  protocol: ProtocolKind;
+  sshTunnel: { files: unknown } | null;
+  sftpUser: string;
+  sftpPassword: string;
+}): StoredCredentials | null {
+  if (d.protocol !== "vnc" && d.protocol !== "rdp") return null;
+  if (!d.sshTunnel?.files) return null;
+  const payload: StoredCredentials = {};
+  if (d.sftpUser.trim()) payload.sftpUser = d.sftpUser.trim();
+  if (d.sftpPassword) payload.sftpPassword = d.sftpPassword;
+  return Object.keys(payload).length > 0 ? payload : null;
+}

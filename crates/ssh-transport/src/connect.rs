@@ -200,7 +200,7 @@ pub fn check_host_key<'a>(
     Box::pin(async move {
         // Dropping the handle tears the transport down; there is nothing to
         // close politely, the connection never got past the handshake.
-        let _handle = connect_only(cfg, verifier, Keepalive::sidecar()).await?;
+        let _handle = connect_only(cfg, verifier, Keepalive::sidecar(), None).await?;
         Ok(())
     })
 }
@@ -210,17 +210,48 @@ async fn connect_and_authenticate_inner(
     verifier: Arc<dyn HostKeyVerifier + Send + Sync + 'static>,
     keepalive: Keepalive,
 ) -> Result<SshHandle> {
-    let mut ssh = connect_only(cfg, verifier, keepalive).await?;
+    let mut ssh = connect_only(cfg, verifier, keepalive, None).await?;
     authenticate(&mut ssh, cfg).await?;
     Ok(ssh)
 }
 
+/// What a [`CarrierStream`] has to be.
+pub trait CarrierIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static> CarrierIo for T {}
+
+/// A byte stream an SSH connection can run over instead of a socket of its
+/// own: a `direct-tcpip` channel through another SSH server, for a machine
+/// only that server can reach.
+pub type CarrierStream = Box<dyn CarrierIo>;
+
+/// As [`connect_and_authenticate`], over `stream` rather than a socket dialled
+/// here: an SSH login to `cfg.host` carried inside a channel another SSH
+/// server opened (a jump host).
+///
+/// Nothing is relaxed for it. The host key is decided against the pin for
+/// `cfg.host` and `cfg.port`, the machine at the far end, exactly as a direct
+/// connect to it would be, so trusting the jump host says nothing about the
+/// machine behind it.
+pub fn connect_and_authenticate_over<'a>(
+    cfg: &'a SshConfig,
+    verifier: Arc<dyn HostKeyVerifier + Send + Sync + 'static>,
+    stream: CarrierStream,
+) -> BoxFuture<'a, Result<SshHandle>> {
+    Box::pin(async move {
+        let mut ssh = connect_only(cfg, verifier, Keepalive::sidecar(), Some(stream)).await?;
+        authenticate(&mut ssh, cfg).await?;
+        Ok(ssh)
+    })
+}
+
 /// The handshake half of a connect: everything up to and including the host
-/// key decision, with no authentication.
+/// key decision, with no authentication. `over` is a stream to run on instead
+/// of dialling `cfg.host` from here.
 async fn connect_only(
     cfg: &SshConfig,
     verifier: Arc<dyn HostKeyVerifier + Send + Sync + 'static>,
     keepalive: Keepalive,
+    over: Option<CarrierStream>,
 ) -> Result<SshHandle> {
     let decision = Arc::new(Mutex::new(None));
     let handler = ClientHandler {
@@ -248,8 +279,14 @@ async fn connect_only(
         ..Default::default()
     });
 
-    let connecting =
-        russh::client::connect(ssh_config, (resolver_host(&cfg.host), cfg.port), handler);
+    let connecting: BoxFuture<'_, std::result::Result<SshHandle, russh::Error>> = match over {
+        Some(stream) => Box::pin(russh::client::connect_stream(ssh_config, stream, handler)),
+        None => Box::pin(russh::client::connect(
+            ssh_config,
+            (resolver_host(&cfg.host), cfg.port),
+            handler,
+        )),
+    };
     let ssh = match tokio::time::timeout(cfg.connect_timeout(), connecting).await {
         Err(_) => return Err(Error::Timeout),
         Ok(Ok(handle)) => handle,

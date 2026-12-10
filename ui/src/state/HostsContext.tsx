@@ -26,6 +26,9 @@ import {
   type ThumbnailUpdate,
 } from "../lib/mock";
 
+/** Sent by the shell after it changes a saved host (see files.rs). */
+const HOSTS_CHANGED_EVENT = "deskvnc://hosts-changed";
+
 /**
  * Broadcast by the shell after `capture_thumbnail` writes a PNG (see
  * `src-tauri/src/thumbnail.rs`). The session that captured it lives in a
@@ -255,6 +258,21 @@ export function HostsProvider({ children }: { children: ReactNode }): ReactNode 
     const onUnlocked = (): void => void refresh();
     window.addEventListener(CREDENTIALS_UNLOCKED, onUnlocked);
     return () => window.removeEventListener(CREDENTIALS_UNLOCKED, onUnlocked);
+  }, [refresh]);
+
+  // The shell changed a host itself (the Files panel keeping a typed login),
+  // so the rows here are stale; a save from them would undo that change.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void safeListen<unknown>(HOSTS_CHANGED_EVENT, () => void refresh()).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, [refresh]);
 
   useEffect(() => {

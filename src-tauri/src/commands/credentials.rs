@@ -124,6 +124,8 @@ pub struct SavedUserNames {
     pub rdp_user: Option<String>,
     pub rdp_domain: Option<String>,
     pub ssh_user: Option<String>,
+    /// The SSH account a VNC or RDP host's Files panel signs in as (#135).
+    pub sftp_user: Option<String>,
     /// The RDP password saved is the explicit blank of issue #124, so the
     /// editor can show its "this account has no password" box ticked. A
     /// choice the person made, not a secret: the blank is the absence of one.
@@ -137,6 +139,7 @@ impl From<&StoredCredentials> for SavedUserNames {
             rdp_user: c.rdp_user.clone(),
             rdp_domain: c.rdp_domain.clone(),
             ssh_user: c.ssh_user.clone(),
+            sftp_user: c.sftp_user.clone(),
             rdp_blank_password: c.rdp_password.as_deref() == Some(""),
         }
     }
@@ -182,6 +185,8 @@ fn merge_dialog_write(creds: StoredCredentials, existing: StoredCredentials) -> 
         ssh_user: creds.ssh_user.or(existing.ssh_user),
         ssh_password: creds.ssh_password.or(existing.ssh_password),
         rdg_password: creds.rdg_password.or(existing.rdg_password),
+        sftp_user: creds.sftp_user.or(existing.sftp_user),
+        sftp_password: creds.sftp_password.or(existing.sftp_password),
         // Only a saved credential's own entry has one, and this writes a
         // host's: whatever the webview sent here is dropped.
         secret: None,
@@ -412,7 +417,7 @@ mod tests {
         let json = serde_json::to_string(&names).unwrap();
         assert_eq!(
             json,
-            r#"{"vncUser":"alice","rdpUser":"bob","rdpDomain":"CORP","sshUser":null,"rdpBlankPassword":false}"#
+            r#"{"vncUser":"alice","rdpUser":"bob","rdpDomain":"CORP","sshUser":null,"sftpUser":null,"rdpBlankPassword":false}"#
         );
     }
 

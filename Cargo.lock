@@ -2289,6 +2289,7 @@ dependencies = [
  "vnc-input-capture",
  "vnc-store",
  "vnc-transport",
+ "zeroize",
 ]
 
 [[package]]

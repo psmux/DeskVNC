@@ -20,7 +20,7 @@ import { serializeRdpSettings } from "../lib/rdp";
 import { discoveredEndpoint } from "../lib/address";
 import { serializeSshSettings } from "../lib/ssh";
 import { loadSshDefaults } from "../lib/sshDefaults";
-import { vncCredentialPayload, vncTakesUsername } from "../lib/hostDraft";
+import { filesLoginPayload, vncCredentialPayload, vncTakesUsername } from "../lib/hostDraft";
 import {
   hostMac,
   hostProtocol,
@@ -1028,6 +1028,11 @@ export function Library({
           await savePassword(id, draft.password);
         }
         if (draft.sshPassphrase) await saveSshPassphrase(id, draft.sshPassphrase);
+        // The Files panel's SSH login on a desktop host (issue #135). Its own
+        // pair, so it never counts as the desktop's password; blank keeps
+        // what is stored, as every other box here does.
+        const filesPayload = filesLoginPayload(draft);
+        if (filesPayload) await saveCredentials(id, filesPayload);
         } catch (err) {
           credentialError = err;
         }

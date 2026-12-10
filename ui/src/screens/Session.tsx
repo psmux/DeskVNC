@@ -42,7 +42,7 @@ import { EDIT_HOST_EVENT } from "../lib/editHost";
 import { Dialog, escapeIsForModal } from "../components/primitives";
 import { detectMonitors, type MonitorRect } from "../render/seams";
 import type { QualityPreset, ScalingMode, SessionState, SshTunnelSettings } from "../lib/types";
-import { parseSshTunnel, sideChannelLogin } from "../lib/types";
+import { filesLogin, parseSshTunnel, sideChannelLogin } from "../lib/types";
 import {
   buildDisplayOptions,
   displayLabel,
@@ -1495,19 +1495,32 @@ function SessionView({
     () => (tunnel === undefined ? null : sideChannelLogin(params.address ?? "", tunnel)),
     [params.address, tunnel],
   );
+  // The Files panel's own target (issue #135): the host's saved Files login
+  // port, and whether its tunnel's gateway carries the transfer.
+  const filesTarget = useMemo(
+    () => (tunnel === undefined ? null : filesLogin(params.address ?? "", tunnel)),
+    [params.address, tunnel],
+  );
 
   // Capability probe (PRD/08 §2.1), quiet: a closed port is the normal case
   // for a Windows box without OpenSSH Server, not an error worth a toast.
+  // A host behind its tunnel's gateway cannot be probed from here; the
+  // session itself just came through that gateway, so the panel is offered
+  // and says plainly if SSH is not there.
   useEffect(() => {
-    if (!login?.host || session.state.state !== "connected") return;
+    if (!filesTarget?.host || session.state.state !== "connected") return;
+    if (filesTarget.viaGateway) {
+      setSshAvailable(true);
+      return;
+    }
     let cancelled = false;
-    void filesProbe(login.host, login.port).then((ok) => {
+    void filesProbe(filesTarget.host, filesTarget.port).then((ok) => {
       if (!cancelled) setSshAvailable(ok);
     });
     return () => {
       cancelled = true;
     };
-  }, [login, session.state.state]);
+  }, [filesTarget, session.state.state]);
 
   /** Where a drop lands: whatever the remote pane shows, else the remote home. */
   const dropDir = useCallback((): string => {
@@ -1520,19 +1533,19 @@ function SessionView({
   /** Open the sidecar on demand; safe to call repeatedly. */
   const ensureFilesConnected = useCallback((): void => {
     const api = filesRef.current;
-    if (!login?.host) return;
+    if (!filesTarget?.host) return;
     if (api.conn.state !== "idle" && api.conn.state !== "error") return;
     void api.connect({
-      host: login.host,
-      port: login.port,
+      host: filesTarget.host,
+      port: filesTarget.port,
       // Empty means "the same user as here"; Rust fills it in and loads any
       // stored passphrase from the keychain. Secrets never travel through JS.
-      username: login.username,
-      auth: login.auth,
-      keyPath: login.keyPath,
+      username: filesTarget.username,
+      auth: filesTarget.auth,
+      keyPath: filesTarget.keyPath,
       profileId: params.profileId,
     });
-  }, [login, params.profileId]);
+  }, [filesTarget, params.profileId]);
 
   useEffect(() => {
     if (filesOpen) ensureFilesConnected();

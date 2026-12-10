@@ -78,6 +78,15 @@ export type FilesConnState =
   | { state: "connected"; host: string; username: string; home: string }
   | { state: "host-key-prompt"; host: string; port: number; keyType: string; fingerprint: string }
   | { state: "host-key-changed"; host: string; port: number; expected: string; actual: string }
+  | {
+      state: "login-needed";
+      host: string;
+      port: number;
+      username: string;
+      reason: "none-saved" | "refused";
+      detail: string;
+      canRemember: boolean;
+    }
   | { state: "error"; message: string };
 
 export interface FilesApi {
@@ -90,6 +99,12 @@ export interface FilesApi {
   connect: (config: FilesConnectConfig, acceptHostKey?: string) => Promise<void>;
   /** Re-run the last connect, pinning the fingerprint the user just accepted. */
   acceptHostKey: (fingerprint: string) => void;
+  /**
+   * Answer a `login-needed` state with a typed login (issue #135). `saveAs`
+   * is the name of the saved credential to keep it as, or null to keep
+   * nothing.
+   */
+  signIn: (username: string, password: string, saveAs: string | null) => void;
   disconnect: () => void;
   navigate: (pane: Pane, path: string) => void;
   goUp: (pane: Pane) => void;
@@ -180,6 +195,61 @@ const toPaneEntry = (e: RemoteEntry | LocalEntry): PaneEntry => ({
   modified: e.modified,
   isSymlink: e.isSymlink,
 });
+
+/**
+ * The panel state for a `files_connect` outcome other than "connected",
+ * which also loads the remote listing. Exported for tests.
+ */
+export function connStateFor(
+  outcome: Exclude<FilesConnectOutcome, { status: "connected" }>,
+): FilesConnState {
+  switch (outcome.status) {
+    case "host-key-prompt":
+      return {
+        state: "host-key-prompt",
+        host: outcome.host,
+        port: outcome.port,
+        keyType: outcome.keyType,
+        fingerprint: outcome.fingerprint,
+      };
+    case "host-key-changed":
+      return {
+        state: "host-key-changed",
+        host: outcome.host,
+        port: outcome.port,
+        expected: outcome.expected,
+        actual: outcome.actual,
+      };
+    case "login-needed":
+      return {
+        state: "login-needed",
+        host: outcome.host,
+        port: outcome.port,
+        username: outcome.username,
+        reason: outcome.reason,
+        detail: outcome.detail,
+        canRemember: outcome.canRemember,
+      };
+  }
+}
+
+/**
+ * The connect to send for a typed login: the last one, with the user name
+ * and password from the form, and the name to save it under as a saved
+ * credential when one is given. Exported for tests.
+ */
+export function withTypedLogin(
+  config: FilesConnectConfig,
+  username: string,
+  password: string,
+  saveAs: string | null,
+): FilesConnectConfig {
+  const name = saveAs?.trim() ?? "";
+  const next: FilesConnectConfig = { ...config, username: username.trim(), password, remember: Boolean(name) };
+  if (name) next.rememberName = name;
+  else delete next.rememberName;
+  return next;
+}
 
 export function useFiles(sessionId: string, enabled: boolean): FilesApi {
   const [conn, setConn] = useState<FilesConnState>({ state: "idle" });
@@ -283,25 +353,20 @@ export function useFiles(sessionId: string, enabled: boolean): FilesApi {
               username: outcome.username,
               home: outcome.home,
             });
+            // A typed password is only needed to finish this connect (a host
+            // key prompt retries it verbatim); it does not linger here.
+            if (lastConfig.current?.password) {
+              lastConfig.current = {
+                ...lastConfig.current,
+                password: undefined,
+                remember: false,
+                rememberName: undefined,
+              };
+            }
             await loadRemote(config.defaultRemoteDir || outcome.home);
             break;
-          case "host-key-prompt":
-            setConn({
-              state: "host-key-prompt",
-              host: outcome.host,
-              port: outcome.port,
-              keyType: outcome.keyType,
-              fingerprint: outcome.fingerprint,
-            });
-            break;
-          case "host-key-changed":
-            setConn({
-              state: "host-key-changed",
-              host: outcome.host,
-              port: outcome.port,
-              expected: outcome.expected,
-              actual: outcome.actual,
-            });
+          default:
+            setConn(connStateFor(outcome));
             break;
         }
       } catch (err) {
@@ -315,6 +380,14 @@ export function useFiles(sessionId: string, enabled: boolean): FilesApi {
     (fingerprint: string): void => {
       const config = lastConfig.current;
       if (config) void connect(config, fingerprint);
+    },
+    [connect],
+  );
+
+  const signIn = useCallback(
+    (username: string, password: string, saveAs: string | null): void => {
+      const config = lastConfig.current;
+      if (config) void connect(withTypedLogin(config, username, password, saveAs));
     },
     [connect],
   );
@@ -491,6 +564,7 @@ export function useFiles(sessionId: string, enabled: boolean): FilesApi {
     active,
     connect,
     acceptHostKey,
+    signIn,
     disconnect,
     navigate,
     goUp,

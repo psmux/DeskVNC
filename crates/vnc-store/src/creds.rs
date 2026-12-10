@@ -551,6 +551,8 @@ pub fn overlay(base: Option<StoredCredentials>, top: &StoredCredentials) -> Stor
     pick(&mut out.ssh_user, &top.ssh_user);
     pick(&mut out.ssh_password, &top.ssh_password);
     pick(&mut out.rdg_password, &top.rdg_password);
+    pick(&mut out.sftp_user, &top.sftp_user);
+    pick(&mut out.sftp_password, &top.sftp_password);
     out
 }
 
@@ -932,6 +934,8 @@ mod tests {
             ssh_user: None,
             ssh_password: None,
             rdg_password: None,
+            sftp_user: None,
+            sftp_password: None,
             secret: None,
         }
     }
