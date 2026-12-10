@@ -224,8 +224,10 @@ pub enum ConnectOutcome {
         reason: LoginReason,
         /// What the server or the agent said, for the line under the form.
         detail: String,
-        /// The connect names a saved host at its own address, so "Remember"
-        /// has somewhere to save to.
+        /// The connect names a saved host at its own address, so a typed
+        /// login can be saved for it. False when the host's Files login is
+        /// a saved credential kept in a password manager, which a typed
+        /// password must not replace.
         can_remember: bool,
     },
 }
@@ -321,6 +323,11 @@ pub struct FilesConnectRequest {
     /// for a saved VNC or RDP host dialled at its own address and SSH port.
     #[serde(default)]
     pub remember: bool,
+    /// With `remember`: save the login as a saved credential of this name
+    /// (issue #135) and point the host's Files login at it. Blank or absent
+    /// keeps it on the host alone, which is what an older webview asks for.
+    #[serde(default)]
+    pub remember_name: Option<String>,
 }
 
 fn default_port() -> u16 {
@@ -393,6 +400,12 @@ pub async fn files_connect(
         route => (saved, route),
     };
     let profile_id = saved.as_ref().map(|p| p.id.clone());
+    // A typed login may be saved for the host, except over a saved
+    // credential kept in a password manager: that link stays as it is.
+    let can_remember = match route.as_ref() {
+        Some(route) => !files_login_in_vault(&app, route).await,
+        None => false,
+    };
 
     let plan = match plan_login(&app, &asker, &config, saved.as_ref(), route.as_ref()).await? {
         Planned::Ready(plan) => plan,
@@ -403,7 +416,7 @@ pub async fn files_connect(
                 username,
                 reason: LoginReason::NoneSaved,
                 detail: String::new(),
-                can_remember: route.is_some(),
+                can_remember,
             })
         }
     };
@@ -535,7 +548,7 @@ pub async fn files_connect(
                 },
                 reason: plan.source.reason(),
                 detail: e.to_string(),
-                can_remember: route.is_some(),
+                can_remember,
             })
         }
         Err(e) => {
@@ -553,12 +566,17 @@ pub async fn files_connect(
     state.persist_pins();
 
     // A typed login that worked, for a host that may keep it.
-    if plan.source == LoginSource::Typed && config.remember {
+    if plan.source == LoginSource::Typed && config.remember && can_remember {
         if let (Some(profile), Some(password)) = (saved.as_ref(), config.password.as_ref()) {
-            if route.is_some() {
-                remember_files_login(&app, profile, config.username.trim(), password.expose())
-                    .await;
-            }
+            let name = non_blank(config.remember_name.clone());
+            remember_files_login(
+                &app,
+                profile,
+                config.username.trim(),
+                password.expose(),
+                name.as_deref(),
+            )
+            .await;
         }
     }
 
@@ -913,15 +931,41 @@ async fn files_login_plan(
     })
 }
 
-/// Save a Files login the person typed and ticked "Remember" for: the user
-/// name and password under the host's own id, and the host's file transfer
-/// settings switched to that password. A failure is logged and not returned:
-/// the transfer is already open, and the panel asks again next time.
+/// Whether the host's Files login names a saved credential kept in a password
+/// manager. A store that cannot be read says no, which only offers the save.
+async fn files_login_in_vault(app: &AppHandle, route: &FilesRoute) -> bool {
+    let Some(id) = route
+        .login
+        .as_ref()
+        .and_then(|l| l.credential_id.clone())
+        .filter(|id| !id.is_empty())
+    else {
+        return false;
+    };
+    let Some(state) = app.try_state::<crate::state::AppState>() else {
+        return false;
+    };
+    let store = state.store.clone();
+    super::blocking(move || store.get_credential(&id))
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|c| c.vault.is_some())
+}
+
+/// Save a Files login the person typed and chose to keep. With a `name`, as
+/// a saved credential of that name that the host's Files login then names
+/// (see [`save_login_as_credential`]). Without one, as an older webview
+/// asks: the user name and password under the host's own id, and the host's
+/// file transfer settings switched to that password. A failure is logged and
+/// not returned: the transfer is already open, and the panel asks again next
+/// time.
 async fn remember_files_login(
     app: &AppHandle,
     profile: &vnc_store::HostProfile,
     user: &str,
     password: &str,
+    name: Option<&str>,
 ) {
     let Some(state) = app.try_state::<crate::state::AppState>() else {
         return;
@@ -931,6 +975,28 @@ async fn remember_files_login(
     let host_id = profile.id.clone();
     let user = non_blank(Some(user.to_string()));
     let mut password = password.to_string();
+    if let Some(name) = name {
+        let name = name.to_string();
+        let made = super::blocking(move || {
+            let made =
+                save_login_as_credential(&store, &credentials, &host_id, &name, user, &password);
+            password.zeroize();
+            made
+        })
+        .await;
+        match made {
+            Ok(cred) => tracing::info!(
+                host = %profile.id,
+                credential = %cred.id,
+                "saved the file transfer login as a saved credential"
+            ),
+            Err(e) => tracing::warn!(
+                host = %profile.id,
+                "could not save the file transfer login as a saved credential: {e}"
+            ),
+        }
+        return;
+    }
     let saved = super::blocking(move || {
         let mut entry = credentials
             .load(&host_id)
@@ -944,7 +1010,7 @@ async fn remember_files_login(
         written?;
         // Re-read, so a change saved in the editor meanwhile is kept.
         if let Some(mut host) = store.get_host(&host_id)? {
-            host.ssh_tunnel = Some(remembered_tunnel_blob(host.ssh_tunnel.as_deref()));
+            host.ssh_tunnel = Some(remembered_tunnel_blob(host.ssh_tunnel.as_deref(), None));
             store.save_host(&host)?;
         }
         Ok::<(), vnc_store::Error>(())
@@ -956,11 +1022,51 @@ async fn remember_files_login(
     }
 }
 
-/// The tunnel blob with its Files login set to "the saved password": the
-/// rest of the blob, and the login's port, as they were. A blob that is not
-/// a JSON object is replaced by one holding only the login, which is what a
-/// host with no tunnel settings at all gets.
-fn remembered_tunnel_blob(raw: Option<&str>) -> String {
+/// A typed Files login made into a password credential named `name`, and the
+/// host's Files login pointed at it (issue #135). The credential is written
+/// by the same function as one made in Preferences, so its password goes to
+/// the keychain or the encrypted file like any other. While the encrypted
+/// file is locked the row is saved and the password waits for the unlock;
+/// the host is linked all the same. The host's own `sftpUser` and
+/// `sftpPassword` are left alone: the link is what is read from now on.
+fn save_login_as_credential(
+    store: &vnc_store::Store,
+    creds: &vnc_store::CredentialStore,
+    host_id: &str,
+    name: &str,
+    user: Option<String>,
+    password: &str,
+) -> Result<vnc_store::CredentialProfile, vnc_store::Error> {
+    let profile = vnc_store::CredentialProfile {
+        name: name.trim().to_string(),
+        kind: vnc_store::CredentialKind::Password.as_str().to_string(),
+        username: user,
+        ..Default::default()
+    };
+    let saved = match vnc_store::save_credential_profile(store, creds, &profile, Some(password))
+    {
+        Ok(saved) => saved,
+        Err(vnc_store::Error::Locked) => store
+            .get_credential(&profile.id)?
+            .ok_or(vnc_store::Error::Locked)?,
+        Err(e) => return Err(e),
+    };
+    if let Some(mut host) = store.get_host(host_id)? {
+        host.ssh_tunnel = Some(remembered_tunnel_blob(
+            host.ssh_tunnel.as_deref(),
+            Some(&saved.id),
+        ));
+        store.save_host(&host)?;
+    }
+    Ok(saved)
+}
+
+/// The tunnel blob with its Files login set to "the saved password", or to
+/// the saved credential `credential_id` names: the rest of the blob, and the
+/// login's port, as they were. A blob that is not a JSON object is replaced
+/// by one holding only the login, which is what a host with no tunnel
+/// settings at all gets.
+fn remembered_tunnel_blob(raw: Option<&str>, credential_id: Option<&str>) -> String {
     let mut blob = raw
         .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
         .filter(|v| v.is_object())
@@ -974,7 +1080,7 @@ fn remembered_tunnel_blob(raw: Option<&str>) -> String {
         "port": port,
         "auth": "password",
         "keyPath": null,
-        "credentialId": null,
+        "credentialId": credential_id,
     });
     blob.to_string()
 }
@@ -2300,10 +2406,13 @@ mod tests {
 
     #[test]
     fn remembering_a_login_keeps_the_tunnel_and_the_port() {
-        let blob = remembered_tunnel_blob(Some(
-            r#"{"enabled":true,"host":"gate.example.com","port":2222,"user":"jump","auth":"agent",
+        let blob = remembered_tunnel_blob(
+            Some(
+                r#"{"enabled":true,"host":"gate.example.com","port":2222,"user":"jump","auth":"agent",
                 "files":{"port":2022,"auth":"agent","credentialId":"c1"}}"#,
-        ));
+            ),
+            None,
+        );
         let tunnel = crate::tunnel::SshTunnelSettings::parse(&blob)
             .unwrap()
             .unwrap();
@@ -2322,7 +2431,7 @@ mod tests {
         );
 
         // A host with no tunnel settings gets a login and no tunnel.
-        let blob = remembered_tunnel_blob(None);
+        let blob = remembered_tunnel_blob(None, None);
         let tunnel = crate::tunnel::SshTunnelSettings::parse(&blob)
             .unwrap()
             .unwrap();
@@ -2331,7 +2440,130 @@ mod tests {
             tunnel.files_login().map(|l| (l.port, l.auth)),
             Some((None, FilesAuth::Password))
         );
-        assert_eq!(remembered_tunnel_blob(Some("[1,2]")), blob);
+        assert_eq!(remembered_tunnel_blob(Some("[1,2]"), None), blob);
+    }
+
+    /// A store and an unlocked encrypted file in a throwaway directory.
+    fn stores() -> (
+        tempfile::TempDir,
+        vnc_store::Store,
+        vnc_store::CredentialStore,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = vnc_store::Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let creds = vnc_store::CredentialStore::new_with_file_backend(dir.path().to_path_buf());
+        creds.unlock(&uuid::Uuid::new_v4().to_string()).unwrap();
+        (dir, store, creds)
+    }
+
+    /// A VNC host behind a tunnel, whose Files login is a password on 2022.
+    fn tunnelled_vnc_host(store: &vnc_store::Store) -> vnc_store::HostProfile {
+        let mut h = host("vnc", None);
+        h.friendly_name = "Box".into();
+        h.address = "192.0.2.41".into();
+        h.ssh_tunnel = Some(
+            r#"{"enabled":true,"host":"gate.example.com","port":2222,"user":"jump","auth":"agent",
+                "files":{"port":2022,"auth":"password"}}"#
+                .into(),
+        );
+        store.save_host(&h).unwrap();
+        h
+    }
+
+    fn files_login_of(store: &vnc_store::Store, id: &str) -> crate::tunnel::FilesLogin {
+        let host = store.get_host(id).unwrap().unwrap();
+        crate::tunnel::SshTunnelSettings::parse(host.ssh_tunnel.as_deref().unwrap())
+            .unwrap()
+            .unwrap()
+            .files_login()
+            .unwrap()
+    }
+
+    /// Issue #135: "Save as a saved credential" in the Files panel makes a
+    /// named password credential from the typed login, and the host's Files
+    /// login names it, keeping its port and the tunnel.
+    #[test]
+    fn a_typed_login_saved_by_name_becomes_a_saved_credential() {
+        let (_dir, store, creds) = stores();
+        let h = tunnelled_vnc_host(&store);
+        let password = uuid::Uuid::new_v4().to_string();
+        let made = save_login_as_credential(
+            &store,
+            &creds,
+            &h.id,
+            " ops@192.0.2.41 ",
+            Some("ops".into()),
+            &password,
+        )
+        .unwrap();
+        assert_eq!(made.name, "ops@192.0.2.41");
+        assert_eq!(made.kind, "password");
+        assert_eq!(made.username.as_deref(), Some("ops"));
+        assert!(made.has_secret);
+        assert!(made.vault.is_none());
+        assert_eq!(store.list_credentials().unwrap().len(), 1);
+
+        // The password is the credential's, read back the way a connect does.
+        let login = vnc_store::credential_ssh_login(&store, &creds, &made.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(login.user.as_deref(), Some("ops"));
+        assert_eq!(login.secret.as_deref(), Some(password.as_str()));
+        assert!(login.key_path.is_none());
+
+        // Nothing is written under the host's own id.
+        assert!(creds.load(&h.id).unwrap().is_none());
+
+        assert_eq!(
+            files_login_of(&store, &h.id),
+            crate::tunnel::FilesLogin {
+                port: Some(2022),
+                auth: FilesAuth::Password,
+                key_path: None,
+                credential_id: Some(made.id.clone()),
+            }
+        );
+        let host = store.get_host(&h.id).unwrap().unwrap();
+        let tunnel = crate::tunnel::SshTunnelSettings::parse(host.ssh_tunnel.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(tunnel.enabled);
+        assert_eq!(tunnel.host, "gate.example.com");
+        assert_eq!(tunnel.port, 2222);
+    }
+
+    /// While the encrypted file is locked the credential row is still saved
+    /// and the host still linked; the password waits for the unlock.
+    #[test]
+    fn a_login_saved_by_name_while_locked_still_links_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = vnc_store::Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let creds = vnc_store::CredentialStore::new_with_file_backend(dir.path().to_path_buf());
+        assert!(creds.is_locked());
+        let h = tunnelled_vnc_host(&store);
+        let made = save_login_as_credential(
+            &store,
+            &creds,
+            &h.id,
+            "ops@192.0.2.41",
+            None,
+            &uuid::Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+        assert_eq!(store.list_credentials().unwrap().len(), 1);
+        assert_eq!(files_login_of(&store, &h.id).credential_id, Some(made.id));
+    }
+
+    #[test]
+    fn a_remember_name_is_optional_in_the_request() {
+        let request: FilesConnectRequest = serde_json::from_str(
+            r#"{ "host": "192.0.2.5", "username": "ops", "remember": true, "rememberName": "ops@192.0.2.5" }"#,
+        )
+        .unwrap();
+        assert_eq!(request.remember_name.as_deref(), Some("ops@192.0.2.5"));
+        let request: FilesConnectRequest =
+            serde_json::from_str(r#"{ "host": "192.0.2.5", "username": "ops" }"#).unwrap();
+        assert!(request.remember_name.is_none());
     }
 
     #[test]
