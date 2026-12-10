@@ -2,9 +2,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod access_ui;
 mod attention;
 mod codes;
 mod copy;
+mod handover;
 mod install;
 mod journal;
 mod launcher;
@@ -14,6 +16,7 @@ mod network;
 mod seat;
 #[cfg(target_os = "linux")]
 mod service;
+mod setup;
 mod theme;
 mod tray;
 mod unattended;
@@ -213,6 +216,24 @@ fn other_mode(args: &[String]) -> Option<i32> {
         let result = login::service();
         #[cfg(not(windows))]
         let result = Ok(());
+        result
+    } else if cfg!(windows)
+        && let Some(at) = args.iter().position(|a| a == "--setup")
+    {
+        // The one elevated step of setting up unattended access: the
+        // person's data folder, then the plan, hex encoded.
+        #[cfg(windows)]
+        let result = match (args.get(at + 1), args.get(at + 2)) {
+            (Some(owner), Some(plan)) => {
+                setup::Plan::decode(plan).and_then(|plan| setup::apply(owner, &plan))
+            }
+            _ => Err(anyhow::anyhow!("Usage: --setup <local app data> <plan>")),
+        };
+        #[cfg(not(windows))]
+        let result = {
+            let _ = at;
+            Ok(())
+        };
         result
     } else if let Some(owner) = after("--install-service") {
         #[cfg(windows)]
@@ -1575,6 +1596,7 @@ impl App {
         self.move_banner(ui);
         self.unattended.login_notice(ui);
         self.unattended.banner(ui);
+        self.unattended.sign_in_screen_banner(ui);
         self.unattended.prompt(ui.ctx(), self.input_permission);
         if self.connected && self.hosting {
             self.sharing(ui);

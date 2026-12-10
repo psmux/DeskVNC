@@ -265,6 +265,12 @@ pub struct SystemTools {
     /// A helper who connects with the unattended password.
     #[serde(default)]
     pub password: bool,
+    /// The service starts the app in the tray with the person's full
+    /// administrator token at every sign in, with no prompt, because the
+    /// person allowed helpers to control windows that run as administrator.
+    /// Kept here, beside the other choices only an administrator makes.
+    #[serde(default)]
+    pub start_elevated: bool,
 }
 
 impl SystemTools {
@@ -379,10 +385,24 @@ mod tests {
     fn a_connection_never_gets_more_than_the_computer_allows() {
         let mut computer = Permissions::select_all();
         computer.clipboard = false;
-        let got = effective(Permissions::select_all(), computer, true, true, false, false);
+        let got = effective(
+            Permissions::select_all(),
+            computer,
+            true,
+            true,
+            false,
+            false,
+        );
         assert!(!got.clipboard && got.tools && got.control);
         // Nor more than the helper said it can do.
-        let got = effective(Permissions::select_all(), Permissions::select_all(), false, false, false, false);
+        let got = effective(
+            Permissions::select_all(),
+            Permissions::select_all(),
+            false,
+            false,
+            false,
+            false,
+        );
         assert!(!got.tools && !got.clipboard);
     }
 
@@ -424,7 +444,10 @@ mod tests {
         file.set(Some("ab12"), false);
         assert!(file.helpers.is_empty());
 
-        assert_eq!(SystemTools::parse_change("password", "on"), Some((None, true)));
+        assert_eq!(
+            SystemTools::parse_change("password", "on"),
+            Some((None, true))
+        );
         assert_eq!(
             SystemTools::parse_change("AB12", "off"),
             Some((Some("ab12".into()), false))

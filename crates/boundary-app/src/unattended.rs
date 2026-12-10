@@ -10,6 +10,7 @@
 use anyhow::{Context, Result};
 use boundary_session::{
     Approval, Session,
+    permissions::Permissions,
     unattended::{self, Access, Asked, Listener, MIN_PASSWORD, Notice},
 };
 use eframe::egui;
@@ -21,6 +22,10 @@ use crate::theme;
 /// computer can see it and end it.
 pub struct Active {
     pub name: String,
+    /// Their key.
+    pub peer: String,
+    /// Let in by the unattended password.
+    pub by_password: bool,
     pub control: bool,
     /// Whether their tools may run commands and copy files.
     pub tools: bool,
@@ -88,6 +93,38 @@ pub struct Unattended {
     ctx: egui::Context,
     /// The Copy button on this computer's ID.
     copier: crate::copy::Copier,
+    /// What is in place: the service, the firewall, the administrator's
+    /// choices and this process's rights. Read when the screen opens.
+    status: crate::setup::Status,
+    status_read: bool,
+    /// The one elevated step, while Windows asks.
+    setup_change: Option<std::sync::mpsc::Receiver<Result<()>>>,
+    /// Running commands as the system account, waiting for the second
+    /// question: the helper's key (`None` for the password) and a name.
+    system_question: Option<(Option<String>, String)>,
+    /// The password's list, while it is being chosen.
+    password_list: Option<Permissions>,
+    /// The person answered the notice offering the password's new list.
+    password_notice_dismissed: bool,
+    /// Helpers the copy at the sign in screen is serving now, by key and
+    /// name, while it still holds this computer's ID.
+    pub login_sessions: Vec<(String, String)>,
+    /// The last lines of what helpers' tools ran as the system account.
+    pub system_commands: Vec<String>,
+}
+
+/// The empty file that remembers the notice about the password's list was
+/// answered.
+const PASSWORD_NOTICE: &str = "password-list-notice-dismissed";
+/// The time, in seconds, of the last pairing from the sign in screen that
+/// this app saved.
+const PAIRINGS_MERGED: &str = "sign-in-screen-pairings-merged";
+
+/// A file beside the machine ID.
+fn data_file(name: &str) -> Option<PathBuf> {
+    boundary_provision::platform::data_dir()
+        .ok()
+        .map(|dir| dir.join(name))
 }
 
 impl Unattended {
@@ -121,6 +158,14 @@ impl Unattended {
             checked: std::time::Instant::now(),
             ctx: ctx.clone(),
             copier: crate::copy::Copier::default(),
+            status: crate::setup::Status::default(),
+            status_read: false,
+            setup_change: None,
+            system_question: None,
+            password_list: None,
+            password_notice_dismissed: data_file(PASSWORD_NOTICE).is_some_and(|p| p.exists()),
+            login_sessions: Vec::new(),
+            system_commands: Vec::new(),
         };
         // Rewrite an existing sign in entry, so one written by an older copy
         // picks up what this one adds (a restart after a crash on macOS) and
@@ -190,6 +235,12 @@ impl Unattended {
                 self.handed_over = false;
             }
             Ok(None) => {
+                // Tell the copy at the sign in screen this app is here and
+                // waiting, so it hands the ID over as soon as nobody is
+                // connected to it (see handover.rs).
+                if let Some(path) = data_file(crate::handover::WANTED) {
+                    let _ = std::fs::write(path, crate::handover::now_ms().to_string());
+                }
                 if !self.handed_over {
                     self.say("DeskVNC, or the copy at the sign in or lock screen, is answering unattended connections for this computer. This app takes over when it stops");
                 }
@@ -310,6 +361,7 @@ impl Unattended {
     /// somebody at this computer has to answer, so the window should show.
     pub fn poll(&mut self) -> bool {
         self.hand_over();
+        self.read_sign_in_screen();
         let mut arrived = false;
         let mut finished = None;
         if let Some(listener) = self.listener.as_mut() {
@@ -329,7 +381,9 @@ impl Unattended {
                     }
                     Notice::Connected {
                         name,
+                        peer,
                         control,
+                        by_password,
                         session,
                         ..
                     } => {
@@ -341,6 +395,8 @@ impl Unattended {
                         }
                         self.active.push(Active {
                             name,
+                            peer,
+                            by_password,
                             control,
                             tools: session.tools_allowed(),
                             clipboard: session.clipboard_read_allowed(),
@@ -370,7 +426,10 @@ impl Unattended {
                         arrived = true;
                     }
                     Notice::Paired { name, .. } => {
-                        log(&self.access_path, &format!("paired {name} after the password"));
+                        log(
+                            &self.access_path,
+                            &format!("paired {name} after the password"),
+                        );
                         if let Ok(access) = Access::load(&self.access_path) {
                             self.access = access;
                         }
@@ -666,6 +725,8 @@ impl Unattended {
     /// The Unattended access settings, drawn inside a card on the Settings
     /// page.
     pub fn settings(&mut self, ui: &mut egui::Ui) {
+        self.poll_setup_change(ui.ctx());
+        self.poll_login_change(ui.ctx());
         theme::muted(
             ui,
             "Let people you trust connect to this computer when nobody is here to approve. Off unless you switch it on.",
@@ -680,7 +741,8 @@ impl Unattended {
             if self.save() {
                 if enabled {
                     self.start();
-                    self.reachable_before_sign_in();
+                    // Everything that needs an administrator, in one step.
+                    self.set_up(None);
                 } else {
                     self.halt();
                     self.say("Unattended access is off. Nobody can connect without your approval");
@@ -726,46 +788,362 @@ impl Unattended {
                 Err(error) => self.fail(format!("{error:#}")),
             }
         }
-        if crate::login::SUPPORTED && self.access.enabled {
-            self.login_setting(ui);
+        if self.access.enabled {
+            ui.add_space(10.0);
+            self.computer_permissions(ui);
         }
         ui.add_space(10.0);
+        self.paired_helpers(ui);
+        ui.add_space(10.0);
+        self.password_settings(ui);
+        self.confirm_system_tools(ui.ctx());
+        if !self.message.is_empty() {
+            ui.colored_label(
+                if self.error {
+                    theme::pal(ui.ctx()).danger
+                } else {
+                    theme::pal(ui.ctx()).success
+                },
+                &self.message,
+            );
+        }
+    }
+
+    /// What this computer allows any helper, what is in place for it, and
+    /// one button that sets up everything missing with one administrator
+    /// prompt.
+    fn computer_permissions(&mut self, ui: &mut egui::Ui) {
+        if !self.status_read {
+            self.status = crate::setup::status();
+            self.status_read = true;
+        }
+        theme::caption(ui, "What helpers may do on this computer");
+        theme::small(
+            ui,
+            "Each paired helper, and the password, can be given less than this, never more.",
+        );
+        let mut computer = self.access.computer;
+        let changed = crate::access_ui::list(ui, "computer", &mut computer, false, false);
+        if changed.any {
+            self.access.computer = computer;
+            if self.save() && cfg!(windows) && self.admin_wanted() != self.status.admin {
+                // Starting elevated at sign in follows the permission for
+                // elevated windows, and only an administrator can change it.
+                self.say("Click Set up to apply this. Windows asks once.");
+            }
+        }
+        ui.add_space(6.0);
+        theme::caption(ui, "Set up on this computer");
+        if crate::login::SUPPORTED {
+            let label = if cfg!(target_os = "macos") {
+                "Start before anyone signs in, at the login window"
+            } else {
+                "Start before anyone signs in, such as after a restart"
+            };
+            if crate::access_ui::state_row(ui, label, self.login, "Set up") {
+                self.set_up(None);
+            }
+            if self.login
+                && ui
+                    .small_button("Stop starting before sign in")
+                    .on_hover_text("Asks for an administrator. Helpers then reach this computer only once somebody signs in.")
+                    .clicked()
+            {
+                self.set_login(false);
+            }
+        }
+        if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
+            let firewall = if cfg!(windows) {
+                "Allowed through Windows Firewall, so helpers on this network connect directly"
+            } else if cfg!(target_os = "macos") {
+                "Allowed through the macOS firewall, so helpers on this network connect directly"
+            } else {
+                "Allowed through ufw or firewalld, where one is on, so helpers on this network connect directly"
+            };
+            if crate::access_ui::state_row(ui, firewall, self.status.firewall, "Set up") {
+                self.set_up(None);
+            }
+        }
+        if cfg!(windows) {
+            let elevated = self.status.admin.start_elevated;
+            if crate::access_ui::state_row(
+                ui,
+                "Starts as administrator at every sign in, without asking, for windows that run as administrator",
+                elevated || !self.access.computer.elevated,
+                "Set up",
+            ) {
+                self.set_up(None);
+            }
+            theme::small(
+                ui,
+                format!(
+                    "{}. {}",
+                    crate::setup::integrity_words(self.status.integrity),
+                    if self.status.admin.start_elevated && self.status.integrity < 0x3000 {
+                        "It starts as administrator from the next sign in"
+                    } else {
+                        "Without administrator rights a helper cannot type into a window opened with Run as administrator unless the service is set up"
+                    }
+                ),
+            );
+        }
+        if cfg!(target_os = "macos") {
+            if crate::access_ui::state_row(
+                ui,
+                "Screen Recording, so helpers see the screen",
+                boundary_platform::screen_permission(),
+                "Open System Settings",
+            ) {
+                boundary_platform::request_screen_permission();
+                let _ = boundary_platform::open_screen_settings();
+            }
+            if crate::access_ui::state_row(
+                ui,
+                "Accessibility, so helpers can use the mouse and keyboard",
+                boundary_platform::input_permission(),
+                "Open System Settings",
+            ) {
+                let _ = boundary_platform::open_input_settings();
+            }
+            theme::small(
+                ui,
+                "DeskVNC Support does not use Input Monitoring. macOS asks for these two once and keeps them after a restart.",
+            );
+        }
+        ui.add_space(4.0);
+        let busy = self.setup_change.is_some() || self.login_change.is_some();
+        if ui
+            .add_enabled(
+                !busy,
+                egui::Button::new("Set up everything that is missing"),
+            )
+            .on_hover_text("Asks for an administrator once, and only if something needs one.")
+            .clicked()
+        {
+            self.set_up(None);
+        }
+        if ui.small_button("Look again").clicked() {
+            self.status_read = false;
+            self.login = crate::login::enabled();
+        }
+    }
+
+    /// The choices only an administrator may make, as this app wants them:
+    /// who may run commands as the system account, and whether the app
+    /// starts as administrator at sign in.
+    fn admin_wanted(&self) -> boundary_session::permissions::SystemTools {
+        let mut admin = self.status.admin.clone();
+        admin.start_elevated =
+            cfg!(windows) && self.access.enabled && self.access.computer.elevated;
+        admin
+    }
+
+    /// Set up everything missing in one elevated step, changing the system
+    /// account grant for `system` (a helper's key, or `None` inside for the
+    /// password) on the way.
+    fn set_up(&mut self, system: Option<(Option<String>, bool)>) {
+        if self.setup_change.is_some() || self.login_change.is_some() {
+            return;
+        }
+        if !self.autostart && autostart::set(true).is_ok() {
+            self.autostart = true;
+        }
+        #[cfg(windows)]
+        {
+            let mut admin = self.admin_wanted();
+            if let Some((who, on)) = &system {
+                admin.set(who.as_deref(), *on);
+            }
+            let plan = crate::setup::Plan {
+                service: true,
+                firewall: true,
+                admin,
+            };
+            if self.login && self.status.firewall && plan.admin == self.status.admin {
+                self.say("Everything is set up. Nothing needed an administrator");
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::login::elevated_setup(&plan));
+            });
+            self.setup_change = Some(rx);
+            self.say("Windows asks once for an administrator, to set up the service, the firewall and what you chose");
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = system;
+            if self.login && self.status.firewall {
+                self.say("Everything is set up. Nothing needed an administrator");
+                return;
+            }
+            // The copy at the sign in screen and the firewall, set up in one
+            // administrator step there too (see login.rs and service.rs).
+            self.set_login(true);
+        }
+    }
+
+    /// Take in the answer to the elevated step.
+    fn poll_setup_change(&mut self, ctx: &egui::Context) {
+        let Some(change) = self.setup_change.as_ref() else {
+            return;
+        };
+        match change.try_recv() {
+            Ok(Ok(())) => {
+                self.setup_change = None;
+                self.login = crate::login::enabled();
+                self.status = crate::setup::status();
+                self.refresh = crate::login::refresh();
+                self.sync_system_tools();
+                self.say("Set up. Nothing asks for an administrator again, after a restart too");
+            }
+            Ok(Err(error)) => {
+                self.setup_change = None;
+                self.status = crate::setup::status();
+                self.fail(format!("{error:#}"));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.setup_change = None,
+        }
+    }
+
+    /// Mirror the administrator's file into the person's own list, which is
+    /// only ever for showing.
+    fn sync_system_tools(&mut self) {
+        let admin = self.status.admin.clone();
+        let mut changed = false;
+        for helper in &mut self.access.helpers {
+            let granted = admin.allows(&helper.id, false);
+            changed |= helper.system_tools != granted;
+            helper.system_tools = granted;
+        }
+        if let Some(p) = self.access.password_permissions.as_mut()
+            && p.system_tools != admin.password
+        {
+            p.system_tools = admin.password;
+            changed = true;
+        }
+        if changed {
+            self.save();
+        }
+    }
+
+    /// Every paired helper, with what each may do.
+    fn paired_helpers(&mut self, ui: &mut egui::Ui) {
         theme::caption(ui, "Paired helpers");
         if self.access.helpers.is_empty() {
             theme::small(
                 ui,
-                "None yet. During a support session, choose Let them connect any time to pair the helper.",
+                "None yet. During a support session, choose Let them connect any time to pair the helper. A helper who uses the unattended password is paired too.",
             );
         }
         let mut remove = None;
         let mut changed = false;
+        let mut system = None;
+        let system_row = cfg!(windows) && self.login;
         for (index, helper) in self.access.helpers.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(&helper.name);
+                ui.label(egui::RichText::new(&helper.name).strong());
                 ui.small(short(&helper.id));
-                changed |= ui.checkbox(&mut helper.control, "may control").changed();
-                changed |= ui
-                    .checkbox(&mut helper.tools, "may run commands and copy files")
-                    .on_hover_text("For a helper whose tools, such as DeskVNC's agents, work on this computer while you are away. Commands run as you.")
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut helper.clipboard, "may see what I copy")
-                    .on_hover_text("Text copied on this computer while they are connected goes to them, and that is sometimes a password. Never at the sign in screen.")
-                    .changed();
+                if helper.by_password {
+                    ui.small("(paired after using the password)");
+                }
                 if ui.button("Remove").clicked() {
                     remove = Some(index);
                 }
             });
+            egui::CollapsingHeader::new("What they may do")
+                .id_salt(("helper", &helper.id))
+                .show(ui, |ui| {
+                    let mut p = helper.permissions();
+                    let granted = self.status.admin.allows(&helper.id, false);
+                    let got = crate::access_ui::list(ui, &helper.id, &mut p, system_row, granted);
+                    if got.any {
+                        p.system_tools = helper.system_tools;
+                        helper.set_permissions(p);
+                        changed = true;
+                    }
+                    if let Some(on) = got.system_tools {
+                        system = Some((Some(helper.id.clone()), helper.name.clone(), on));
+                    }
+                });
         }
         if let Some(index) = remove {
             let gone = self.access.helpers.remove(index);
             changed = true;
             self.say(format!("{} can no longer connect unattended", gone.name));
+            // Nor run anything as the system account.
+            if self.status.admin.allows(&gone.id, false) {
+                self.set_up(Some((Some(gone.id), false)));
+            }
         }
         if changed {
             self.save();
         }
-        ui.add_space(10.0);
+        if let Some((who, name, on)) = system {
+            self.ask_system_tools(who, name, on);
+        }
+    }
+
+    /// Start asking about running commands as the system account. Turning
+    /// it off needs no second question.
+    fn ask_system_tools(&mut self, who: Option<String>, name: String, on: bool) {
+        if on {
+            self.system_question = Some((who, name));
+        } else {
+            self.set_up(Some((who, false)));
+        }
+    }
+
+    /// The second, explicit question before a helper may run commands as
+    /// the system account.
+    fn confirm_system_tools(&mut self, ctx: &egui::Context) {
+        let Some((who, name)) = self.system_question.clone() else {
+            return;
+        };
+        let mut answer = None;
+        egui::Window::new("Run commands as the system account?")
+            .id(egui::Id::new("system tools question"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{name} would be able to run any command at the sign in screen and while this computer is locked, as the system account."
+                    ))
+                    .size(15.0),
+                );
+                theme::small(ui, "The system account has full control of this computer: it can read every file, change every setting and add accounts. Nobody is signed in to see it happen. Every command is written to the helper activity log and shown on the sharing screen.");
+                theme::small(ui, "Allow it only for someone you would hand an administrator password to. Windows asks for an administrator to confirm.");
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(theme::primary(ui, "Allow, and ask Windows"))
+                        .clicked()
+                    {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        match answer {
+            Some(true) => {
+                self.system_question = None;
+                self.set_up(Some((who, true)));
+            }
+            Some(false) => self.system_question = None,
+            None => {}
+        }
+    }
+
+    /// The unattended password and what it grants.
+    fn password_settings(&mut self, ui: &mut egui::Ui) {
         theme::caption(ui, "Unattended password");
         theme::small(
             ui,
@@ -773,6 +1151,29 @@ impl Unattended {
                 "Optional. Lets a helper who was never paired connect with this computer's ID and the password. At least {MIN_PASSWORD} characters. Five wrong tries pause it for 15 minutes."
             ),
         );
+        // Settings saved before the list existed: the password still gives
+        // viewing and control only, until the person chooses.
+        if self.access.has_password()
+            && !self.access.password_chosen()
+            && !self.password_notice_dismissed
+            && self.password_list.is_none()
+        {
+            theme::card(ui, |ui| {
+                ui.label(egui::RichText::new("Choose what the password allows").strong());
+                theme::muted(
+                    ui,
+                    "Today it lets a helper view and control, nothing more. You can now choose from the whole list, and a helper who uses the password is paired, so they come back without it.",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Show the list").clicked() {
+                        self.password_list = Some(Permissions::password_default());
+                    }
+                    if ui.button("Keep it as it is").clicked() {
+                        self.dismiss_password_notice();
+                    }
+                });
+            });
+        }
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.password)
@@ -793,7 +1194,13 @@ impl Unattended {
                     match self.access.set_password(Some(&self.password)) {
                         Ok(()) => {
                             if self.save() {
-                                self.say("Unattended password set");
+                                self.say("Unattended password set. Choose below what it allows");
+                                // Whoever sets or changes it sees the list.
+                                self.password_list = Some(
+                                    self.access
+                                        .password_permissions
+                                        .unwrap_or(Permissions::password_default()),
+                                );
                             }
                         }
                         Err(error) => self.fail(format!("{error:#}")),
@@ -803,44 +1210,204 @@ impl Unattended {
                 self.confirm.clear();
             }
         });
-        if self.access.has_password() && ui.button("Remove the password").clicked() {
-            let _ = self.access.set_password(None);
-            if self.save() {
-                self.say("Unattended password removed");
-            }
+        if self.access.has_password() {
+            ui.horizontal(|ui| {
+                if self.access.password_chosen()
+                    && self.password_list.is_none()
+                    && ui.button("Change what the password allows").clicked()
+                {
+                    self.password_list = self.access.password_permissions;
+                }
+                if ui.button("Remove the password").clicked() {
+                    let _ = self.access.set_password(None);
+                    self.password_list = None;
+                    if self.save() {
+                        self.say("Unattended password removed");
+                    }
+                }
+            });
         }
-        if !self.message.is_empty() {
-            ui.colored_label(
-                if self.error {
-                    theme::pal(ui.ctx()).danger
-                } else {
-                    theme::pal(ui.ctx()).success
-                },
-                &self.message,
-            );
+        if let Some(mut p) = self.password_list {
+            theme::card(ui, |ui| {
+                ui.label(egui::RichText::new("A helper using the password may").strong());
+                theme::small(
+                    ui,
+                    "They are paired with exactly this when they connect, and appear under Paired helpers, where you can change it or remove them.",
+                );
+                let system_row = cfg!(windows) && self.login;
+                let got = crate::access_ui::list(
+                    ui,
+                    "password",
+                    &mut p,
+                    system_row,
+                    self.status.admin.password,
+                );
+                if got.any {
+                    self.password_list = Some(p);
+                }
+                if let Some(on) = got.system_tools {
+                    self.ask_system_tools(None, "A helper using the password".into(), on);
+                }
+                ui.horizontal(|ui| {
+                    if ui.add(theme::primary(ui, "Save")).clicked() {
+                        p.system_tools = self.status.admin.password;
+                        self.access.password_permissions = Some(p);
+                        if self.save() {
+                            self.password_list = None;
+                            self.dismiss_password_notice();
+                            self.say("The password now allows what you ticked");
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.password_list = None;
+                    }
+                });
+            });
+        }
+    }
+
+    fn dismiss_password_notice(&mut self) {
+        self.password_notice_dismissed = true;
+        if let Some(path) = data_file(PASSWORD_NOTICE) {
+            let _ = std::fs::write(path, b"");
         }
     }
 }
 
 impl Unattended {
-    /// Reachable before anyone signs in, after a restart for instance.
-    fn login_setting(&mut self, ui: &mut egui::Ui) {
-        self.poll_login_change(ui.ctx());
-        let mut login = self.login;
-        let changed = ui
-            .add_enabled(
-                self.login_change.is_none(),
-                egui::Checkbox::new(
-                    &mut login,
-                    "Also before anyone signs in, such as after a restart",
-                ),
-            )
-            .on_hover_text("Asks for an administrator. At the sign in screen only paired helpers and the unattended password get in, and helpers' tools cannot run commands.")
-            .changed();
-        if changed {
-            self.set_login(login);
+    /// Read what the copy at the sign in screen wrote: who it serves now,
+    /// helpers it paired after the password, which this app saves, and what
+    /// helpers' tools ran as the system account. Once a second, right after
+    /// [`Unattended::hand_over`] looked.
+    fn read_sign_in_screen(&mut self) {
+        if self.checked.elapsed() > std::time::Duration::from_millis(50) {
+            return;
+        }
+        let Ok(dir) = boundary_provision::platform::data_dir() else {
+            return;
+        };
+        let events = std::fs::read_to_string(dir.join(crate::handover::EVENTS)).unwrap_or_default();
+        // Only while that copy holds the ID: otherwise it serves nobody.
+        self.login_sessions = if self.listener.is_none() {
+            crate::handover::serving(&events)
+        } else {
+            Vec::new()
+        };
+        let merged_path = dir.join(PAIRINGS_MERGED);
+        let merged = std::fs::read_to_string(&merged_path)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0u64);
+        let pairings = crate::handover::paired_since(&events, merged);
+        if let Some(last) = pairings.iter().map(|p| p.0).max() {
+            for (_, peer, name, permissions) in &pairings {
+                let Ok(permissions) = serde_json::from_str::<Permissions>(permissions) else {
+                    continue;
+                };
+                if self.access.pair(peer, name, permissions, true).is_ok() {
+                    self.say(format!(
+                        "{name} used the password at the sign in screen and is now paired"
+                    ));
+                }
+            }
+            if self.save() {
+                let _ = std::fs::write(&merged_path, last.to_string());
+            }
+        }
+        let commands = std::fs::read_to_string(dir.join(crate::login::SYSTEM_COMMANDS_LOG))
+            .unwrap_or_default();
+        let lines: Vec<&str> = commands.lines().collect();
+        self.system_commands = lines[lines.len().saturating_sub(crate::ACTIVITY_LINES)..]
+            .iter()
+            .map(|line| {
+                line.split_once(' ')
+                    .map_or(*line, |(_, rest)| rest)
+                    .to_string()
+            })
+            .collect();
+    }
+
+    /// Ask the copy at the sign in screen to end a helper's session.
+    fn end_sign_in_screen_session(&mut self, peer: &str, name: &str) {
+        if let Some(path) = data_file(crate::handover::END) {
+            let _ = std::fs::write(path, format!("{} {peer}", crate::handover::now_ms()));
+        }
+        self.say(format!("Ending {name}'s session"));
+    }
+
+    /// Banners for what the copy at the sign in screen still serves, the
+    /// commands helpers ran as the system account, and an offer to pair a
+    /// helper who came in with the password while the password does not
+    /// pair on its own.
+    pub fn sign_in_screen_banner(&mut self, ui: &mut egui::Ui) {
+        let mut end = None;
+        for (peer, name) in &self.login_sessions {
+            egui::Frame::new()
+                .fill(theme::pal(ui.ctx()).danger)
+                .inner_margin(14.0)
+                .corner_radius(10.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{name} is connected, since before you signed in or unlocked. Their session goes on as it was"
+                            ))
+                            .color(egui::Color32::WHITE)
+                            .strong(),
+                        );
+                        if ui.button("End their session").clicked() {
+                            end = Some((peer.clone(), name.clone()));
+                        }
+                    });
+                });
+            ui.add_space(8.0);
+        }
+        if let Some((peer, name)) = end {
+            self.end_sign_in_screen_session(&peer, &name);
+        }
+        if !self.system_commands.is_empty() {
+            theme::card(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("Commands helpers ran as the system account").strong(),
+                );
+                for line in &self.system_commands {
+                    ui.label(egui::RichText::new(line).small());
+                }
+            });
+            ui.add_space(8.0);
+        }
+        let mut pair = None;
+        for (index, active) in self.active.iter().enumerate() {
+            if active.by_password && !self.is_paired(&active.peer) {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} used the unattended password.", active.name));
+                    if ui
+                        .button("Pair them, so they come back without it")
+                        .clicked()
+                    {
+                        pair = Some(index);
+                    }
+                });
+            }
+        }
+        if let Some(active) = pair.and_then(|i| self.active.get(i)) {
+            let (peer, name) = (active.peer.clone(), active.name.clone());
+            match self
+                .access
+                .pair(&peer, &name, self.access.password_grants(), true)
+            {
+                Ok(()) => {
+                    if self.save() {
+                        self.say(format!(
+                            "{name} is paired. Change what they may do under Paired helpers"
+                        ));
+                    }
+                }
+                Err(error) => self.fail(format!("{error:#}")),
+            }
         }
     }
+
     /// Take in the answer to setting the copy at the sign in screen up or
     /// taking it away, from wherever it was asked for.
     fn poll_login_change(&mut self, ctx: &egui::Context) {

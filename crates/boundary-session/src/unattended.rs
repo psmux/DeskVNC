@@ -607,10 +607,9 @@ const RELAY_NUDGE_MOST: Duration = Duration::from_secs(30);
 /// The waits between nudges to a relay that does not answer: every few
 /// seconds for the first minute, as at boot, then less often.
 fn relay_nudges() -> impl Iterator<Item = Duration> {
-    std::iter::repeat_n(RELAY_NUDGE, 20)
-        .chain(std::iter::successors(Some(RELAY_NUDGE * 2), |d| {
-            Some((*d * 2).min(RELAY_NUDGE_MOST))
-        }))
+    std::iter::repeat_n(RELAY_NUDGE, 20).chain(std::iter::successors(Some(RELAY_NUDGE * 2), |d| {
+        Some((*d * 2).min(RELAY_NUDGE_MOST))
+    }))
 }
 
 /// Wait for the relay, telling the person if it takes a while and when it

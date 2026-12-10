@@ -1395,6 +1395,16 @@ pub fn request_screen_permission() {
     #[cfg(target_os = "macos")]
     permissions::request();
 }
+/// Open System Settings at Screen Recording, where the app is switched on.
+pub fn open_screen_settings() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .spawn()?;
+    }
+    Ok(())
+}
 pub fn open_input_settings() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
