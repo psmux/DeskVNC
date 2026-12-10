@@ -74,7 +74,7 @@ fn part_picture(step: u32) -> Frame {
             .flat_map(|i| {
                 let (x, y) = (i % W, i / W);
                 let inside = (64..256).contains(&x) && (64..192).contains(&y);
-                let v = if inside && ((x + step * 8) / 32 + y / 32) % 2 == 0 {
+                let v = if inside && ((x + step * 8) / 32 + y / 32).is_multiple_of(2) {
                     40
                 } else if inside {
                     220

@@ -1063,7 +1063,7 @@ mod tests {
         // At the edge of a screen with odd sides: even sides, within it.
         let edge = video_area(area(1900, 1190, 19, 9), 1919, 1199).unwrap();
         assert_eq!(edge, area(1856, 1152, 62, 46));
-        assert!(edge.width % 2 == 0 && edge.height % 2 == 0);
+        assert!(edge.width.is_multiple_of(2) && edge.height.is_multiple_of(2));
         assert!(edge.x + edge.width <= 1919 && edge.y + edge.height <= 1199);
     }
 

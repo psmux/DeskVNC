@@ -24,7 +24,7 @@
 //! refused reads and typing for as long as it moved.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::{mpsc, Arc, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
