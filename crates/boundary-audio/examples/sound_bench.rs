@@ -302,6 +302,19 @@ mod bench {
         }
     }
 
+    /// `SOUND_BENCH_BIND=127.0.0.1` keeps both ends on that address with no
+    /// relay, so a run on one computer opens nothing to the network.
+    fn options() -> Result<HostOptions> {
+        Ok(match std::env::var("SOUND_BENCH_BIND") {
+            Ok(ip) => HostOptions {
+                relay: false,
+                relay_url: None,
+                bind_ip: Some(ip.parse().context("SOUND_BENCH_BIND")?),
+            },
+            Err(_) => HostOptions::default(),
+        })
+    }
+
     pub async fn host(
         seconds: u64,
         invitation: &str,
@@ -314,7 +327,7 @@ mod bench {
             // A screen of its own that moves all the time, encoded with this
             // machine's real encoder, so video flows without putting anything
             // on the person's screen.
-            boundary_session::host(HostOptions::default(), || {
+            boundary_session::host(options()?, || {
                 Ok(Box::new(Moving::new()) as Box<dyn boundary_session::Desktop>)
             })
         } else {
@@ -322,9 +335,7 @@ mod bench {
                 .first()
                 .map(|d| d.id)
                 .context("no display to share")?;
-            boundary_session::host(HostOptions::default(), move || {
-                boundary_platform::open(display)
-            })
+            boundary_session::host(options()?, move || boundary_platform::open(display))
         };
         let _music = if with_music {
             Some(play(music, Vec::new())?.0)
@@ -381,7 +392,7 @@ mod bench {
         let mut session = boundary_session::viewer_with(
             ticket,
             "Sound bench".into(),
-            HostOptions::default(),
+            options()?,
             None,
             Abilities {
                 tools: false,
