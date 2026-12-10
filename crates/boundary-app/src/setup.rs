@@ -42,7 +42,7 @@ impl Plan {
     /// helpers.
     pub fn decode(text: &str) -> Result<Self> {
         ensure!(
-            text.len() % 2 == 0 && text.len() <= 64 * 1024,
+            text.len().is_multiple_of(2) && text.len() <= 64 * 1024,
             "The setup plan is damaged"
         );
         let bytes = (0..text.len())

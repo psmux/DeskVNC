@@ -50,7 +50,7 @@ pub enum Step {
     /// Go on answering.
     Serve,
     /// Stop listening, let go of the ID and end, so the app takes over.
-    StepAside,
+    HandOver,
     /// End without having answered: the app holds the ID.
     Leave,
 }
@@ -91,10 +91,10 @@ pub fn decide(seen: Seen) -> Step {
         return Step::Serve;
     }
     if seen.sessions > 0 {
-        return Step::StepAside;
+        return Step::HandOver;
     }
     if seen.asked || seen.at_desktop_for >= GIVE_UP {
-        Step::StepAside
+        Step::HandOver
     } else {
         Step::Serve
     }
@@ -303,7 +303,7 @@ mod tests {
                 asked: true,
                 ..seen()
             }),
-            Step::StepAside
+            Step::HandOver
         );
         // Not while a helper is connected: they keep their connection.
         assert_eq!(
@@ -323,7 +323,7 @@ mod tests {
                 tools_waiting: true,
                 ..seen()
             }),
-            Step::StepAside
+            Step::HandOver
         );
         // Not before the app is there to take it.
         assert_eq!(
@@ -340,7 +340,7 @@ mod tests {
                 at_desktop_for: GIVE_UP,
                 ..seen()
             }),
-            Step::StepAside
+            Step::HandOver
         );
         // Never got the ID: the app has it.
         assert_eq!(
