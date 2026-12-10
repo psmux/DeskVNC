@@ -324,22 +324,30 @@ impl Decoder {
         }
     }
 
-    /// RGBA for a picture of `width` by `height`, or None when it did not
-    /// decode or decoded to another size.
+    /// RGBA for a rect of `width` by `height`, or None when the picture did
+    /// not decode. A picture of another size is stretched to fill the rect:
+    /// a Boundary computer sends video for part of the screen made smaller
+    /// than that part when its encoder or the link cannot keep up. Taking
+    /// that as a picture that did not decode marked the region stale and
+    /// asked for the whole screen again, every second, while it moved.
     fn decode(&mut self, data: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         #[cfg(target_os = "macos")]
         if let Some(vt) = self.vt.as_mut() {
             let planes = vt.decode(data).ok()??;
-            return Some(bt709(&planes, width as usize, height as usize));
+            let (w, h) = (planes.width, planes.height);
+            let rgba = bt709(&planes, w, h);
+            return Some(boundary_session::video::stretch(
+                rgba, w as u32, h as u32, width, height,
+            ));
         }
         use openh264::formats::YUVSource;
         let yuv = self.software.as_mut()?.decode(data).ok()??;
-        if yuv.dimensions() != (width as usize, height as usize) {
-            return None;
-        }
-        let mut rgba = vec![0u8; width as usize * height as usize * 4];
+        let (w, h) = yuv.dimensions();
+        let mut rgba = vec![0u8; w * h * 4];
         yuv.write_rgba8(&mut rgba);
-        Some(rgba)
+        Some(boundary_session::video::stretch(
+            rgba, w as u32, h as u32, width, height,
+        ))
     }
 }
 
@@ -460,6 +468,37 @@ mod tests {
         video.caught_up("s1");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         video.forget("s1");
+    }
+
+    /// A picture smaller than its rect, as a Boundary computer sends for
+    /// part of a screen when its encoder cannot keep up, fills the rect
+    /// with the colours that went in, and the decoder is not lost.
+    #[test]
+    fn a_smaller_picture_is_stretched_to_its_rect() {
+        let mut encoder = boundary_platform::video::OpenH264::new(32, 24).expect("an encoder");
+        // Left half red, right half blue.
+        let rgba = (0..32 * 24)
+            .flat_map(|i| if i % 32 < 16 { [200u8, 40, 40, 255] } else { [40, 40, 200, 255] })
+            .collect();
+        let frame = boundary_session::Frame {
+            width: 32,
+            height: 24,
+            rgba,
+        };
+        use boundary_session::video::VideoEncoder;
+        let encoded = encoder.encode(&frame, true).expect("encodes");
+        let mut decoders = Decoders::default();
+        let out = decoders.decode(vec![picture(true, encoded.data)]);
+        let RectPayload::Rgba(rgba) = &out[0].payload else {
+            panic!("a smaller picture was taken as one that did not decode");
+        };
+        assert_eq!(rgba.len(), 64 * 48 * 4);
+        assert!(!decoders.broken);
+        assert!(!decoders.wants_refresh(Instant::now()));
+        let at = |x: usize, y: usize| &rgba[(y * 64 + x) * 4..][..3];
+        let (left, right) = (at(8, 24), at(56, 24));
+        assert!(left[0] > 150 && left[2] < 90, "{left:?}");
+        assert!(right[2] > 150 && right[0] < 90, "{right:?}");
     }
 
     /// Pictures from the encoder DeskVNC Support uses come out as pixels of

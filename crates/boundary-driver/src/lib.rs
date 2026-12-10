@@ -31,12 +31,19 @@ use tokio_util::sync::CancellationToken;
 /// the radeon driver that decoder locked the GPU and reset the machine. A
 /// Linux helper gets tiles, which are slower while the screen moves and
 /// never reach the decoder.
-const ABILITIES: Abilities = Abilities {
-    tools: true,
-    video: !cfg!(target_os = "linux"),
-    clipboard: true,
-    notices: true,
-};
+///
+/// `video_area` is whether the window stretches a picture of video into the
+/// part of the screen it covers ([`boundary_session::VideoUnit::area`]).
+fn abilities(video_area: bool) -> Abilities {
+    let video = !cfg!(target_os = "linux");
+    Abilities {
+        tools: true,
+        video,
+        video_area: video && video_area,
+        clipboard: true,
+        notices: true,
+    }
+}
 struct Pending {
     ticket: String,
     helper: String,
@@ -55,6 +62,7 @@ pub struct BoundaryDriver {
     paired: std::sync::Arc<Mutex<Option<OnPaired>>>,
     tools: Registry,
     never_relay: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    video_area: std::sync::Arc<std::sync::atomic::AtomicBool>,
     book: Book,
 }
 /// Where each computer last answered directly, shared by the sessions.
@@ -69,6 +77,19 @@ impl BoundaryDriver {
     }
     pub fn never_relay(&self) -> bool {
         self.never_relay.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    /// Take pictures of video that cover only part of the screen, or that
+    /// are smaller than the part they cover, in every session started after
+    /// this. Only a caller whose window stretches the picture of an H.264
+    /// rectangle to fill that rectangle may turn it on. Off by default, so a
+    /// window that draws every picture over the whole screen gets only
+    /// whole screens.
+    pub fn set_video_area(&self, on: bool) {
+        self.video_area
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn video_area(&self) -> bool {
+        self.video_area.load(std::sync::atomic::Ordering::Relaxed)
     }
     /// Keep the address each computer answered on directly in `path`, so a
     /// computer saved by its ID is tried there first next time, with no
@@ -156,6 +177,7 @@ impl ProtocolDriver for BoundaryDriver {
         let paired = self.paired.lock().clone();
         let registry = self.tools.clone();
         let network = network_options(self.never_relay());
+        let abilities = abilities(self.video_area());
         let book = self.book.clone();
         let session_id = id.clone();
         let (commands, mut receiver) = mpsc::channel(128);
@@ -187,7 +209,7 @@ impl ProtocolDriver for BoundaryDriver {
                                 pending.helper,
                                 network.clone(),
                                 identity.clone(),
-                                ABILITIES,
+                                abilities,
                             )
                         }
                         None if unattended => {
@@ -211,7 +233,7 @@ impl ProtocolDriver for BoundaryDriver {
                                     .filter(|p| !p.is_empty()),
                                 key,
                                 network.clone(),
-                                ABILITIES,
+                                abilities,
                             )
                         }
                         None => bail!(
@@ -680,6 +702,14 @@ async fn drive(
                             }
                             emit(events, SessionEvent::FramebufferUpdate { rects, damage }).await?;
                         }
+                        // Video for part of the screen goes onto the screen
+                        // the window has, stretched to fill its part: the
+                        // host sends it only onto a screen of that size.
+                        Update::Video(unit) if unit.area.is_some() => {
+                            let rect = video.rect(unit, size, false);
+                            let damage = rect.rect;
+                            emit(events, SessionEvent::FramebufferUpdate { rects: vec![rect], damage }).await?;
+                        }
                         Update::Video(unit) => {
                             let unit_size = (unit.width as u16, unit.height as u16);
                             let resized = size != unit_size;
@@ -687,9 +717,9 @@ async fn drive(
                                 size = unit_size;
                                 emit(events, SessionEvent::DesktopResize { width: size.0, height: size.1 }).await?;
                             }
-                            let whole = Rect { x: 0, y: 0, width: size.0, height: size.1 };
-                            let rect = video.rect(unit, whole, resized);
-                            emit(events, SessionEvent::FramebufferUpdate { rects: vec![rect], damage: whole }).await?;
+                            let rect = video.rect(unit, size, resized);
+                            let damage = rect.rect;
+                            emit(events, SessionEvent::FramebufferUpdate { rects: vec![rect], damage }).await?;
                         }
                     }
                 }
@@ -867,25 +897,49 @@ struct Video {
     /// Video has drawn since the last whole screen of tiles, so `current`
     /// is not what the window shows.
     stale: bool,
+    /// Where the last picture went, and its own size. A picture for another
+    /// part of the screen, or of another size, comes from another encoder.
+    last: Option<(Rect, u16, u16)>,
 }
 impl Video {
-    /// The decoder context every Boundary picture goes to: one, covering
-    /// the whole screen.
+    /// The decoder context every Boundary picture goes to: one, for the
+    /// whole screen or the part of it the pictures cover.
     const CONTEXT: u32 = 0;
 
+    /// The window's rectangle for `unit` on a screen of `size`: the whole
+    /// screen, or the part the picture covers, which the window stretches
+    /// the picture to fill.
     fn rect(
         &mut self,
         unit: boundary_session::VideoUnit,
-        whole: Rect,
+        size: (u16, u16),
         resized: bool,
     ) -> DecodedRect {
-        // A new encoder or a new size starts the decoder again, which it
-        // can only do on a keyframe; the host sends one at both.
-        let reset = unit.fresh || resized || !self.started;
+        let rect = match unit.area {
+            Some(area) => Rect {
+                x: area.x as u16,
+                y: area.y as u16,
+                width: area.width as u16,
+                height: area.height as u16,
+            },
+            None => Rect {
+                x: 0,
+                y: 0,
+                width: size.0,
+                height: size.1,
+            },
+        };
+        let shape = (rect, unit.width as u16, unit.height as u16);
+        // A new encoder, a new size, or pictures for another part of the
+        // screen start the decoder again, which it can only do on a
+        // keyframe: the host sends one at each.
+        let moved = self.last.is_some_and(|last| last != shape);
+        let reset = unit.fresh || resized || moved || !self.started;
         self.started = true;
         self.stale = true;
+        self.last = Some(shape);
         DecodedRect {
-            rect: whole,
+            rect,
             payload: RectPayload::H264 {
                 data: unit.data,
                 flags: 0,
@@ -1013,6 +1067,60 @@ mod tests {
         driver.set_never_relay(true);
         let options = network_options(driver.never_relay());
         assert!(!options.relay && options.relay_url.is_none() && options.bind_ip.is_none());
+    }
+    #[test]
+    fn video_in_part_of_the_screen_is_asked_for_only_when_turned_on() {
+        let driver = BoundaryDriver::default();
+        assert!(!driver.video_area(), "off by default");
+        assert!(!abilities(driver.video_area()).video_area);
+        driver.set_video_area(true);
+        let on = abilities(driver.video_area());
+        // Never without video itself, which Linux does not take.
+        assert_eq!(on.video_area, on.video);
+        assert_eq!(on.video, !cfg!(target_os = "linux"));
+    }
+    fn unit(width: u32, height: u32, area: Option<boundary_session::Rect>, fresh: bool) -> boundary_session::VideoUnit {
+        boundary_session::VideoUnit {
+            width,
+            height,
+            data: vec![0, 0, 0, 1, 0x65],
+            keyframe: fresh,
+            fresh,
+            area,
+        }
+    }
+    fn reset(rect: &DecodedRect) -> bool {
+        match rect.payload {
+            RectPayload::H264 { reset, .. } => reset,
+            _ => panic!("not video"),
+        }
+    }
+    #[test]
+    fn video_for_part_of_the_screen_goes_to_that_part_and_starts_the_decoder_on_a_new_one() {
+        let mut video = Video::default();
+        let area = |x, width| boundary_session::Rect {
+            x,
+            y: 64,
+            width,
+            height: 128,
+        };
+        let size = (1920, 1200);
+        // Whole screen first.
+        let first = video.rect(unit(1920, 1200, None, true), size, true);
+        assert_eq!(first.rect, rect(0, 0, 1920, 1200));
+        assert!(reset(&first));
+        assert!(!reset(&video.rect(unit(1920, 1200, None, false), size, false)));
+        // Then a part, at its own place, half the size: a new decoder.
+        let part = video.rect(unit(128, 64, Some(area(128, 256)), false), size, false);
+        assert_eq!(part.rect, rect(128, 64, 256, 128));
+        assert!(reset(&part), "another part of the screen starts the decoder again");
+        assert!(!reset(&video.rect(unit(128, 64, Some(area(128, 256)), false), size, false)));
+        // The same part at full size, then another part.
+        assert!(reset(&video.rect(unit(256, 128, Some(area(128, 256)), false), size, false)));
+        assert!(reset(&video.rect(unit(256, 128, Some(area(0, 256)), false), size, false)));
+        // And back to the whole screen.
+        assert!(reset(&video.rect(unit(1920, 1200, None, false), size, false)));
+        assert!(video.stale);
     }
     #[test]
     fn coordinates_buttons_and_unicode_are_translated() {

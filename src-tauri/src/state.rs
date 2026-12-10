@@ -235,6 +235,9 @@ pub struct ProtocolRegistry {
 impl ProtocolRegistry {
     pub fn new(host_keys: Arc<Mutex<ssh_transport::HostKeyStore>>) -> Self {
         let boundary = Arc::new(boundary_driver::BoundaryDriver::default());
+        // The window's renderer and the agent's mirror both stretch a picture
+        // of video into the part of the screen it covers.
+        boundary.set_video_area(true);
         Self {
             boundary: boundary.clone(),
             drivers: vec![

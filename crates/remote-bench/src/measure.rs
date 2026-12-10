@@ -849,6 +849,9 @@ fn connect(
             // A fresh helper identity: never the viewer's own key, which
             // would knock a running DeskVNC off the relay.
             let driver = boundary_driver::BoundaryDriver::default();
+            // The framebuffer here stretches video into its part of the
+            // screen, as the window does.
+            driver.set_video_area(true);
             let token = driver.prepare(config.target.clone(), "Bench".into())?;
             options.host = token.clone();
             let handle = driver
