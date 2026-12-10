@@ -194,6 +194,8 @@ impl State {
 pub struct Player {
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
+    /// Whether the device should be stopped, as while the session is muted.
+    paused: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -213,11 +215,12 @@ impl Player {
     fn open_with(silent: bool) -> Result<Self> {
         let (opened_tx, opened) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         // cpal's stream stays on the thread that made it.
         let thread = std::thread::Builder::new()
             .name("boundary sound playback".into())
             .spawn({
-                let stop = stop.clone();
+                let (stop, paused) = (stop.clone(), paused.clone());
                 move || {
                     if silent {
                         let state = match State::new(SAMPLE_RATE, CHANNELS) {
@@ -253,8 +256,14 @@ impl Player {
                             return;
                         }
                     };
+                    let mut stopped = false;
                     while !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(20));
+                        let pause = paused.load(Ordering::Relaxed);
+                        if pause != stopped {
+                            stopped = pause;
+                            let _ = if pause { stream.pause() } else { stream.play() };
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
                     }
                     drop(stream);
                 }
@@ -266,8 +275,28 @@ impl Player {
         Ok(Self {
             state,
             stop,
+            paused,
             thread: Some(thread),
         })
+    }
+
+    /// Stop the device while the session is muted, keeping it open so that
+    /// unmuting again is quick: opening a device took 200 ms on a Mac.
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::Relaxed);
+    }
+
+    /// Play again after [`Player::pause`], from an empty buffer: the
+    /// computer starts counting its packets again.
+    pub fn resume(&self) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.jitter = Jitter::new();
+            state.queue.clear();
+            state.first_packet = None;
+            state.first_sound = None;
+        }
+        self.paused.store(false, Ordering::Relaxed);
     }
 
     /// A picture arrived, taken at `captured` on the host's session clock.

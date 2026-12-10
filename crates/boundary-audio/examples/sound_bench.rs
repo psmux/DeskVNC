@@ -469,9 +469,10 @@ mod bench {
                 }
             }
         }
-        // Mute: the computer should stop sending within a round trip.
+        // Mute: the computer should stop sending within a round trip. The
+        // speakers stay open, stopped, as the driver keeps them.
         session.set_listening(false);
-        session.set_audio_sink(None);
+        player.pause();
         tokio::time::sleep(Duration::from_millis(500)).await;
         let (after, _) = session.sound_counts();
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -480,20 +481,10 @@ mod bench {
             "muted: {} packets arrived 0.5 to 3.5 s after mute",
             later - after
         );
-        // Unmute again: the second start, with the machine warm.
+        // Unmute again, as the driver does with the speakers still open.
         let again = Instant::now();
+        player.resume();
         session.set_listening(true);
-        let player = Arc::new(
-            tokio::task::spawn_blocking(move || {
-                if silent {
-                    boundary_audio::Player::open_silent()
-                } else {
-                    boundary_audio::Player::open()
-                }
-            })
-            .await??,
-        );
-        session.set_audio_sink(Some(player.clone()));
         tokio::time::sleep(Duration::from_secs(3)).await;
         let s = player.stats();
         println!(

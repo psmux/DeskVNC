@@ -33,6 +33,9 @@ pub(crate) struct Sound {
     opened: Option<Result<Player>>,
     /// When the person last unmuted, to say how long sound took to come.
     asked: Option<Instant>,
+    /// The speakers are open but stopped, while muted.
+    #[cfg(any(windows, target_os = "macos"))]
+    paused: bool,
     logged: Instant,
     /// What the window was last told: available, allowed, on.
     told: Option<(bool, bool, bool)>,
@@ -50,6 +53,8 @@ impl Sound {
             #[cfg(any(windows, target_os = "macos"))]
             opened: None,
             asked: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            paused: false,
             logged: Instant::now(),
             told: None,
         }
@@ -111,19 +116,27 @@ impl Sound {
     async fn start_or_stop(&mut self, session: &Session, play: bool) {
         if !play {
             self.opened = None;
-            if self.player.is_some() || self.opening.is_some() {
+            if let Some(opening) = self.opening.take() {
+                opening.abort();
                 session.set_listening(false);
-                session.set_audio_sink(None);
-                if let Some(opening) = self.opening.take() {
-                    opening.abort();
-                }
-                if let Some(player) = self.player.take() {
-                    log_stats(&player, "muted");
-                }
+            }
+            // Muted: the computer stops capturing and sending. The speakers
+            // stay open, stopped, so unmuting again is quick.
+            if let Some(player) = self.player.as_ref().filter(|_| !self.paused) {
+                session.set_listening(false);
+                log_stats(player, "muted");
+                player.pause();
+                self.paused = true;
             }
             return;
         }
-        if self.player.is_some() {
+        if let Some(player) = self.player.as_ref() {
+            if self.paused {
+                self.paused = false;
+                self.asked = Some(Instant::now());
+                player.resume();
+                session.set_listening(true);
+            }
             return;
         }
         if self.opening.is_some() {
