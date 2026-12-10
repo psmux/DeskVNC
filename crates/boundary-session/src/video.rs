@@ -259,7 +259,8 @@ pub(crate) fn video_area(bounds: screen::Rect, width: u32, height: u32) -> Optio
         width: x1 - x0,
         height: y1 - y0,
     };
-    let share = (area.width as u64 * area.height as u64) as f32 / (width as u64 * height as u64) as f32;
+    let share =
+        (area.width as u64 * area.height as u64) as f32 / (width as u64 * height as u64) as f32;
     (share < AREA_WHOLE).then_some(area)
 }
 
@@ -286,7 +287,11 @@ pub(crate) fn contains(outer: screen::Rect, inner: screen::Rect) -> bool {
 }
 
 /// The box around rectangles a desktop said changed, within the screen.
-pub(crate) fn damage_bounds(rects: &[screen::Rect], width: u32, height: u32) -> Option<screen::Rect> {
+pub(crate) fn damage_bounds(
+    rects: &[screen::Rect],
+    width: u32,
+    height: u32,
+) -> Option<screen::Rect> {
     rects
         .iter()
         .filter(|r| r.width > 0 && r.height > 0 && r.x < width && r.y < height)
@@ -326,7 +331,10 @@ pub fn stretch(rgba: Vec<u8>, width: u32, height: u32, to_width: u32, to_height:
     let (cols, rows) = (place(tw, sw), place(th, sh));
     let mut out = vec![0u8; tw * th * 4];
     for (y, &(y0, y1, fy)) in rows.iter().enumerate() {
-        let (r0, r1) = (&rgba[y0 * sw * 4..][..sw * 4], &rgba[y1 * sw * 4..][..sw * 4]);
+        let (r0, r1) = (
+            &rgba[y0 * sw * 4..][..sw * 4],
+            &rgba[y1 * sw * 4..][..sw * 4],
+        );
         let line = &mut out[y * tw * 4..][..tw * 4];
         for (pixel, &(x0, x1, fx)) in line.as_chunks_mut::<4>().0.iter_mut().zip(&cols) {
             for c in 0..4 {
@@ -1134,7 +1142,10 @@ mod tests {
         let part = area(64, 0, 128, 64);
         // Made smaller: every tile of the part, and none outside it.
         let stale = stale_in_area(&frame, part, 2, None);
-        assert_eq!(stale, [false, true, true, false, false, false, false, false]);
+        assert_eq!(
+            stale,
+            [false, true, true, false, false, false, false, false]
+        );
         // Whole size: compared with what video drew there, a grey part.
         let y = ((66 + 129 + 25) * grey as u32 + 128) / 256 + 16;
         let shown = Shown {
@@ -1145,14 +1156,21 @@ mod tests {
             chroma_stride: 64,
             bt709: false,
         };
-        assert!(stale_in_area(&frame, part, 1, Some(&shown)).iter().all(|s| !s));
+        assert!(
+            stale_in_area(&frame, part, 1, Some(&shown))
+                .iter()
+                .all(|s| !s)
+        );
         // Text in the part's second tile, and outside the part.
         for (x, yy) in [(150usize, 30usize), (10, 100)] {
             let i = (yy * w + x) * 4;
             frame.rgba[i..i + 3].copy_from_slice(&[0, 0, 0]);
         }
         let stale = stale_in_area(&frame, part, 1, Some(&shown));
-        assert_eq!(stale, [false, false, true, false, false, false, false, false]);
+        assert_eq!(
+            stale,
+            [false, false, true, false, false, false, false, false]
+        );
     }
 
     #[test]
@@ -1197,7 +1215,10 @@ mod tests {
         let reds: Vec<u8> = four.chunks(4).map(|p| p[0]).collect();
         assert_eq!(reds[0], 0);
         assert_eq!(reds[3], 255);
-        assert!(reds[1] > 0 && reds[1] < reds[2] && reds[2] < 255, "{reds:?}");
+        assert!(
+            reds[1] > 0 && reds[1] < reds[2] && reds[2] < 255,
+            "{reds:?}"
+        );
         // One colour stays that colour, at any size.
         let flat = [30u8, 60, 90, 255].repeat(6);
         assert_eq!(stretch(flat, 3, 2, 7, 5), [30u8, 60, 90, 255].repeat(35));

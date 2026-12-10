@@ -271,10 +271,7 @@ async fn pictures_for_part_of_the_screen_draw_its_pixels_there() {
         assert!(seen.len() >= 5, "{} pictures of video", seen.len());
         for (unit, best) in &seen {
             assert_eq!(unit.area, Some(PART));
-            assert_eq!(
-                (unit.width, unit.height),
-                (PART.width / 2, PART.height / 2)
-            );
+            assert_eq!((unit.width, unit.height), (PART.width / 2, PART.height / 2));
             assert!(*best < 20, "{best} from the nearest screen");
         }
         pair.helper.stop();

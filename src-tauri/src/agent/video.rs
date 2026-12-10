@@ -24,7 +24,7 @@
 //! refused reads and typing for as long as it moved.
 
 use std::collections::HashMap;
-use std::sync::{mpsc, Arc, Weak};
+use std::sync::{Arc, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
@@ -478,7 +478,13 @@ mod tests {
         let mut encoder = boundary_platform::video::OpenH264::new(32, 24).expect("an encoder");
         // Left half red, right half blue.
         let rgba = (0..32 * 24)
-            .flat_map(|i| if i % 32 < 16 { [200u8, 40, 40, 255] } else { [40, 40, 200, 255] })
+            .flat_map(|i| {
+                if i % 32 < 16 {
+                    [200u8, 40, 40, 255]
+                } else {
+                    [40, 40, 200, 255]
+                }
+            })
             .collect();
         let frame = boundary_session::Frame {
             width: 32,

@@ -994,11 +994,7 @@ const AWAKE_TICK: Duration = Duration::from_millis(250);
 /// stopped responding". Here each look at the clock counts at most two
 /// ticks, however long this side was away, so the pings that came while it
 /// was are read before silence is called.
-async fn awake_within<T>(
-    limit: Duration,
-    future: impl Future<Output = T>,
-    why: &str,
-) -> Result<T> {
+async fn awake_within<T>(limit: Duration, future: impl Future<Output = T>, why: &str) -> Result<T> {
     tokio::pin!(future);
     let mut silent = Duration::ZERO;
     let mut last = tokio::time::Instant::now();
@@ -2315,7 +2311,11 @@ impl Coder {
                             width: frame.width,
                             height: frame.height,
                         });
-                        let shown = if v.scale == 1 { v.encoder.shown() } else { None };
+                        let shown = if v.scale == 1 {
+                            v.encoder.shown()
+                        } else {
+                            None
+                        };
                         Some(video::stale_in_area(&frame, area, v.scale, shown.as_ref()))
                     }
                     None => None,
@@ -3443,7 +3443,10 @@ mod relay_tests {
     /// stall of the host itself counted as the helper's silence.
     #[test]
     fn a_stall_of_the_host_is_not_the_helpers_silence() {
-        assert!(!stalled_host(false), "the plain timeout should show the fault");
+        assert!(
+            !stalled_host(false),
+            "the plain timeout should show the fault"
+        );
         assert!(stalled_host(true), "the stall counted as silence");
     }
 

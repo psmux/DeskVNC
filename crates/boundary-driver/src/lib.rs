@@ -1,18 +1,17 @@
 #![forbid(unsafe_code)]
 
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{Result, anyhow, bail, ensure};
 use boundary_session::{
-    direct,
+    Abilities, Button, ClipboardRights, Event, HostOptions, Input, Invitation, Key, LinkLost,
+    Route, Session, Update, direct,
     tools::{Client, Reply, Request},
     unattended::{self, SecretKey},
-    Abilities, Button, ClipboardRights, Event, HostOptions, Input, Invitation, Key, LinkLost,
-    Route, Session, Update,
 };
 use parking_lot::Mutex;
 use remote_core::{
-    reconnect::STABLE_UPTIME, ClientCommand, ConnectOptions, DecodedRect, OptionsMismatch,
-    ProtocolDriver, ProtocolKind, ReconnectPolicy, Rect, RectPayload, SessionEvent, SessionHandle,
-    SessionState,
+    ClientCommand, ConnectOptions, DecodedRect, OptionsMismatch, ProtocolDriver, ProtocolKind,
+    ReconnectPolicy, Rect, RectPayload, SessionEvent, SessionHandle, SessionState,
+    reconnect::STABLE_UPTIME,
 };
 use std::{
     collections::HashMap,
@@ -1079,7 +1078,12 @@ mod tests {
         assert_eq!(on.video_area, on.video);
         assert_eq!(on.video, !cfg!(target_os = "linux"));
     }
-    fn unit(width: u32, height: u32, area: Option<boundary_session::Rect>, fresh: bool) -> boundary_session::VideoUnit {
+    fn unit(
+        width: u32,
+        height: u32,
+        area: Option<boundary_session::Rect>,
+        fresh: bool,
+    ) -> boundary_session::VideoUnit {
         boundary_session::VideoUnit {
             width,
             height,
@@ -1109,17 +1113,40 @@ mod tests {
         let first = video.rect(unit(1920, 1200, None, true), size, true);
         assert_eq!(first.rect, rect(0, 0, 1920, 1200));
         assert!(reset(&first));
-        assert!(!reset(&video.rect(unit(1920, 1200, None, false), size, false)));
+        assert!(!reset(&video.rect(
+            unit(1920, 1200, None, false),
+            size,
+            false
+        )));
         // Then a part, at its own place, half the size: a new decoder.
         let part = video.rect(unit(128, 64, Some(area(128, 256)), false), size, false);
         assert_eq!(part.rect, rect(128, 64, 256, 128));
-        assert!(reset(&part), "another part of the screen starts the decoder again");
-        assert!(!reset(&video.rect(unit(128, 64, Some(area(128, 256)), false), size, false)));
+        assert!(
+            reset(&part),
+            "another part of the screen starts the decoder again"
+        );
+        assert!(!reset(&video.rect(
+            unit(128, 64, Some(area(128, 256)), false),
+            size,
+            false
+        )));
         // The same part at full size, then another part.
-        assert!(reset(&video.rect(unit(256, 128, Some(area(128, 256)), false), size, false)));
-        assert!(reset(&video.rect(unit(256, 128, Some(area(0, 256)), false), size, false)));
+        assert!(reset(&video.rect(
+            unit(256, 128, Some(area(128, 256)), false),
+            size,
+            false
+        )));
+        assert!(reset(&video.rect(
+            unit(256, 128, Some(area(0, 256)), false),
+            size,
+            false
+        )));
         // And back to the whole screen.
-        assert!(reset(&video.rect(unit(1920, 1200, None, false), size, false)));
+        assert!(reset(&video.rect(
+            unit(1920, 1200, None, false),
+            size,
+            false
+        )));
         assert!(video.stale);
     }
     #[test]

@@ -105,7 +105,10 @@ fn a_host_too_busy_to_run_for_seconds_keeps_its_helper() {
     hosts.spawn(async { std::thread::sleep(Duration::from_millis(6500)) });
     std::thread::sleep(Duration::from_millis(6600));
     assert_eq!(ended(&hosts, &mut host, Duration::from_secs(3)), None);
-    assert_eq!(ended(&helpers, &mut helper, Duration::from_millis(100)), None);
+    assert_eq!(
+        ended(&helpers, &mut helper, Duration::from_millis(100)),
+        None
+    );
     host.stop();
     helper.stop();
 }
