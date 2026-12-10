@@ -817,7 +817,8 @@ where
     let (session, mut worker) = session::channels();
     worker.tools_tx.send_replace(p.tools);
     worker.clipboard_read.send_replace(p.clipboard);
-    worker.sound_tx.send_replace(p.sound);
+    // The helper's permission decides whether it may hear this computer.
+    worker.audio.allowed.send_replace(p.sound);
     let desktop = desktop.clone();
     let (secure_desktop, elevated) = (p.secure_desktop, p.elevated);
     // The session ends when whoever holds it lets go, or when this

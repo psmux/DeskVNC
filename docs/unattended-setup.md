@@ -17,7 +17,7 @@ plain description and Select all:
 | Windows that run as administrator | yes | not applicable | not applicable |
 | Helper tools run commands and copy files | yes, as the signed in person | yes | yes |
 | Clipboard | yes, never at the sign in screen | yes | yes |
-| Sound | setting read by the audio work, default allowed | same | same |
+| Sound | yes, muted until the helper unmutes | yes, macOS 13 and later | not yet |
 | Commands as the system account at the sign in screen and while locked | yes, admin only | not offered | not offered |
 | Start before anyone signs in | service | LaunchAgent in the login window | systemd service |
 | Firewall | Windows Firewall rules | application firewall | ufw or firewalld port |
