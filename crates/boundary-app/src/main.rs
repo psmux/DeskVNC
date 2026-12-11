@@ -33,6 +33,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 fn main() -> eframe::Result {
+    // Referenced at run time, so no linker drops it: `#[used]` alone did
+    // not keep it in the Windows release build.
+    std::hint::black_box(VERSION_MARK.as_bytes());
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
     // Answered before anything else: these never open a window, so they

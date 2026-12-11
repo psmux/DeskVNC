@@ -339,7 +339,33 @@ pub fn version_in(bytes: &[u8]) -> Option<String> {
         }
         from = start;
     }
-    None
+    windows_resource_version(bytes)
+}
+
+/// The ProductVersion of a Windows version resource that names DeskVNC
+/// Support, which its Windows builds carry as well. Strings there are
+/// UTF-16, the value padded to four bytes after the key.
+fn windows_resource_version(bytes: &[u8]) -> Option<String> {
+    let utf16 = |s: &str| {
+        s.encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<u8>>()
+    };
+    let find = |needle: &[u8]| bytes.windows(needle.len()).position(|w| w == needle);
+    find(&utf16("DeskVNC Support"))?;
+    let mut key = utf16("ProductVersion");
+    key.extend_from_slice(&[0, 0]);
+    let at = find(&key)? + key.len();
+    let rest = &bytes[at..bytes.len().min(at + 64)];
+    let start = rest.iter().position(|b| *b != 0)?;
+    let version: String = rest[start..]
+        .chunks_exact(2)
+        .map_while(|pair| {
+            (pair[1] == 0 && (pair[0].is_ascii_digit() || pair[0] == b'.'))
+                .then_some(pair[0] as char)
+        })
+        .collect();
+    (!version.is_empty()).then_some(version)
 }
 
 /// The installed copy of DeskVNC Support to use, if there is one.
@@ -432,6 +458,27 @@ mod tests {
         assert_eq!(version_in(&program).as_deref(), Some("0.37.1"));
         assert_eq!(version_in(b"nothing here"), None);
         assert_eq!(version_in(b"DESKVNC_SUPPORT_VERSION=abc;"), None);
+        // A Windows version resource that names DeskVNC Support.
+        let utf16 = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>()
+        };
+        let mut resource = utf16("ProductName");
+        resource.extend_from_slice(&[0, 0]);
+        resource.extend(utf16("DeskVNC Support"));
+        resource.extend_from_slice(&[0, 0]);
+        resource.extend(utf16("ProductVersion"));
+        resource.extend_from_slice(&[0, 0, 0, 0]);
+        resource.extend(utf16("0.37.1"));
+        resource.extend_from_slice(&[0, 0]);
+        assert_eq!(version_in(&resource).as_deref(), Some("0.37.1"));
+        // Another program's resource is not DeskVNC Support's.
+        let other: Vec<u8> = resource
+            .iter()
+            .map(|b| if *b == b'D' { b'X' } else { *b })
+            .collect();
+        assert_eq!(version_in(&other), None);
     }
 
     #[test]
