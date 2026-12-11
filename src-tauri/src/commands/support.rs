@@ -17,6 +17,7 @@
 
 use boundary_provision::{autostart, network::Profile};
 use boundary_session::{
+    permissions::{Permission, Permissions},
     unattended::{self, Access, Listener, Notice, SecretKey, MIN_PASSWORD},
     Approval, Event, Session,
 };
@@ -144,6 +145,87 @@ struct Model {
     message_error: bool,
     autostart: bool,
     last_start: Option<Instant>,
+    /// DeskVNC Support runs for this person and answers unattended
+    /// connections, so this app does not: one answerer per computer, and
+    /// the installed app, which the service backs, is the one that stays.
+    /// Settings here are that app's settings too: both read one file.
+    support_answers: bool,
+    support_checked: Option<Instant>,
+    /// When the settings file last changed as this app knows it, so a change
+    /// DeskVNC Support made is read in.
+    access_seen: Option<std::time::SystemTime>,
+    /// What DeskVNC Support says is set up on this computer, from
+    /// `--status-json`. `None` until asked, or with no copy installed.
+    setup: Option<serde_json::Value>,
+    setup_busy: bool,
+}
+
+/// One line of the permission list, as Support draws it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionRow {
+    /// The field's name in [`Permissions`] as it travels to the window.
+    key: &'static str,
+    label: &'static str,
+    detail: &'static str,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HelperSummary {
+    id: String,
+    /// What they may do now: their list within what the computer allows.
+    summary: String,
+}
+
+/// The name a permission's field has in [`Permissions`].
+fn permission_key(p: Permission) -> &'static str {
+    match p {
+        Permission::Control => "control",
+        Permission::SecureDesktop => "secure_desktop",
+        Permission::Elevated => "elevated",
+        Permission::Tools => "tools",
+        Permission::Clipboard => "clipboard",
+        Permission::Sound => "sound",
+        Permission::SystemTools => "system_tools",
+    }
+}
+
+/// When `path` last changed.
+fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// The copy of DeskVNC Support to ask about setup: the installed one, else
+/// the one running.
+fn support_exe() -> Option<PathBuf> {
+    boundary_provision::instance::installed_support().or_else(|| {
+        boundary_provision::instance::running_support()
+            .map(|c| c.exe)
+            .filter(|p| p.is_file())
+    })
+}
+
+/// Run DeskVNC Support with `args` and wait for it.
+fn run_support(exe: &std::path::Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut command = std::process::Command::new(exe);
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command.output()
+}
+
+/// What DeskVNC Support says is set up, or `None` without a copy.
+fn read_setup() -> Option<serde_json::Value> {
+    let exe = support_exe()?;
+    let output = run_support(&exe, &["--status-json"]).ok()?;
+    let mut value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("program".into(), exe.display().to_string().into());
+    }
+    Some(value)
 }
 
 /// What the window shows. Rebuilt from the model on every poll.
@@ -204,8 +286,21 @@ struct UnattendedView {
     addresses: Vec<String>,
     autostart: bool,
     helpers: Vec<unattended::Helper>,
+    helper_summaries: Vec<HelperSummary>,
     has_password: bool,
     min_password: usize,
+    /// What this computer allows any helper.
+    computer: Permissions,
+    computer_summary: String,
+    /// What the password allows, once chosen.
+    password_permissions: Option<Permissions>,
+    password_summary: String,
+    /// The list's lines, so the window shows the same words as Support.
+    permission_list: Vec<PermissionRow>,
+    support_answers: bool,
+    support_installed: bool,
+    setup: Option<serde_json::Value>,
+    setup_busy: bool,
     message: String,
     error: bool,
     active: Vec<ActiveView>,
@@ -278,10 +373,20 @@ impl Model {
             message_error: false,
             autostart: autostart::enabled(AUTOSTART),
             last_start: None,
+            support_answers: false,
+            support_checked: None,
+            access_seen: None,
+            setup: None,
+            setup_busy: false,
         };
+        // An entry left by another copy of DeskVNC starts this one now.
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = autostart::repair(AUTOSTART, &exe);
+        }
         match load_unattended() {
             Ok((path, key, access)) => {
                 model.machine = unattended::machine_id(&key);
+                model.access_seen = modified(&path);
                 model.access_path = path;
                 model.key = Some(key);
                 model.access = access;
@@ -417,11 +522,56 @@ impl Model {
             let message = format!("{error:#}");
             self.fail(message.clone());
             message
-        })
+        })?;
+        self.access_seen = modified(&self.access_path);
+        Ok(())
+    }
+    /// Read the settings again when DeskVNC Support changed them.
+    fn reload_if_changed(&mut self) {
+        let now = modified(&self.access_path);
+        if now.is_none() || now == self.access_seen {
+            return;
+        }
+        if let Ok(access) = Access::load(&self.access_path) {
+            self.access_seen = now;
+            let was = self.access.enabled;
+            self.access = access;
+            if was && !self.access.enabled {
+                self.halt();
+            }
+        }
+    }
+    /// Look, every few seconds, whether DeskVNC Support runs for this
+    /// person, and step aside for it.
+    fn watch_support(&mut self) {
+        if self
+            .support_checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+        {
+            return;
+        }
+        self.support_checked = Some(Instant::now());
+        let answers = boundary_provision::instance::running_support().is_some();
+        if answers == self.support_answers {
+            return;
+        }
+        self.support_answers = answers;
+        if answers {
+            if self.listener.is_some() {
+                self.halt();
+            }
+            self.say("DeskVNC Support is running and answers unattended connections for this computer. What you change here changes it too");
+        } else {
+            // It quit: this app answers again on the next poll.
+            self.last_start = None;
+        }
     }
     fn start_listener(&mut self) {
         let Some(key) = self.key.clone() else { return };
         if self.listener.is_some() {
+            return;
+        }
+        if self.support_answers {
             return;
         }
         self.last_start = Some(Instant::now());
@@ -498,6 +648,8 @@ impl Model {
     /// helper is asking to be let in, or came in unattended.
     fn poll(&mut self) -> bool {
         let mut raise = false;
+        self.watch_support();
+        self.reload_if_changed();
         if self.permission_check.elapsed() > Duration::from_secs(1) {
             self.screen_permission = boundary_platform::screen_permission();
             self.input_permission = boundary_platform::input_permission();
@@ -762,8 +914,48 @@ impl Model {
                 addresses: self.addresses.clone(),
                 autostart: self.autostart,
                 helpers: self.access.helpers.clone(),
+                helper_summaries: self
+                    .access
+                    .helpers
+                    .iter()
+                    .map(|h| {
+                        let mut p = h.permissions().and(self.access.computer);
+                        p.system_tools = h.system_tools;
+                        HelperSummary {
+                            id: h.id.clone(),
+                            summary: p.summary(),
+                        }
+                    })
+                    .collect(),
                 has_password: self.access.has_password(),
                 min_password: MIN_PASSWORD,
+                computer: self.access.computer,
+                computer_summary: self.access.computer.summary(),
+                password_permissions: self.access.password_permissions,
+                password_summary: if !self.access.has_password() {
+                    "No password is set.".into()
+                } else if self.access.password_chosen() {
+                    format!(
+                        "Set. A helper using it may: {}",
+                        self.access.password_grants().and(self.access.computer).summary()
+                    )
+                } else {
+                    "Set. A helper using it may view and control.".into()
+                },
+                permission_list: Permission::ALL
+                    .iter()
+                    .filter(|p| **p != Permission::SystemTools)
+                    .map(|p| PermissionRow {
+                        key: permission_key(*p),
+                        label: p.label(),
+                        detail: p.detail(),
+                    })
+                    .collect(),
+                support_answers: self.support_answers,
+                support_installed: boundary_provision::instance::installed_support().is_some(),
+                setup: self.setup.clone(),
+                setup_busy: self.setup_busy,
+
                 message: self.message.clone(),
                 error: self.message_error,
                 active: self
@@ -1096,8 +1288,141 @@ pub async fn support_set_autostart(
         Ok(())
     })
 }
+/// What this computer allows any helper. Running commands as the system
+/// account is an administrator's choice and is never changed here.
+#[tauri::command]
+pub async fn support_set_computer_permissions(
+    app: AppHandle,
+    support: Shared<'_>,
+    permissions: Permissions,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        let mut p = permissions;
+        p.system_tools = m.access.computer.system_tools;
+        m.access.computer = p;
+        m.save()?;
+        m.say("This computer now allows what you ticked");
+        Ok(())
+    })
+}
+/// Everything one paired helper may do, within what the computer allows.
+#[tauri::command]
+pub async fn support_set_helper_permissions(
+    app: AppHandle,
+    support: Shared<'_>,
+    id: String,
+    permissions: Permissions,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        let helper = m
+            .access
+            .helpers
+            .iter()
+            .find(|h| h.id == id)
+            .ok_or("That helper is no longer paired")?;
+        let mut p = permissions;
+        p.system_tools = helper.system_tools;
+        m.access.set_helper(&id, p);
+        m.save()
+    })
+}
+/// What a helper using the password may do. Choosing it also pairs them
+/// when they connect, as in DeskVNC Support.
+#[tauri::command]
+pub async fn support_set_password_permissions(
+    app: AppHandle,
+    support: Shared<'_>,
+    permissions: Permissions,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        if !m.access.has_password() {
+            return Err("Set a password first".into());
+        }
+        let mut p = permissions;
+        p.system_tools = m
+            .access
+            .password_permissions
+            .is_some_and(|old| old.system_tools);
+        m.access.password_permissions = Some(p);
+        m.save()?;
+        m.say("The password now allows what you ticked");
+        Ok(())
+    })
+}
+/// Ask DeskVNC Support what is set up on this computer.
+#[tauri::command]
+pub async fn support_setup_status(app: AppHandle, support: Shared<'_>) -> Result<(), String> {
+    let setup = tokio::task::spawn_blocking(read_setup)
+        .await
+        .map_err(|e| e.to_string())?;
+    support.act(&app, |m| {
+        m.setup = setup;
+        Ok(())
+    })
+}
+/// Set up everything that is missing, through DeskVNC Support, with one
+/// administrator prompt, by the same rules as its own button.
+#[tauri::command]
+pub async fn support_set_up(app: AppHandle, support: Shared<'_>) -> Result<(), String> {
+    let exe = support_exe().ok_or(
+        "DeskVNC Support is not installed on this computer. Install it to start before sign in and at the lock screen",
+    )?;
+    support.act(&app, |m| {
+        m.setup_busy = true;
+        m.say("Your system asks once for an administrator");
+        Ok(())
+    })?;
+    let (result, setup) = tokio::task::spawn_blocking(move || {
+        let result = run_support(&exe, &["--set-up"]);
+        (result, read_setup())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    support.act(&app, |m| {
+        m.setup_busy = false;
+        m.setup = setup;
+        match result {
+            Ok(output) if output.status.success() => {
+                m.say("Set up. Nothing asks for an administrator again, after a restart too");
+                Ok(())
+            }
+            Ok(output) => {
+                let why = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let why = if why.is_empty() {
+                    "It was cancelled, or did not finish".to_string()
+                } else {
+                    why
+                };
+                m.fail(why.clone());
+                Err(why)
+            }
+            Err(error) => {
+                m.fail(error.to_string());
+                Err(error.to_string())
+            }
+        }
+    })
+}
+/// Bring DeskVNC Support forward on its Permissions page, starting the
+/// installed copy if it is not running.
+#[tauri::command]
+pub async fn support_open_support() -> Result<(), String> {
+    use boundary_provision::instance;
+    if instance::running_support().is_some() {
+        let dir = boundary_provision::platform::data_dir().map_err(|e| format!("{e:#}"))?;
+        return instance::send(&dir, "support", instance::Request::Permissions)
+            .map_err(|e| e.to_string());
+    }
+    let exe = instance::installed_support().ok_or("DeskVNC Support is not installed on this computer")?;
+    std::process::Command::new(exe)
+        .arg("--permissions")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 /// End one unattended helper's session.
 #[tauri::command]
+
 pub async fn support_end_unattended(
     app: AppHandle,
     support: Shared<'_>,

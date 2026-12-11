@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BoundaryProviderSetup } from "./BoundaryProviderSetup";
-import { writeClipboard } from "../lib/tauri";
+import { openExternal, writeClipboard } from "../lib/tauri";
 import { copyButtonLabel, copyFailedHint, copyOutcomeMs, type CopyOutcome } from "../lib/copyButton";
 import { isMac } from "../lib/util";
 import {
@@ -9,6 +9,7 @@ import {
   support,
   useSupport,
   type NetworkProfile,
+  type Permissions,
   type SupportView,
 } from "../lib/support";
 
@@ -82,6 +83,19 @@ function Body({ view, onClose }: { view: SupportView; onClose: () => void }): Re
       </section>
       {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
       <StatusLine view={view} />
+      <details className="rounded-lg border border-subtle p-4" open={view.unattended.enabled}>
+        <summary className="cursor-pointer font-medium">
+          Permissions{" "}
+          <span className="text-sm font-normal text-secondary">
+            {view.unattended.enabled
+              ? `Unattended access on: ${view.unattended.computerSummary}`
+              : "Unattended access off"}
+          </span>
+        </summary>
+        <div className="mt-4">
+          <PermissionsPanel view={view} run={run} />
+        </div>
+      </details>
       <details className="rounded-lg border border-subtle p-4">
         <summary className="cursor-pointer font-medium">Settings</summary>
         <div className="mt-4 flex flex-col gap-6">
@@ -258,7 +272,8 @@ function UnattendedSummary({ view }: { view: SupportView }): ReactNode {
         {u.enabled ? (
           <span className="text-success">{u.reachable ? "On" : "Starting"}</span>
         ) : (
-          <span className="text-secondary">Off. Change it under Settings.</span>
+          <span className="text-secondary">Off. Switch it on under Permissions.</span>
+
         )}
       </p>
       {u.enabled ? (
@@ -325,7 +340,7 @@ function Sharing({ view, run }: { view: SupportView; run: Run }): ReactNode {
       {helper ? (
         helper.paired ? (
           <p className="text-sm text-secondary">
-            {helper.name} can connect to this computer any time. Remove them under Settings, Unattended access, to stop
+            {helper.name} can connect to this computer any time. Remove them under Permissions, Paired helpers, to stop
             it.
           </p>
         ) : (
@@ -444,30 +459,14 @@ function DirectAddresses({ addresses, reachable, run }: { addresses: string[]; r
 
 function UnattendedSettings({ view, run }: { view: SupportView; run: Run }): ReactNode {
   const u = view.unattended;
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [local, setLocal] = useState("");
-  const setNewPassword = () => {
-    setLocal("");
-    if (password !== confirm) {
-      setLocal("The two passwords differ");
-      return;
-    }
-    run(() => support.setPassword(password));
-    setPassword("");
-    setConfirm("");
-  };
   return (
     <section className="flex flex-col gap-2 text-sm">
       <h3 className="font-semibold">Unattended access</h3>
       <p className="text-secondary">
         Let people you trust connect to this computer when nobody is here to approve. Off unless you switch it on.
-        DeskVNC must be running for it to work.
+        DeskVNC, or DeskVNC Support, must be running for it to work.
       </p>
-      <label className="flex items-center gap-2">
-        <input type="checkbox" checked={u.enabled} onChange={(event) => run(() => support.setUnattended(event.target.checked))} />
-        Allow unattended access to this computer
-      </label>
+      <UnattendedSwitch view={view} run={run} />
       {u.enabled ? (
         <div>
           <p className="text-xs text-secondary">{u.reachable ? "This computer's ID, reachable now" : "This computer's ID"}</p>
@@ -485,44 +484,338 @@ function UnattendedSettings({ view, run }: { view: SupportView; run: Run }): Rea
         <input type="checkbox" checked={u.autostart} onChange={(event) => run(() => support.setAutostart(event.target.checked))} />
         Start DeskVNC when I sign in, so it is ready
       </label>
-      <p className="mt-2 text-xs text-secondary">Paired helpers</p>
+      <p className="text-xs text-secondary">
+        Paired helpers, the unattended password, what each may do and what is set up on this computer are under
+        Permissions, above.
+      </p>
+      {u.message ? <p className={u.error ? "text-danger" : "text-success"}>{u.message}</p> : null}
+    </section>
+  );
+}
+
+function UnattendedSwitch({ view, run }: { view: SupportView; run: Run }): ReactNode {
+  return (
+    <label className="flex items-center gap-2">
+      <input
+        type="checkbox"
+        checked={view.unattended.enabled}
+        onChange={(event) => run(() => support.setUnattended(event.target.checked))}
+      />
+      Allow unattended access to this computer
+    </label>
+  );
+}
+
+/**
+ * Who may connect unattended and what each may do, and what is set up on this
+ * computer, in one place: the same lists, rules and setup as DeskVNC Support's
+ * Permissions page. Setup that needs the installed service goes through
+ * DeskVNC Support itself (`--status-json`, `--set-up`).
+ */
+function PermissionsPanel({ view, run }: { view: SupportView; run: Run }): ReactNode {
+  const u = view.unattended;
+  return (
+    <div className="flex flex-col gap-6 text-sm">
+      {u.supportAnswers ? (
+        <div className="rounded-md border border-subtle p-3">
+          <p>
+            DeskVNC Support is running and answers unattended connections for this computer, so DeskVNC does not.
+            What you change here changes it too.
+          </p>
+          <button type="button" className="btn-secondary mt-2" onClick={() => run(() => support.openSupport())}>
+            Open DeskVNC Support
+          </button>
+        </div>
+      ) : null}
+      <section className="flex flex-col gap-2">
+        <h3 className="font-semibold">Unattended access</h3>
+        {u.enabled ? (
+          <p className="text-secondary">
+            On.{" "}
+            {u.helpers.length === 0
+              ? "No helper is paired yet."
+              : u.helpers.length === 1
+                ? "One paired helper may connect."
+                : `${u.helpers.length} paired helpers may connect.`}{" "}
+            {u.hasPassword ? "The unattended password is set." : "No unattended password."}
+          </p>
+        ) : (
+          <p className="text-secondary">
+            Off. Nobody connects without you clicking Allow. Switch it on to let the helpers below, or anyone with the
+            unattended password, connect when nobody is here, with only what you allow on this page.
+          </p>
+        )}
+        <UnattendedSwitch view={view} run={run} />
+      </section>
+      {u.enabled ? <SetupRows view={view} run={run} /> : null}
+      <ComputerPermissions view={view} run={run} />
+      <HelperPermissions view={view} run={run} />
+      <PasswordPermissions view={view} run={run} />
+      {u.message ? <p className={u.error ? "text-danger" : "text-success"}>{u.message}</p> : null}
+    </div>
+  );
+}
+
+/** Select all, then each line with its detail, as Support draws it. */
+function PermissionList({
+  view,
+  value,
+  onChange,
+}: {
+  view: SupportView;
+  value: Permissions;
+  onChange: (next: Permissions) => void;
+}): ReactNode {
+  const rows = view.unattended.permissionList;
+  const all = rows.every((row) => value[row.key]);
+  return (
+    <div className="flex flex-col gap-1">
+      <label className="flex items-center gap-2 font-medium">
+        <input
+          type="checkbox"
+          checked={all}
+          onChange={(event) => {
+            const next = { ...value };
+            for (const row of rows) next[row.key] = event.target.checked;
+            onChange(next);
+          }}
+        />
+        Select all
+      </label>
+      <div className="ml-5 flex flex-col gap-1">
+        {rows.map((row) => (
+          <div key={row.key}>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={value[row.key]}
+                onChange={(event) => onChange({ ...value, [row.key]: event.target.checked })}
+              />
+              {row.label}
+            </label>
+            <p className="ml-6 text-xs text-secondary">{row.detail}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** A list folded behind Edit, with Save and Cancel. */
+function EditablePermissions({
+  view,
+  value,
+  save,
+  run,
+}: {
+  view: SupportView;
+  value: Permissions;
+  save: (next: Permissions) => Promise<unknown>;
+  run: Run;
+}): ReactNode {
+  const [draft, setDraft] = useState<Permissions | null>(null);
+  if (!draft) {
+    return (
+      <button type="button" className="btn-secondary self-start px-2.5 py-1 text-xs" onClick={() => setDraft(value)}>
+        Edit
+      </button>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-subtle p-3">
+      <PermissionList view={view} value={draft} onChange={setDraft} />
+      <div className="flex gap-2">
+        <button
+          type="button"
+          className="btn-primary"
+          onClick={() => {
+            run(() => save(draft));
+            setDraft(null);
+          }}
+        >
+          Save
+        </button>
+        <button type="button" className="btn-secondary" onClick={() => setDraft(null)}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function StateRow({ ok, label }: { ok: boolean; label: string }): ReactNode {
+  return (
+    <li className="flex items-baseline gap-2">
+      <span className={ok ? "text-success" : "text-danger"}>{ok ? "Allowed" : "Missing"}</span>
+      <span>{label}</span>
+    </li>
+  );
+}
+
+const SUPPORT_DOWNLOAD = "https://github.com/psmux/DeskVNC/releases/latest";
+
+/** What is set up on this computer, with the one Set up button on top. */
+function SetupRows({ view, run }: { view: SupportView; run: Run }): ReactNode {
+  const u = view.unattended;
+  const setup = u.setup;
+  useEffect(() => {
+    void support.setupStatus().catch(() => undefined);
+  }, [u.supportInstalled]);
+  const windows = !isMac() && navigator.userAgent.includes("Windows");
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="font-semibold">Set up on this computer</h3>
+      {setup ? (
+        <>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-primary" disabled={u.setupBusy} onClick={() => run(() => support.setUp())}>
+              Set up everything that is missing
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => run(() => support.setupStatus())}>
+              Look again
+            </button>
+          </div>
+          <p className="text-xs text-secondary">
+            Asks for an administrator once, and only if something needs one. Done by DeskVNC Support {setup.version}.
+          </p>
+          <ul className="flex flex-col gap-1">
+            {setup.loginSupported ? (
+              <StateRow
+                ok={setup.login}
+                label={
+                  isMac()
+                    ? "Start before anyone signs in, at the login window"
+                    : "Start before anyone signs in, such as after a restart, and at the lock screen and UAC prompts"
+                }
+              />
+            ) : null}
+            <StateRow ok={setup.firewall} label="Allowed through the firewall, so helpers on this network connect directly" />
+            <StateRow ok={setup.autostart === "current"} label="DeskVNC Support starts when you sign in, from the installed copy" />
+            {setup.autostart === "stale" && setup.autostartProgram ? (
+              <li className="ml-6 text-xs text-secondary">
+                Signing in starts {setup.autostartProgram}, which is missing or is not the copy installed here. Set up
+                fixes it.
+              </li>
+            ) : null}
+            {windows ? (
+              <StateRow
+                ok={setup.startsElevated || !setup.elevatedWanted}
+                label="Starts as administrator at every sign in, without asking, for windows that run as administrator"
+              />
+            ) : null}
+          </ul>
+          <p className="text-xs text-secondary">
+            Running commands as the system account:{" "}
+            {setup.systemToolsPassword || setup.systemToolsHelpers.length > 0
+              ? `allowed for ${[
+                  setup.systemToolsHelpers.length > 0 ? `${setup.systemToolsHelpers.length} helper(s)` : null,
+                  setup.systemToolsPassword ? "the password" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" and ")}`
+              : "allowed for nobody"}
+            . Only an administrator can change it, with its own question, in DeskVNC Support.{" "}
+            <button type="button" className="underline" onClick={() => run(() => support.openSupport())}>
+              Change it there
+            </button>
+          </p>
+        </>
+      ) : u.supportInstalled ? (
+        <p className="text-secondary">Asking DeskVNC Support what is set up…</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <p className="text-secondary">
+            Starting before anyone signs in, working at the lock screen and UAC prompts, the firewall and running as
+            administrator are set up by DeskVNC Support, which installs a small service. It is not installed on this
+            computer. Until it is, helpers reach this computer only while DeskVNC runs and you are signed in.
+          </p>
+          <button type="button" className="btn-secondary self-start" onClick={() => void openExternal(SUPPORT_DOWNLOAD)}>
+            Get DeskVNC Support
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ComputerPermissions({ view, run }: { view: SupportView; run: Run }): ReactNode {
+  const u = view.unattended;
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="font-semibold">What helpers may do on this computer</h3>
+      <p>{u.computerSummary}</p>
+      <p className="text-xs text-secondary">Each paired helper, and the password, can be given less than this, never more.</p>
+      <EditablePermissions
+        view={view}
+        value={u.computer}
+        save={(next) => support.setComputerPermissions(next)}
+        run={run}
+      />
+    </section>
+  );
+}
+
+function HelperPermissions({ view, run }: { view: SupportView; run: Run }): ReactNode {
+  const u = view.unattended;
+  const summary = (id: string) => u.helperSummaries.find((s) => s.id === id)?.summary ?? "";
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="font-semibold">Paired helpers</h3>
       {u.helpers.length === 0 ? (
         <p className="text-xs text-secondary">
-          None yet. During a support session, choose Let them connect any time to pair the helper.
+          None yet. During a support session, choose Let them connect any time to pair the helper. A helper who uses the
+          unattended password is paired too.
         </p>
       ) : (
-        <ul className="flex flex-col gap-1">
+        <ul className="flex flex-col gap-3">
           {u.helpers.map((helper) => (
-            <li key={helper.id} className="flex flex-wrap items-center gap-3">
-              <span className="font-medium">{helper.name}</span>
-              <span className="mono text-xs text-secondary">{shortId(helper.id)}</span>
-              <label className="flex items-center gap-1 text-xs">
-                <input
-                  type="checkbox"
-                  checked={helper.control}
-                  onChange={(event) => run(() => support.setHelper(helper.id, event.target.checked, helper.tools))}
-                />
-                may control
-              </label>
-              <label
-                className="flex items-center gap-1 text-xs"
-                title="For a helper whose tools, such as DeskVNC's agents, work on this computer while you are away. Commands run as you."
-              >
-                <input
-                  type="checkbox"
-                  checked={helper.tools}
-                  onChange={(event) => run(() => support.setHelper(helper.id, helper.control, event.target.checked))}
-                />
-                may run commands and copy files
-              </label>
-              <button type="button" className="btn-secondary ml-auto px-2.5 py-1 text-xs" onClick={() => run(() => support.removeHelper(helper.id))}>
-                Remove
-              </button>
+            <li key={helper.id} className="flex flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-medium">{helper.name}</span>
+                <span className="mono text-xs text-secondary">{shortId(helper.id)}</span>
+                {helper.by_password ? <span className="text-xs text-secondary">(paired after using the password)</span> : null}
+                <button
+                  type="button"
+                  className="btn-secondary ml-auto px-2.5 py-1 text-xs"
+                  onClick={() => run(() => support.removeHelper(helper.id))}
+                >
+                  Remove
+                </button>
+              </div>
+              <p className="text-xs text-secondary">May: {summary(helper.id)}</p>
+              <EditablePermissions
+                view={view}
+                value={helper}
+                save={(next) => support.setHelperPermissions(helper.id, next)}
+                run={run}
+              />
             </li>
           ))}
         </ul>
       )}
-      <p className="mt-2 text-xs text-secondary">Unattended password</p>
+    </section>
+  );
+}
+
+function PasswordPermissions({ view, run }: { view: SupportView; run: Run }): ReactNode {
+  const u = view.unattended;
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [local, setLocal] = useState("");
+  const setNewPassword = () => {
+    setLocal("");
+    if (password !== confirm) {
+      setLocal("The two passwords differ");
+      return;
+    }
+    run(() => support.setPassword(password));
+    setPassword("");
+    setConfirm("");
+  };
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="font-semibold">Unattended password</h3>
+      <p>{u.passwordSummary}</p>
       <p className="text-xs text-secondary">
         Optional. Lets a helper who was never paired connect with this computer's ID and the password. At least{" "}
         {u.minPassword} characters. Five wrong tries pause it for 15 minutes.
@@ -554,7 +847,29 @@ function UnattendedSettings({ view, run }: { view: SupportView; run: Run }): Rea
         ) : null}
       </div>
       {local ? <p className="text-danger">{local}</p> : null}
-      {u.message ? <p className={u.error ? "text-danger" : "text-success"}>{u.message}</p> : null}
+      {u.hasPassword ? (
+        <>
+          <p className="text-xs text-secondary">
+            A helper using the password is paired with exactly this when they connect, and appears under Paired helpers.
+          </p>
+          <EditablePermissions
+            view={view}
+            value={
+              u.passwordPermissions ?? {
+                control: true,
+                secure_desktop: true,
+                elevated: true,
+                tools: false,
+                clipboard: true,
+                sound: true,
+                system_tools: false,
+              }
+            }
+            save={(next) => support.setPasswordPermissions(next)}
+            run={run}
+          />
+        </>
+      ) : null}
     </section>
   );
 }

@@ -15,12 +15,38 @@ export type NetworkProfile =
   | { mode: "Private"; address: string }
   | { mode: "Relay"; url: string };
 
-export interface PairedHelper {
+/** What a helper may do, as Rust's `Permissions` travels. */
+export interface Permissions {
+  control: boolean;
+  secure_desktop: boolean;
+  elevated: boolean;
+  tools: boolean;
+  clipboard: boolean;
+  sound: boolean;
+  system_tools: boolean;
+}
+export type PermissionKey = keyof Permissions;
+
+export interface PairedHelper extends Permissions {
   id: string;
   name: string;
-  control: boolean;
-  tools: boolean;
+  by_password?: boolean;
   added: number;
+}
+
+/** What DeskVNC Support says is set up, from `--status-json`. */
+export interface SetupStatus {
+  version: string;
+  loginSupported: boolean;
+  login: boolean;
+  firewall: boolean;
+  startsElevated: boolean;
+  elevatedWanted: boolean;
+  autostart: "off" | "current" | "stale";
+  autostartProgram: string | null;
+  systemToolsPassword: boolean;
+  systemToolsHelpers: string[];
+  program: string;
 }
 
 export interface SupportView {
@@ -57,8 +83,21 @@ export interface SupportView {
     addresses: string[];
     autostart: boolean;
     helpers: PairedHelper[];
+    /** What each helper may do now, in a few words. */
+    helperSummaries: { id: string; summary: string }[];
     hasPassword: boolean;
     minPassword: number;
+    computer: Permissions;
+    computerSummary: string;
+    passwordPermissions: Permissions | null;
+    passwordSummary: string;
+    /** The list's lines, in the same words DeskVNC Support uses. */
+    permissionList: { key: PermissionKey; label: string; detail: string }[];
+    /** DeskVNC Support runs and answers for this computer instead of DeskVNC. */
+    supportAnswers: boolean;
+    supportInstalled: boolean;
+    setup: SetupStatus | null;
+    setupBusy: boolean;
     message: string;
     error: boolean;
     /** Every helper connected unattended right now. */
@@ -139,6 +178,19 @@ export const support = {
   removeHelper: (id: string) => mustInvoke("support_remove_helper", { id }),
   setPassword: (password: string | null) => mustInvoke("support_set_password", { password }),
   setAutostart: (enabled: boolean) => mustInvoke("support_set_autostart", { enabled }),
+  setComputerPermissions: (permissions: Permissions) =>
+    mustInvoke("support_set_computer_permissions", { permissions }),
+  setHelperPermissions: (id: string, permissions: Permissions) =>
+    mustInvoke("support_set_helper_permissions", { id, permissions }),
+  setPasswordPermissions: (permissions: Permissions) =>
+    mustInvoke("support_set_password_permissions", { permissions }),
+  /** Ask DeskVNC Support what is set up; the answer arrives in the view. */
+  setupStatus: () => mustInvoke("support_setup_status"),
+  /** Set up everything missing through DeskVNC Support, one administrator prompt. */
+  setUp: () => mustInvoke("support_set_up"),
+  /** Bring DeskVNC Support forward on its Permissions page. */
+  openSupport: () => mustInvoke("support_open_support"),
+
   endUnattended: (id: number) => mustInvoke("support_end_unattended", { id }),
   stopUnattendedTools: (id: number) => mustInvoke("support_stop_unattended_tools", { id }),
   requestScreenPermission: () => mustInvoke("support_request_screen_permission"),
