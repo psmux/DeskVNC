@@ -1230,6 +1230,10 @@ mod imp {
             "failure {SERVICE} reset= 86400 actions= restart/5000/restart/5000/restart/30000"
         ));
         sc(&format!("start {SERVICE}"))?;
+        // The sign in entry starts the copy just installed from now on, not
+        // the one this ran from. The person's own app repairs it too, when
+        // this run is another account's.
+        let _ = crate::unattended::autostart::repair();
         Ok(())
     }
     pub fn uninstall() -> Result<()> {

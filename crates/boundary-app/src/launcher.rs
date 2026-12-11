@@ -80,6 +80,27 @@ pub fn install() -> Result<(PathBuf, PathBuf)> {
     Ok((write(&data, &program)?, program))
 }
 
+/// The copy `--install` put in the person's data folder, if there is one:
+/// the same kind as `current` (an AppImage or not) first.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn installed_program(current: &Path) -> Option<PathBuf> {
+    let data = data_home()?;
+    let image = Path::new("x.AppImage");
+    let plain = Path::new("x");
+    let (first, second) = if current
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("appimage"))
+        || std::env::var_os("APPIMAGE").is_some()
+    {
+        (image, plain)
+    } else {
+        (plain, image)
+    };
+    [program_path(&data, first), program_path(&data, second)]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
 /// Where the installed copy of the program lives under `data`.
 fn program_path(data: &Path, exe: &Path) -> PathBuf {
     let name = if exe

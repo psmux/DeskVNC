@@ -72,6 +72,9 @@ pub struct Unattended {
     message: String,
     error: bool,
     autostart: bool,
+    /// What the sign in entry starts, when that is another copy than the
+    /// one it should or a copy that is gone, and repairing it did not work.
+    autostart_stale: Option<String>,
     /// Whether the copy at the sign in screen is set up.
     login: bool,
     /// Setting that up or taking it away, which waits on an administrator.
@@ -149,6 +152,7 @@ impl Unattended {
             message: String::new(),
             error: false,
             autostart: autostart::enabled(),
+            autostart_stale: None,
             login: crate::login::enabled(),
             login_change: None,
             login_notice_dismissed: notice_dismissed(),
@@ -167,12 +171,16 @@ impl Unattended {
             login_sessions: Vec::new(),
             system_commands: Vec::new(),
         };
-        // Rewrite an existing sign in entry, so one written by an older copy
-        // picks up what this one adds (a restart after a crash on macOS) and
-        // points at where this copy is now.
-        if this.autostart {
+        // Point an existing sign in entry at the copy it should start: the
+        // installed one when there is one. An entry left by an older copy in
+        // Downloads went on starting that copy after the service installed a
+        // newer one. An entry that already starts the right copy is written
+        // again too, so it picks up what this version adds (a restart after
+        // a crash on macOS).
+        if this.autostart && !autostart::repair().unwrap_or(false) {
             let _ = autostart::set(true);
         }
+        this.autostart_stale = autostart::stale();
         // Said in the log too, for whoever looks at why the sign in screen
         // runs an older copy.
         if let (Some(refresh), Ok(dir)) = (
@@ -826,9 +834,28 @@ impl Unattended {
             .changed()
         {
             match autostart::set(autostart) {
-                Ok(()) => self.autostart = autostart,
+                Ok(()) => {
+                    self.autostart = autostart;
+                    self.autostart_stale = autostart::stale();
+                }
                 Err(error) => self.fail(format!("{error:#}")),
             }
+        }
+        if self.autostart
+            && let Some(stale) = self.autostart_stale.clone()
+        {
+            ui.horizontal_wrapped(|ui| {
+                theme::small(ui, &stale);
+                if ui.button("Fix it").clicked() {
+                    match autostart::set(true) {
+                        Ok(()) => {
+                            self.autostart_stale = autostart::stale();
+                            self.say("It starts the installed copy now");
+                        }
+                        Err(error) => self.fail(format!("{error:#}")),
+                    }
+                }
+            });
         }
         if self.access.enabled {
             ui.add_space(10.0);
@@ -1037,6 +1064,9 @@ impl Unattended {
         match change.try_recv() {
             Ok(Ok(())) => {
                 self.setup_change = None;
+                // The service's copy is in place now: the sign in entry
+                // starts that one.
+                let _ = autostart::repair();
                 self.login = crate::login::enabled();
                 self.status = crate::setup::status();
                 self.refresh = crate::login::refresh();
@@ -1462,6 +1492,7 @@ impl Unattended {
                 Ok((on, Ok(()))) => {
                     self.login = on;
                     self.login_change = None;
+                    let _ = autostart::repair();
                     // Taken away on purpose: the notice would only ask again.
                     if !on {
                         self.dismiss_login_notice();
@@ -1670,24 +1701,120 @@ pub fn computer_name() -> String {
 /// Starting the app, in the background, when the person signs in.
 pub mod autostart {
     use anyhow::Result;
-    use boundary_provision::autostart::{self, Entry};
+    use boundary_provision::autostart::{self, Entry, State};
+    use std::path::{Path, PathBuf};
 
     const ENTRY: Entry = Entry {
         name: "DeskVNC Support",
         label: "com.psmux.deskvnc.support",
         file: "deskvnc-support",
     };
+    /// Whether there is a sign in entry, current or in need of repair.
     pub fn enabled() -> bool {
         autostart::enabled(ENTRY)
     }
+    /// The entry against the copy it should start.
+    pub fn state() -> State {
+        autostart::state(ENTRY, &preferred())
+    }
+    /// A line for the settings when the entry needs repair, else `None`.
+    pub fn stale() -> Option<String> {
+        match state() {
+            State::Stale(Some(program)) => Some(format!(
+                "Signing in starts {}, which is missing or is not the copy installed here.",
+                program.display()
+            )),
+            State::Stale(None) => Some("Signing in starts a copy this app cannot read.".into()),
+            State::Off | State::Current => None,
+        }
+    }
+    /// Switch the entry on, for the preferred copy, or off.
     pub fn set(on: bool) -> Result<()> {
+        if !on {
+            return autostart::set_to(ENTRY, false, Path::new(""));
+        }
+        let wanted = preferred();
         // A translocated copy's path is gone after a restart. Always None
         // off macOS.
         anyhow::ensure!(
-            !on || crate::install::translocated().is_none(),
+            !is_this_copy(&wanted) || crate::install::translocated().is_none(),
             "Move DeskVNC Support to Applications first, so it can start when you sign in"
         );
-        autostart::set(ENTRY, on)
+        autostart::set_to(ENTRY, true, &wanted)
+    }
+    /// Point an entry that exists at the preferred copy, when it starts any
+    /// other or one that is gone. `Ok(true)` when it was rewritten. Needs no
+    /// administrator, so this runs whenever the app starts in the person's
+    /// session and after the service is installed or updated.
+    pub fn repair() -> Result<bool> {
+        let wanted = preferred();
+        if is_this_copy(&wanted) && crate::install::translocated().is_some() {
+            return Ok(false);
+        }
+        let repaired = autostart::repair(ENTRY, &wanted)?;
+        if repaired && let Ok(dir) = boundary_provision::platform::data_dir() {
+            crate::journal::note(
+                &dir,
+                "unattended.log",
+                &format!("pointed the sign in entry at {}", wanted.display()),
+            );
+        }
+        Ok(repaired)
+    }
+    fn is_this_copy(path: &Path) -> bool {
+        std::env::current_exe().is_ok_and(|exe| autostart::same_path(&exe, path))
+    }
+
+    /// The copy the entry should start: the one the service runs, else the
+    /// person's own installed copy, else this one.
+    pub fn preferred() -> PathBuf {
+        let current = std::env::current_exe().unwrap_or_default();
+        autostart::choose(&installed_copies(&current), &current, Path::is_file)
+    }
+
+    /// The installed copies, most preferred first.
+    pub fn installed_copies(current: &Path) -> Vec<PathBuf> {
+        #[allow(unused_mut)]
+        let mut copies = Vec::new();
+        #[cfg(windows)]
+        {
+            let _ = current;
+            if let Ok(installed) = crate::login::installed_path() {
+                copies.push(installed);
+            }
+            if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                copies.push(PathBuf::from(crate::setup::per_user_copy(&local)));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let binary = current
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "boundary".into());
+            copies.extend(mac_copies(
+                std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+                &binary,
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        copies.extend(crate::launcher::installed_program(current));
+        copies
+    }
+
+    /// The app in Applications, then in the person's own Applications.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn mac_copies(home: Option<&Path>, binary: &str) -> Vec<PathBuf> {
+        let inside = |apps: PathBuf| {
+            apps.join("DeskVNC Support.app")
+                .join("Contents/MacOS")
+                .join(binary)
+        };
+        let mut copies = vec![inside(PathBuf::from("/Applications"))];
+        if let Some(home) = home {
+            copies.push(inside(home.join("Applications")));
+        }
+        copies
     }
 }
 
