@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.2] (2026-12-12)
+
 ### Added
 
 * Scrollbars in the session view (issue #139). When the remote desktop is
