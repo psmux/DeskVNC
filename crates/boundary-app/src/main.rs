@@ -367,6 +367,9 @@ const ACTIVITY_LINES: usize = 8;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
+    /// Who may connect unattended, what each may do, and what is set up on
+    /// this computer for it.
+    Permissions,
     Settings,
 }
 struct App {
@@ -1040,6 +1043,9 @@ impl App {
                 } else {
                     theme::muted(ui, "Off");
                 }
+                if ui.small_button("Permissions").clicked() {
+                    self.page = Page::Permissions;
+                }
                 if ui.small_button("Change").clicked() {
                     self.page = Page::Settings;
                 }
@@ -1168,7 +1174,9 @@ impl App {
             theme::card(ui, |ui| {
                 theme::title(ui, "Unattended access");
                 ui.add_space(6.0);
-                self.unattended.settings(ui);
+                if self.unattended.settings(ui) {
+                    self.page = Page::Permissions;
+                }
             });
             ui.add_space(12.0);
             theme::card(ui, |ui| {
@@ -1638,12 +1646,24 @@ impl App {
                     if ui.add(theme::danger(ui, "End session")).clicked() {
                         self.stop();
                     }
-                } else if self.page == Page::Settings {
-                    if ui.button("Done").clicked() {
+                } else {
+                    // Right to left: Settings, then Permissions, then Done.
+                    if ui
+                        .selectable_label(self.page == Page::Settings, "Settings")
+                        .clicked()
+                    {
+                        self.page = Page::Settings;
+                    }
+                    if ui
+                        .selectable_label(self.page == Page::Permissions, "Permissions")
+                        .on_hover_text("Who may connect unattended, what each may do, and what is set up on this computer")
+                        .clicked()
+                    {
+                        self.page = Page::Permissions;
+                    }
+                    if self.page != Page::Home && ui.button("Done").clicked() {
                         self.page = Page::Home;
                     }
-                } else if ui.button("Settings").clicked() {
-                    self.page = Page::Settings;
                 }
             });
         });
@@ -1659,6 +1679,14 @@ impl App {
             self.remote(ui);
         } else if self.page == Page::Settings {
             self.settings(ui);
+        } else if self.page == Page::Permissions {
+            egui::ScrollArea::vertical()
+                .id_salt("permissions")
+                .show(ui, |ui| {
+                    ui.add_space(6.0);
+                    self.unattended.permissions(ui);
+                    ui.add_space(6.0);
+                });
         } else {
             self.home(ui);
         }

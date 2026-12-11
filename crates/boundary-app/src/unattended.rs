@@ -75,6 +75,8 @@ pub struct Unattended {
     /// What the sign in entry starts, when that is another copy than the
     /// one it should or a copy that is gone, and repairing it did not work.
     autostart_stale: Option<String>,
+    /// The paired helper whose list is open on the Permissions page.
+    editing: Option<String>,
     /// Whether the copy at the sign in screen is set up.
     login: bool,
     /// Setting that up or taking it away, which waits on an administrator.
@@ -153,6 +155,7 @@ impl Unattended {
             error: false,
             autostart: autostart::enabled(),
             autostart_stale: None,
+            editing: None,
             login: crate::login::enabled(),
             login_change: None,
             login_notice_dismissed: notice_dismissed(),
@@ -774,7 +777,10 @@ impl Unattended {
     }
     /// The Unattended access settings, drawn inside a card on the Settings
     /// page.
-    pub fn settings(&mut self, ui: &mut egui::Ui) {
+    /// The switch, this computer's ID and starting at sign in, for the
+    /// Settings page. Who may connect and what they may do live on the
+    /// Permissions page. `true` when the person asked to open it.
+    pub fn settings(&mut self, ui: &mut egui::Ui) -> bool {
         self.poll_setup_change(ui.ctx());
         self.poll_login_change(ui.ctx());
         theme::muted(
@@ -782,23 +788,7 @@ impl Unattended {
             "Let people you trust connect to this computer when nobody is here to approve. Off unless you switch it on.",
         );
         ui.add_space(6.0);
-        let mut enabled = self.access.enabled;
-        if ui
-            .checkbox(&mut enabled, "Allow unattended access to this computer")
-            .changed()
-        {
-            self.access.enabled = enabled;
-            if self.save() {
-                if enabled {
-                    self.start();
-                    // Everything that needs an administrator, in one step.
-                    self.set_up(None);
-                } else {
-                    self.halt();
-                    self.say("Unattended access is off. Nobody can connect without your approval");
-                }
-            }
-        }
+        self.switch(ui);
         if self.access.enabled {
             ui.add_space(4.0);
             theme::caption(
@@ -841,31 +831,65 @@ impl Unattended {
                 Err(error) => self.fail(format!("{error:#}")),
             }
         }
-        if self.autostart
-            && let Some(stale) = self.autostart_stale.clone()
-        {
-            ui.horizontal_wrapped(|ui| {
-                theme::small(ui, &stale);
-                if ui.button("Fix it").clicked() {
-                    match autostart::set(true) {
-                        Ok(()) => {
-                            self.autostart_stale = autostart::stale();
-                            self.say("It starts the installed copy now");
-                        }
-                        Err(error) => self.fail(format!("{error:#}")),
-                    }
-                }
-            });
-        }
-        if self.access.enabled {
-            ui.add_space(10.0);
-            self.computer_permissions(ui);
-        }
-        ui.add_space(10.0);
-        self.paired_helpers(ui);
-        ui.add_space(10.0);
-        self.password_settings(ui);
+        self.autostart_repair_row(ui);
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            theme::small(
+                ui,
+                "What helpers may do, paired helpers, the password and what is set up on this computer:",
+            );
+        });
+        let open = ui.button("Open Permissions").clicked();
         self.confirm_system_tools(ui.ctx());
+        self.message_line(ui);
+        open
+    }
+
+    /// The switch for unattended access itself.
+    fn switch(&mut self, ui: &mut egui::Ui) {
+        let mut enabled = self.access.enabled;
+        if ui
+            .checkbox(&mut enabled, "Allow unattended access to this computer")
+            .changed()
+        {
+            self.access.enabled = enabled;
+            if self.save() {
+                if enabled {
+                    self.start();
+                    // Everything that needs an administrator, in one step.
+                    self.set_up(None);
+                } else {
+                    self.halt();
+                    self.say("Unattended access is off. Nobody can connect without your approval");
+                }
+            }
+        }
+    }
+
+    /// A line under starting at sign in, when the entry starts another copy
+    /// than the installed one and repairing it on start did not work.
+    fn autostart_repair_row(&mut self, ui: &mut egui::Ui) {
+        if !self.autostart {
+            return;
+        }
+        let Some(stale) = self.autostart_stale.clone() else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            theme::small(ui, &stale);
+            if ui.button("Fix it").clicked() {
+                match autostart::set(true) {
+                    Ok(()) => {
+                        self.autostart_stale = autostart::stale();
+                        self.say("It starts the installed copy now");
+                    }
+                    Err(error) => self.fail(format!("{error:#}")),
+                }
+            }
+        });
+    }
+
+    fn message_line(&self, ui: &mut egui::Ui) {
         if !self.message.is_empty() {
             ui.colored_label(
                 if self.error {
@@ -878,15 +902,79 @@ impl Unattended {
         }
     }
 
-    /// What this computer allows any helper, what is in place for it, and
-    /// one button that sets up everything missing with one administrator
-    /// prompt.
-    fn computer_permissions(&mut self, ui: &mut egui::Ui) {
+    /// The Permissions page: what is set up on this computer and the one
+    /// button that sets up the rest, then what this computer allows, each
+    /// paired helper with what they may do, and the password. Shown with
+    /// unattended access off too, with the switch, so the person finds it.
+    pub fn permissions(&mut self, ui: &mut egui::Ui) {
+        self.poll_setup_change(ui.ctx());
+        self.poll_login_change(ui.ctx());
         if !self.status_read {
             self.status = crate::setup::status();
             self.status_read = true;
         }
-        theme::caption(ui, "What helpers may do on this computer");
+        self.message_line(ui);
+        theme::card(ui, |ui| {
+            theme::title(ui, "Unattended access");
+            ui.add_space(6.0);
+            if self.access.enabled {
+                theme::muted(
+                    ui,
+                    format!(
+                        "On. {} {}",
+                        match self.access.helpers.len() {
+                            0 => "No helper is paired yet.".to_owned(),
+                            1 => "One paired helper may connect.".to_owned(),
+                            n => format!("{n} paired helpers may connect."),
+                        },
+                        if self.access.has_password() {
+                            "The unattended password is set."
+                        } else {
+                            "No unattended password."
+                        }
+                    ),
+                );
+            } else {
+                theme::muted(
+                    ui,
+                    "Off. Nobody connects without you clicking Allow. Switch it on to let the helpers below, or anyone with the unattended password, connect when nobody is here, with only what you allow on this page.",
+                );
+            }
+            self.switch(ui);
+            self.autostart_repair_row(ui);
+        });
+        if self.access.enabled {
+            ui.add_space(12.0);
+            theme::card(ui, |ui| {
+                theme::title(ui, "Set up on this computer");
+                ui.add_space(6.0);
+                self.setup_rows(ui);
+            });
+        }
+        ui.add_space(12.0);
+        theme::card(ui, |ui| {
+            theme::title(ui, "What helpers may do on this computer");
+            ui.add_space(6.0);
+            self.computer_list(ui);
+        });
+        ui.add_space(12.0);
+        theme::card(ui, |ui| {
+            theme::title(ui, "Paired helpers");
+            ui.add_space(6.0);
+            self.paired_helpers(ui);
+        });
+        ui.add_space(12.0);
+        theme::card(ui, |ui| {
+            theme::title(ui, "Unattended password");
+            ui.add_space(6.0);
+            self.password_settings(ui);
+        });
+        self.confirm_system_tools(ui.ctx());
+    }
+
+    /// What this computer allows any helper.
+    fn computer_list(&mut self, ui: &mut egui::Ui) {
+        theme::muted(ui, self.access.computer.summary());
         theme::small(
             ui,
             "Each paired helper, and the password, can be given less than this, never more.",
@@ -898,11 +986,32 @@ impl Unattended {
             if self.save() && cfg!(windows) && self.admin_wanted() != self.status.admin {
                 // Starting elevated at sign in follows the permission for
                 // elevated windows, and only an administrator can change it.
-                self.say("Click Set up to apply this. Windows asks once.");
+                self.say("Click Set up everything that is missing to apply this. Windows asks once.");
             }
         }
-        ui.add_space(6.0);
-        theme::caption(ui, "Set up on this computer");
+    }
+
+    /// What is in place for unattended access, with the one button that
+    /// sets up everything missing with one administrator prompt on top.
+    fn setup_rows(&mut self, ui: &mut egui::Ui) {
+        let busy = self.setup_change.is_some() || self.login_change.is_some();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !busy,
+                    theme::primary(ui, "Set up everything that is missing"),
+                )
+                .on_hover_text("Asks for an administrator once, and only if something needs one.")
+                .clicked()
+            {
+                self.set_up(None);
+            }
+            if ui.small_button("Look again").clicked() {
+                self.status_read = false;
+                self.login = crate::login::enabled();
+            }
+        });
+        ui.add_space(4.0);
         if crate::login::SUPPORTED {
             let label = if cfg!(target_os = "macos") {
                 "Start before anyone signs in, at the login window"
@@ -931,6 +1040,20 @@ impl Unattended {
             };
             if crate::access_ui::state_row(ui, firewall, self.status.firewall, "Set up") {
                 self.set_up(None);
+            }
+        }
+        if crate::access_ui::state_row(
+            ui,
+            "Starts when you sign in, from the installed copy",
+            self.autostart && self.autostart_stale.is_none(),
+            "Set up",
+        ) {
+            match autostart::set(true) {
+                Ok(()) => {
+                    self.autostart = true;
+                    self.autostart_stale = autostart::stale();
+                }
+                Err(error) => self.fail(format!("{error:#}")),
             }
         }
         if cfg!(windows) {
@@ -978,22 +1101,6 @@ impl Unattended {
                 ui,
                 "DeskVNC Support does not use Input Monitoring. macOS asks for these two once and keeps them after a restart.",
             );
-        }
-        ui.add_space(4.0);
-        let busy = self.setup_change.is_some() || self.login_change.is_some();
-        if ui
-            .add_enabled(
-                !busy,
-                egui::Button::new("Set up everything that is missing"),
-            )
-            .on_hover_text("Asks for an administrator once, and only if something needs one.")
-            .clicked()
-        {
-            self.set_up(None);
-        }
-        if ui.small_button("Look again").clicked() {
-            self.status_read = false;
-            self.login = crate::login::enabled();
         }
     }
 
@@ -1108,7 +1215,6 @@ impl Unattended {
 
     /// Every paired helper, with what each may do.
     fn paired_helpers(&mut self, ui: &mut egui::Ui) {
-        theme::caption(ui, "Paired helpers");
         if self.access.helpers.is_empty() {
             theme::small(
                 ui,
@@ -1119,22 +1225,31 @@ impl Unattended {
         let mut changed = false;
         let mut system = None;
         let system_row = cfg!(windows) && self.login;
+        let computer = self.access.computer;
         for (index, helper) in self.access.helpers.iter_mut().enumerate() {
+            let editing = self.editing.as_deref() == Some(helper.id.as_str());
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&helper.name).strong());
                 ui.small(short(&helper.id));
                 if helper.by_password {
                     ui.small("(paired after using the password)");
                 }
+                if ui.button(if editing { "Done" } else { "Edit" }).clicked() {
+                    self.editing = (!editing).then(|| helper.id.clone());
+                }
                 if ui.button("Remove").clicked() {
                     remove = Some(index);
                 }
             });
-            egui::CollapsingHeader::new("What they may do")
-                .id_salt(("helper", &helper.id))
-                .show(ui, |ui| {
+            // What they may do at a glance: their own list, within what this
+            // computer allows.
+            let granted = self.status.admin.allows(&helper.id, false);
+            let mut effective = helper.permissions().and(computer);
+            effective.system_tools = granted;
+            theme::small(ui, format!("May: {}", effective.summary()));
+            if editing {
+                ui.push_id(("helper", &helper.id), |ui| {
                     let mut p = helper.permissions();
-                    let granted = self.status.admin.allows(&helper.id, false);
                     let got = crate::access_ui::list(ui, &helper.id, &mut p, system_row, granted);
                     if got.any {
                         p.system_tools = helper.system_tools;
@@ -1145,6 +1260,8 @@ impl Unattended {
                         system = Some((Some(helper.id.clone()), helper.name.clone(), on));
                     }
                 });
+            }
+            ui.add_space(4.0);
         }
         if let Some(index) = remove {
             let gone = self.access.helpers.remove(index);
@@ -1220,7 +1337,18 @@ impl Unattended {
 
     /// The unattended password and what it grants.
     fn password_settings(&mut self, ui: &mut egui::Ui) {
-        theme::caption(ui, "Unattended password");
+        theme::muted(
+            ui,
+            match self.access.password_permissions {
+                _ if !self.access.has_password() => "No password is set.".to_owned(),
+                Some(p) if self.access.password_chosen() => {
+                    let mut p = p.and(self.access.computer);
+                    p.system_tools = self.status.admin.password;
+                    format!("Set. A helper using it may: {}", p.summary())
+                }
+                _ => "Set. A helper using it may view and control.".to_owned(),
+            },
+        );
         theme::small(
             ui,
             format!(
