@@ -34,7 +34,6 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   service backs at the sign in screen and the lock screen, is the one that
   answers; Get help says so and still shows and changes the same settings.
   DeskVNC's own sign in entry is pointed at the running copy too.
-
 * DeskVNC Support refuses an option it does not know, with a message and
   exit code 2, instead of opening as the app. DeskVNC's Get help no longer
   runs a copy of Support to ask about it unless that copy says, in its
@@ -47,6 +46,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   not set up, now reads what the person there can do about it rather than
   a system error. Support on that computer says when its service runs an
   older version and offers to update it.
+* Windows: the Firewall row said Missing even when the rules were in place,
+  because the check read the rule without the line that names the program.
 
 ### Changed
 
