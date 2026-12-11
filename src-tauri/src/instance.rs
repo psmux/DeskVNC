@@ -22,8 +22,10 @@ fn me() -> Copy {
 
 /// Whether `exe` is a copy of DeskVNC, by its program's name.
 fn is_viewer(exe: &Path) -> bool {
-    exe.file_stem()
-        .is_some_and(|stem| stem.to_string_lossy().eq_ignore_ascii_case("deskvncviewer"))
+    let path = exe.to_string_lossy();
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let stem = name.strip_suffix(".exe").unwrap_or(name);
+    stem.eq_ignore_ascii_case("deskvncviewer")
 }
 
 /// Before the single instance plugin: end an older copy that runs, so this

@@ -235,11 +235,9 @@ fn note(dir: &Path, line: &str) {
 /// it. A build from a checkout, named `boundary` outside a bundle, is not
 /// counted, so nothing else of that name is ever ended.
 pub fn is_support(exe: &Path) -> bool {
-    let name = exe
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
     let path = exe.to_string_lossy();
+    // Either separator, so a Windows path reads the same everywhere.
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
     matches!(
         name.as_str(),
         "deskvnc support.exe" | "deskvnc-support" | "deskvnc-support.appimage"
