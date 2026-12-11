@@ -677,7 +677,6 @@ impl Model {
             .collect();
     }
     /// Look, every few seconds, whether DeskVNC Support runs for this
-
     /// person, and step aside for it.
     fn watch_support(&mut self) {
         if self
@@ -1853,7 +1852,7 @@ mod tests {
         let pending = model.view().pending.unwrap();
         assert_eq!(pending.name, "Test helper");
         assert!(pending.tools);
-        model.answer(Approval::View, true).unwrap();
+        model.answer(Approval::View, true, false).unwrap();
         until(&mut model, "the connection", |m| m.connected).await;
         assert!(model.tools && model.tools_offered && !model.control);
 
