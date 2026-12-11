@@ -613,6 +613,13 @@ impl Refresh {
     pub fn title(&self) -> String {
         match self {
             Refresh::Move => "The sign in screen copy should move".into(),
+            Refresh::Update { running: Some(v) } if cfg!(windows) => {
+                format!("The DeskVNC Support service is out of date: it runs version {v}")
+            }
+            Refresh::Update { running: None } if cfg!(windows) => {
+                "The DeskVNC Support service is out of date: it runs an older copy".into()
+            }
+
             Refresh::Update { running: Some(v) } => {
                 format!("The sign in screen still runs version {v}")
             }
@@ -658,16 +665,24 @@ pub fn refresh() -> Option<Refresh> {
     // administrator can replace, so an update of this app leaves it behind
     // until the person agrees to one administrator prompt.
     #[cfg(windows)]
-    return (enabled()
-        && std::env::current_exe()
-            .ok()
-            .zip(imp::installed().ok())
-            .is_some_and(|(this, installed)| {
-                this != installed
-                    && installed.exists()
-                    && std::fs::read(&this).ok() != std::fs::read(&installed).ok()
-            }))
-    .then_some(Refresh::Update { running: None });
+    {
+        let (this, installed) = std::env::current_exe().ok().zip(imp::installed().ok())?;
+        if !enabled() || this == installed || !installed.exists() {
+            return None;
+        }
+        // Its version, read from the file: copies up to 0.37.0 carry none.
+        let running = boundary_provision::instance::support_version(&installed);
+        let key = boundary_provision::instance::version_key;
+        if running
+            .as_deref()
+            .is_some_and(|v| key(v) > key(env!("CARGO_PKG_VERSION")))
+        {
+            // A newer service than this app: nothing to offer.
+            return None;
+        }
+        return (std::fs::read(&this).ok() != std::fs::read(&installed).ok())
+            .then_some(Refresh::Update { running });
+    }
     #[cfg(not(any(target_os = "macos", windows)))]
     return None;
 }

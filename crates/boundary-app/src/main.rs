@@ -44,6 +44,13 @@ fn main() -> eframe::Result {
     if let Some(code) = other_mode(&args) {
         std::process::exit(code);
     }
+    // An option this version does not know never opens the app: DeskVNC's
+    // Get help once ran an older copy with `--status-json` to ask it what
+    // was set up, and that copy opened as a second app instead of answering.
+    if let Some(unknown) = unknown_option(&args) {
+        eprintln!("{APP_NAME}: unknown option {unknown}. Run it with --help to see the options.");
+        std::process::exit(2);
+    }
     let background = flag("--background");
     boundary_platform::set_app_id(APP_ID);
     // Sessions this app hosts can send sound, once a helper unmutes it.
@@ -112,6 +119,23 @@ fn main() -> eframe::Result {
 }
 /// The name a person sees, in the title bar, the dock and notifications.
 const APP_NAME: &str = "DeskVNC Support";
+/// This version in the program file itself, so DeskVNC's Get help can tell
+/// a copy that knows `--status-json` and `--set-up` from an older one
+/// without running it (`boundary_provision::instance::support_version`).
+#[used]
+static VERSION_MARK: &str = concat!("DESKVNC_SUPPORT_VERSION=", env!("CARGO_PKG_VERSION"), ";");
+/// The options that open the app. Every other one is a mode handled in
+/// `other_mode` before this, or a mistake.
+const APP_OPTIONS: &[&str] = &["--background", "--permissions"];
+
+/// The first `--` option that neither opens the app nor names a mode.
+fn unknown_option(args: &[String]) -> Option<&str> {
+    args.iter()
+        .skip(1)
+        .map(String::as_str)
+        .find(|a| a.starts_with("--") && !APP_OPTIONS.contains(a))
+}
+
 /// The Wayland app ID and X11 class, which match `deskvnc-support.desktop`,
 /// so the dock finds that file and shows the app's name and icon.
 const APP_ID: &str = "deskvnc-support";
@@ -2067,6 +2091,28 @@ fn ended_status(shared: bool, result: &anyhow::Result<()>) -> Option<(String, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_option_never_opens_the_app() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            unknown_option(&args(&["app", "--status-jsn"])),
+            Some("--status-jsn")
+        );
+        assert_eq!(unknown_option(&args(&["app", "--background"])), None);
+        assert_eq!(unknown_option(&args(&["app", "--permissions"])), None);
+        assert_eq!(unknown_option(&args(&["app"])), None);
+        // macOS adds a process serial number with one dash to an old launch.
+        assert_eq!(unknown_option(&args(&["app", "-psn_0_12345"])), None);
+    }
+
+    #[test]
+    fn the_program_carries_its_version_where_get_help_reads_it() {
+        assert_eq!(
+            boundary_provision::instance::version_in(VERSION_MARK.as_bytes()).as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+    }
 
     /// The round trip on show stays put while it wanders a little, so a
     /// still window stays still, and follows a real change.

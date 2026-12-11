@@ -838,9 +838,22 @@ function SetupRows({ view, run }: { view: SupportView; run: Run }): ReactNode {
             </button>
           </p>
         </>
+      ) : u.supportTooOld ? (
+        <div className="flex flex-col gap-2">
+          <p className="font-medium">Update DeskVNC Support</p>
+          <p className="text-secondary">
+            The DeskVNC Support installed on this computer is older than this DeskVNC, so its setup cannot be shown or
+            changed from here. Get the new DeskVNC Support, open it and click Set up everything that is missing on its
+            Permissions page. That updates the service too.
+          </p>
+          <button type="button" className="btn-secondary self-start" onClick={() => void openExternal(SUPPORT_DOWNLOAD)}>
+            Get DeskVNC Support
+          </button>
+        </div>
       ) : u.supportInstalled ? (
         <p className="text-secondary">Asking DeskVNC Support what is set up…</p>
       ) : (
+
         <div className="flex flex-col gap-2">
           <p className="text-secondary">
             Starting before anyone signs in, working at the lock screen and UAC prompts, the firewall and running as

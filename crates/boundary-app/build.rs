@@ -1,4 +1,20 @@
 fn main() {
+    // A version resource on Windows, so Explorer's Details tab, installers
+    // and DeskVNC's Get help can tell which version a copy is without
+    // running it. Copies up to 0.37.0 had none.
+    #[cfg(windows)]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let mut resource = tauri_winres::WindowsResource::new();
+        resource
+            .set("ProductName", "DeskVNC Support")
+            .set("FileDescription", "DeskVNC Support")
+            .set("OriginalFilename", "DeskVNC Support.exe")
+            .set("InternalName", "DeskVNC Support");
+        if let Err(error) = resource.compile() {
+            println!("cargo:warning=No version resource: {error}");
+        }
+    }
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         // Newer Xcode releases autolink Swift overlays such as
         // libswiftCoreMedia into the x86_64 slice and leave the loader no

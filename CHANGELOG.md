@@ -35,6 +35,19 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   answers; Get help says so and still shows and changes the same settings.
   DeskVNC's own sign in entry is pointed at the running copy too.
 
+* DeskVNC Support refuses an option it does not know, with a message and
+  exit code 2, instead of opening as the app. DeskVNC's Get help no longer
+  runs a copy of Support to ask about it unless that copy says, in its
+  file, that it knows the question: each program now carries its version
+  for that, and on Windows a version resource as well. An installed copy
+  from before this is shown as "Update DeskVNC Support" with a link to get
+  the new one.
+* A helper typing into a window that runs as administrator, or into a UAC
+  prompt, on a computer whose DeskVNC Support service is out of date or
+  not set up, now reads what the person there can do about it rather than
+  a system error. Support on that computer says when its service runs an
+  older version and offers to update it.
+
 ### Changed
 
 * DeskVNC Support has a Permissions page beside Settings, reached from the

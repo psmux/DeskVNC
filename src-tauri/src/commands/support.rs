@@ -177,6 +177,7 @@ struct Model {
     /// `--status-json`. `None` until asked, or with no copy installed.
     setup: Option<serde_json::Value>,
     setup_busy: bool,
+    support_too_old: bool,
     /// Whether this helper can be shown what the person copies at all, and
     /// whether the person lets them see it now.
     clipboard_offered: bool,
@@ -236,30 +237,34 @@ fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// The copies of DeskVNC Support to ask about setup: the installed one,
-/// then the one running.
+/// The copies of DeskVNC Support to ask about setup, the installed one,
+/// then the one running, and only those that say in their file that they
+/// know `--status-json` and `--set-up`. A copy is never run to find out:
+/// one from before 0.37.1 opens as a second app when given a flag it does
+/// not know.
 fn support_candidates() -> Vec<PathBuf> {
-    let mut copies: Vec<PathBuf> = boundary_provision::instance::installed_support()
-        .into_iter()
-        .collect();
-    if let Some(running) = boundary_provision::instance::running_support() {
+    use boundary_provision::instance;
+    let mut copies: Vec<PathBuf> = instance::installed_support().into_iter().collect();
+    if let Some(running) = instance::running_support() {
         if running.exe.is_file() && !copies.contains(&running.exe) {
             copies.push(running.exe);
         }
     }
+    copies.retain(|exe| instance::support_version(exe).is_some());
     copies
 }
 
-/// The copy to set up with: the first that answers `--status-json`. An
-/// installed copy older than 0.37.1 does not know it, and a newer copy the
-/// person opened sets up the service with itself, as its own button does.
+/// An installed DeskVNC Support too old to be asked anything, and no newer
+/// copy to ask instead: it has to be updated first.
+fn support_too_old() -> bool {
+    boundary_provision::instance::installed_support().is_some() && support_candidates().is_empty()
+}
+
+/// The copy to set up with: the installed one when it is new enough, else
+/// a newer copy the person opened, which sets the service up with itself,
+/// as its own button does.
 fn support_exe() -> Option<PathBuf> {
-    let copies = support_candidates();
-    copies
-        .iter()
-        .find(|exe| status_of(exe).is_some())
-        .or(copies.first())
-        .cloned()
+    support_candidates().into_iter().next()
 }
 
 /// What `exe --status-json` says, if it knows the flag.
@@ -369,6 +374,9 @@ struct UnattendedView {
     permission_list: Vec<PermissionRow>,
     support_answers: bool,
     support_installed: bool,
+    /// The installed copy predates what Get help needs, and no newer copy
+    /// runs: "Update DeskVNC Support".
+    support_too_old: bool,
     setup: Option<serde_json::Value>,
     setup_busy: bool,
     message: String,
@@ -453,6 +461,7 @@ impl Model {
             access_seen: None,
             setup: None,
             setup_busy: false,
+            support_too_old: false,
             clipboard_offered: false,
             clipboard: false,
             login_sessions: Vec::new(),
@@ -1120,6 +1129,7 @@ impl Model {
                     .collect(),
                 support_answers: self.support_answers,
                 support_installed: boundary_provision::instance::installed_support().is_some(),
+                support_too_old: self.support_too_old,
                 setup: self.setup.clone(),
                 setup_busy: self.setup_busy,
 
@@ -1632,11 +1642,12 @@ pub async fn support_set_password_permissions(
 /// Ask DeskVNC Support what is set up on this computer.
 #[tauri::command]
 pub async fn support_setup_status(app: AppHandle, support: Shared<'_>) -> Result<(), String> {
-    let setup = tokio::task::spawn_blocking(read_setup)
+    let (setup, too_old) = tokio::task::spawn_blocking(|| (read_setup(), support_too_old()))
         .await
         .map_err(|e| e.to_string())?;
     support.act(&app, |m| {
         m.setup = setup;
+        m.support_too_old = too_old;
         Ok(())
     })
 }
@@ -1644,9 +1655,12 @@ pub async fn support_setup_status(app: AppHandle, support: Shared<'_>) -> Result
 /// administrator prompt, by the same rules as its own button.
 #[tauri::command]
 pub async fn support_set_up(app: AppHandle, support: Shared<'_>) -> Result<(), String> {
-    let exe = support_exe().ok_or(
-        "DeskVNC Support is not installed on this computer. Install it to start before sign in and at the lock screen",
-    )?;
+    let exe = support_exe().ok_or(if support_too_old() {
+        "The DeskVNC Support installed here is older than this DeskVNC. Get the new DeskVNC Support, open it and click Set up everything that is missing"
+    } else {
+        "DeskVNC Support is not installed on this computer. Install it to start before sign in and at the lock screen"
+    })?;
+
     support.act(&app, |m| {
         m.setup_busy = true;
         m.say("Your system asks once for an administrator");

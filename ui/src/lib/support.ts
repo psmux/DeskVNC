@@ -105,6 +105,9 @@ export interface SupportView {
     /** DeskVNC Support runs and answers for this computer instead of DeskVNC. */
     supportAnswers: boolean;
     supportInstalled: boolean;
+    /** The installed DeskVNC Support is too old to be asked, and no newer copy runs. */
+    supportTooOld: boolean;
+
     setup: SetupStatus | null;
     setupBusy: boolean;
     /** Helpers the copy at the sign in screen still serves since before sign in or unlock. */

@@ -298,6 +298,50 @@ pub fn support_copies_in(
     copies
 }
 
+/// What DeskVNC Support's program carries, followed by its version and `;`,
+/// so its version can be read without running it. Copies from before
+/// 0.37.1 carry nothing, and do not know `--status-json` or `--set-up`:
+/// run with a flag they do not know, they open as the app instead.
+pub const SUPPORT_VERSION_MARK: &[u8] = b"DESKVNC_SUPPORT_VERSION=";
+
+/// The version a copy of DeskVNC Support says it is, read from its file,
+/// never by running it. `None` for a copy from before the mark existed.
+pub fn support_version(exe: &Path) -> Option<String> {
+    use std::sync::Mutex;
+    type Seen = (PathBuf, Option<std::time::SystemTime>, u64);
+    static CACHE: Mutex<Vec<(Seen, Option<String>)>> = Mutex::new(Vec::new());
+    let meta = std::fs::metadata(exe).ok()?;
+    let key: Seen = (exe.to_path_buf(), meta.modified().ok(), meta.len());
+    if let Some((_, found)) = CACHE.lock().ok()?.iter().find(|(k, _)| *k == key) {
+        return found.clone();
+    }
+    let found = version_in(&std::fs::read(exe).ok()?);
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.push((key, found.clone()));
+    }
+    found
+}
+
+/// The version after [`SUPPORT_VERSION_MARK`] in `bytes`: digits and dots
+/// up to `;`. The mark alone, as the code that looks for it holds it, is
+/// passed over.
+pub fn version_in(bytes: &[u8]) -> Option<String> {
+    let mark = SUPPORT_VERSION_MARK;
+    let mut from = 0;
+    while let Some(at) = bytes[from..].windows(mark.len()).position(|w| w == mark) {
+        let start = from + at + mark.len();
+        let rest = &bytes[start..bytes.len().min(start + 32)];
+        if let Some(end) = rest.iter().position(|b| *b == b';') {
+            let version = &rest[..end];
+            if !version.is_empty() && version.iter().all(|b| b.is_ascii_digit() || *b == b'.') {
+                return String::from_utf8(version.to_vec()).ok();
+            }
+        }
+        from = start;
+    }
+    None
+}
+
 /// The installed copy of DeskVNC Support to use, if there is one.
 pub fn installed_support() -> Option<PathBuf> {
     support_copies().into_iter().find(|p| p.is_file())
@@ -377,6 +421,17 @@ mod tests {
                 PathBuf::from("/home/someone/.local/share/deskvnc-support/deskvnc-support")
             );
         }
+    }
+
+    #[test]
+    fn a_version_is_read_from_the_program_without_running_it() {
+        let mut program = b"MZ junk DESKVNC_SUPPORT_VERSION= more junk".to_vec();
+        // The mark alone, as the searching code holds it, is not a version.
+        assert_eq!(version_in(&program), None);
+        program.extend_from_slice(b" xx DESKVNC_SUPPORT_VERSION=0.37.1; tail");
+        assert_eq!(version_in(&program).as_deref(), Some("0.37.1"));
+        assert_eq!(version_in(b"nothing here"), None);
+        assert_eq!(version_in(b"DESKVNC_SUPPORT_VERSION=abc;"), None);
     }
 
     #[test]
