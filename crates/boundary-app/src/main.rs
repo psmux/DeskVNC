@@ -8,6 +8,7 @@ mod codes;
 mod copy;
 mod handover;
 mod install;
+mod instance;
 mod journal;
 mod launcher;
 mod login;
@@ -47,23 +48,14 @@ fn main() -> eframe::Result {
     // Sessions this app hosts can send sound, once a helper unmutes it.
     #[cfg(any(windows, target_os = "macos"))]
     boundary_audio::install_capture();
-    // A copy started at sign in steps aside for one already running. Two
-    // copies would listen as the same machine ID and keep pushing each other
-    // off the relay, so neither could be reached. A copy that is quitting
-    // holds the lock a moment longer, so this waits before giving up.
-    let _instance = match only_instance() {
-        Some(lock) => Some(lock),
-        None if background => {
-            let waited = (0..30).find_map(|_| {
-                std::thread::sleep(Duration::from_secs(1));
-                only_instance()
-            });
-            match waited {
-                Some(lock) => Some(lock),
-                None => return Ok(()),
-            }
-        }
-        None => None,
+    // One copy runs per person. Two would listen as the same machine ID and
+    // keep pushing each other off the relay, so neither could be reached,
+    // and an old download started at sign in kept running beside the
+    // installed copy. A newer or the installed copy takes over; any other
+    // brings the running one forward and exits (see instance.rs).
+    let _instance = match instance::start(background) {
+        instance::Start::Run(lock) => lock,
+        instance::Start::Exit => return Ok(()),
     };
     let runtime = tokio::runtime::Runtime::new().expect("Cannot start the connection runtime");
     let _guard = runtime.enter();
@@ -80,8 +72,14 @@ fn main() -> eframe::Result {
             },
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+        Box::new(|cc| {
+            let _ = instance::CONTEXT.set(cc.egui_ctx.clone());
+            Ok(Box::new(App::new(cc)))
+        }),
     );
+    // The next copy to start finds nobody claiming the lock while this one
+    // finishes, and waits for it rather than ending it.
+    instance::withdraw();
     // The window closing dropped the listener, which tells each helper still
     // connected that this computer went away. Those close frames go out from
     // the runtime's tasks, so they get a moment before the runtime stops.
@@ -1486,6 +1484,11 @@ impl eframe::App for App {
         if TERMINATED.load(std::sync::atomic::Ordering::Relaxed) && !self.quitting {
             self.quitting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        // The person opened the app again, and that copy stepped aside.
+        if instance::SHOW.swap(false, std::sync::atomic::Ordering::Relaxed) && !self.quitting {
+            self.hide_frames = 0;
+            show(ctx);
         }
         // With unattended access on, the window closing must not take the
         // listener with it: that left a computer unreachable until somebody

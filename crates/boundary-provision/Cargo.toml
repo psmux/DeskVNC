@@ -21,3 +21,5 @@ if-addrs = "0.15"
 open = "5"
 
 base64 = "0.23"
+# Finding and ending the other running copies of an app (instance.rs).
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
