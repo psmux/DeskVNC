@@ -10,6 +10,31 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Scrollbars in the session view (issue #139). When the remote desktop is
+  bigger than the window, at 1:1, zoomed in, or a row of monitors served as
+  one wide picture, a horizontal and a vertical bar appear along the edges.
+  Drag the thumb, click the track to move a window's width, or turn the wheel
+  over a bar. Ctrl+Shift+wheel (Cmd+Shift on a Mac) scrolls the view from
+  anywhere over the desktop; the plain wheel still scrolls the remote. They
+  sit over the picture, so the canvas never changes size because of them,
+  and they never take the keyboard. Turn them off under Scaling on the
+  toolbar, View in the menu bar, or Preferences, Session.
+* Fit height, a new scaling mode: the desktop's height fills the window and
+  the rest runs off to the side, starting from the left edge. A computer
+  whose desktop is wider than 2.5 to 1 (two or more monitors side by side)
+  and that has never had a scaling mode chosen now starts in it instead of
+  Aspect fit, which shrank three 1080p monitors to a strip a third of the
+  window high. Ordinary screens keep Aspect fit.
+* The Displays menu now offers each monitor of an even row or column when
+  the server does not describe its layout, as TightVNC does not: a
+  5760x1080 desktop gets Display 1, 2 and 3 at 1920x1080 each, and the
+  toolbar button shows which one is up, such as 2/3. The split is only made
+  when every share is a whole number of pixels in a common monitor shape
+  (16:9, 16:10, 4:3, 5:4 or 21:9). A server that sends its screen list
+  through ExtendedDesktopSize still has its own layout used as before.
+
 ## [0.37.0] (2026-12-11)
 
 ### Added

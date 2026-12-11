@@ -66,6 +66,12 @@ export const PREF_ZOOM_LOCKED = "zoomLocked";
  */
 export const PREF_EDGE_PAN = "edgePan";
 /**
+ * Scrollbars along the right and bottom of a session whose desktop is bigger
+ * than the window: 1:1, zoomed in, or a row of monitors served as one wide
+ * picture (issue #139). On by default; off for anyone who would rather pan.
+ */
+export const PREF_SCROLLBARS = "scrollbars";
+/**
  * Take the floating toolbar out of the session view altogether.
  *
  * Everything it offers is also on the View and Session menus, which is what

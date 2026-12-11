@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { SessionToolbar, type SessionToolbarProps } from "./SessionToolbar";
-import { readPos } from "./SessionToolbar";
+import { displayBadge, readPos } from "./SessionToolbar";
 import { REVEAL_TABS_EVENT, setChromeHidden } from "../lib/fullscreen";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -97,6 +97,8 @@ function props(): SessionToolbarProps {
     onZoomLocked: noop,
     edgePan: false,
     onEdgePan: noop,
+    scrollbars: true,
+    onScrollbars: noop,
     screens: [],
     layoutKnown: false,
     displayId: null,
@@ -223,5 +225,18 @@ describe("SessionToolbar in full screen (issue #104)", () => {
     expect(exit).not.toBeNull();
     act(() => exit!.click());
     expect(onFullscreen).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("displayBadge", () => {
+  it("uses a guessed monitor's own count, else its place in the list", () => {
+    const guessed = [
+      { id: -201, x: 0, y: 0, width: 1920, height: 1080, short: "1/3" },
+      { id: -202, x: 1920, y: 0, width: 1920, height: 1080, short: "2/3" },
+      { id: -1, x: 0, y: 0, width: 2880, height: 1080 },
+    ];
+    expect(displayBadge(guessed, -202)).toBe("2/3");
+    expect(displayBadge(guessed, -1)).toBe("3/3");
+    expect(displayBadge(guessed, null)).toBe("");
   });
 });

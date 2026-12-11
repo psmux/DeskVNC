@@ -91,7 +91,7 @@ export type NameSource =
   | "msrpc-epm"
   | "rdp-cert";
 export type QualityPreset = "auto" | "high" | "medium" | "low" | "bw";
-export type ScalingMode = "fit" | "aspect-fit" | "actual" | "custom" | "remote-resize";
+export type ScalingMode = "fit" | "aspect-fit" | "fit-height" | "actual" | "custom" | "remote-resize";
 export type SecurityLevel = "verified" | "unverified" | "unencrypted" | "unknown";
 
 /**
@@ -752,6 +752,14 @@ export interface RemoteScreen {
  */
 export interface DisplayOption extends RemoteScreen {
   label?: string;
+  /**
+   * Set on rows that are an even split by a common monitor shape rather than
+   * anything the server said or the picture showed. Not shown in the label:
+   * the Displays menu already says the layout is guessed.
+   */
+  guess?: boolean;
+  /** Short badge for the toolbar button, such as "2/3", when the row has one. */
+  short?: string;
 }
 
 /** How a Boundary session travels: straight between the computers, or through a relay. */

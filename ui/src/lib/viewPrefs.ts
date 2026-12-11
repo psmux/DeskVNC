@@ -56,7 +56,7 @@ export const FACTORY_DEFAULTS: ViewPrefs = {
 const DEFAULTS_KEY = "deskvnc.viewdefaults.v1";
 const HOST_PREFIX = "deskvnc.view.";
 
-const SCALING_MODES: ScalingMode[] = ["fit", "aspect-fit", "actual", "custom", "remote-resize"];
+const SCALING_MODES: ScalingMode[] = ["fit", "aspect-fit", "fit-height", "actual", "custom", "remote-resize"];
 const QUALITY_PRESETS: QualityPreset[] = ["auto", "high", "medium", "low", "bw"];
 const GRAY_LEVELS = [256, 16, 8, 4, 2, 1];
 
