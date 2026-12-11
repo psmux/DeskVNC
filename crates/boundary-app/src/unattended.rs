@@ -1281,7 +1281,8 @@ impl Unattended {
             effective.system_tools = granted;
             theme::small(ui, format!("May: {}", effective.summary()));
             if editing {
-                ui.push_id(("helper", &helper.id), |ui| {
+                let salt = ("helper", helper.id.clone());
+                ui.push_id(salt, |ui| {
                     let mut p = helper.permissions();
                     let got = crate::access_ui::list(ui, &helper.id, &mut p, system_row, granted);
                     if got.any {
