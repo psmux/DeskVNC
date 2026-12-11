@@ -1429,10 +1429,18 @@ export class WebGLRenderer {
   /** Back to the whole desktop. */
   clearViewRect(): void {
     if (this.viewW === 0 && this.viewH === 0) return;
+    // Back from one monitor to the whole desktop: when the whole desktop is
+    // bigger than the window, keep that monitor in view, from its left
+    // edge, rather than jumping to the middle of the row.
+    const was = this.viewRect();
     this.viewW = 0;
     this.viewH = 0;
     this.panX = 0;
     this.panY = 0;
+    if (this.fbWidth > 0) {
+      const t = this.contentTransform();
+      this.scrollTo(was.x * t.scaleX, was.y * t.scaleY);
+    }
     this.markDirty();
   }
 
