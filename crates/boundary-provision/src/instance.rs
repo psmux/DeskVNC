@@ -104,7 +104,6 @@ pub enum Request {
     Quit,
     /// Come forward on the Permissions page: DeskVNC's Get help asked.
     Permissions,
-
 }
 
 fn info_file(dir: &Path, app: &str) -> PathBuf {
@@ -175,10 +174,7 @@ pub fn alive(copy: &Copy) -> bool {
         .is_some_and(|p| match p.exe() {
             Some(exe) => crate::autostart::same_path(exe, &copy.exe),
             // Not readable: the name is the best there is.
-            None => copy
-                .exe
-                .file_name()
-                .is_some_and(|name| p.name() == name),
+            None => copy.exe.file_name().is_some_and(|name| p.name() == name),
         })
 }
 
@@ -268,9 +264,7 @@ pub fn support_copies() -> Vec<PathBuf> {
         var("ProgramFiles").as_deref(),
         var("LOCALAPPDATA").as_deref(),
         var("HOME").as_deref(),
-        var("XDG_DATA_HOME")
-            .filter(|p| p.is_absolute())
-            .as_deref(),
+        var("XDG_DATA_HOME").filter(|p| p.is_absolute()).as_deref(),
     )
 }
 
@@ -342,7 +336,8 @@ mod tests {
         }
     }
     const INSTALLED: &str = r"C:\Program Files\DeskVNC Support\DeskVNC Support.exe";
-    const DOWNLOAD: &str = r"C:\Users\someone\Downloads\DeskVNC-Support-Windows (1)\DeskVNC Support.exe";
+    const DOWNLOAD: &str =
+        r"C:\Users\someone\Downloads\DeskVNC-Support-Windows (1)\DeskVNC Support.exe";
 
     fn decide(me: &Copy, them: &Copy) -> Decision {
         decide_with(me, them, Path::new(INSTALLED), |a, b| a == b)

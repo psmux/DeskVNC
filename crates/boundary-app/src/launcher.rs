@@ -80,7 +80,6 @@ pub fn install() -> Result<(PathBuf, PathBuf)> {
     Ok((write(&data, &program)?, program))
 }
 
-
 /// Where the installed copy of the program lives under `data`.
 fn program_path(data: &Path, exe: &Path) -> PathBuf {
     let name = if exe

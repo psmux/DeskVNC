@@ -265,7 +265,11 @@ mod summary_tests {
         p.control = true;
         p.sound = true;
         assert_eq!(p.summary(), "View, control, sound");
-        assert!(!Permissions::select_all().summary().contains("system account"));
+        assert!(
+            !Permissions::select_all()
+                .summary()
+                .contains("system account")
+        );
     }
 }
 

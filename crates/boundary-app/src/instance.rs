@@ -80,13 +80,16 @@ pub fn start(background: bool, permissions: bool) -> Start {
     match running {
         Some(them) => match instance::decide(&me, &them, &preferred) {
             Decision::Replace => {
-                note(&dir, &format!(
-                    "version {} at {} takes over from version {} at {}",
-                    me.version,
-                    me.exe.display(),
-                    them.version,
-                    them.exe.display()
-                ));
+                note(
+                    &dir,
+                    &format!(
+                        "version {} at {} takes over from version {} at {}",
+                        me.version,
+                        me.exe.display(),
+                        them.version,
+                        them.exe.display()
+                    ),
+                );
                 take_over(&dir, &me, &[them.pid], background)
             }
             Decision::Defer => {
@@ -118,12 +121,15 @@ pub fn start(background: bool, permissions: bool) -> Start {
                     None => Start::Exit,
                 }
             } else {
-                note(&dir, &format!(
-                    "version {} at {} takes over from an older copy ({} running)",
-                    me.version,
-                    me.exe.display(),
-                    old.len()
-                ));
+                note(
+                    &dir,
+                    &format!(
+                        "version {} at {} takes over from an older copy ({} running)",
+                        me.version,
+                        me.exe.display(),
+                        old.len()
+                    ),
+                );
                 take_over(&dir, &me, &old, background)
             }
         }
@@ -155,7 +161,10 @@ fn take_over(dir: &Path, me: &Copy, pids: &[u32], background: bool) -> Start {
         None => {
             // It could not be ended: one started as administrator cannot be
             // by a copy that is not. It goes on running; this one does not.
-            note(dir, "the running copy did not quit and could not be ended; leaving it");
+            note(
+                dir,
+                "the running copy did not quit and could not be ended; leaving it",
+            );
             let _ = background;
             Start::Exit
         }
@@ -202,7 +211,10 @@ fn hold(dir: &Path, me: &Copy, lock: std::fs::File) -> std::fs::File {
             let announced = instance::announced(&dir, APP).map(|c| c.pid);
             for old in instance::legacy(is_support, ROLES) {
                 if old.age >= SETTLED && Some(old.pid) != announced && instance::kill(old.pid) {
-                    note(&dir, &format!("ended an older copy at {}", old.exe.display()));
+                    note(
+                        &dir,
+                        &format!("ended an older copy at {}", old.exe.display()),
+                    );
                     SHOW.store(true, Ordering::Relaxed);
                     wake();
                 }
@@ -237,7 +249,11 @@ fn note(dir: &Path, line: &str) {
 pub fn is_support(exe: &Path) -> bool {
     let path = exe.to_string_lossy();
     // Either separator, so a Windows path reads the same everywhere.
-    let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
     matches!(
         name.as_str(),
         "deskvnc support.exe" | "deskvnc-support" | "deskvnc-support.appimage"
@@ -260,12 +276,20 @@ mod tests {
             "/home/someone/.local/share/deskvnc-support/deskvnc-support"
         )));
         assert!(!is_support(Path::new("/usr/local/bin/boundary")));
-        assert!(!is_support(Path::new(r"C:\Program Files\DeskVNCViewer\deskvncviewer.exe")));
+        assert!(!is_support(Path::new(
+            r"C:\Program Files\DeskVNCViewer\deskvncviewer.exe"
+        )));
     }
 
     #[test]
     fn every_role_that_runs_beside_the_app_is_left_alone() {
-        for flag in ["--service", "--login-screen", "--secure-desktop", "--setup", "--install-service"] {
+        for flag in [
+            "--service",
+            "--login-screen",
+            "--secure-desktop",
+            "--setup",
+            "--install-service",
+        ] {
             assert!(ROLES.contains(&flag), "{flag}");
         }
         assert!(!ROLES.contains(&"--background"));

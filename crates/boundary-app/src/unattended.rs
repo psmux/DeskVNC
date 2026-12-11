@@ -267,7 +267,6 @@ impl Unattended {
     }
     /// Start listening, if there is an identity to listen as.
     fn start(&mut self) {
-
         let Some(key) = self.key.clone() else { return };
         if self.listener.is_some() {
             return;
@@ -1022,7 +1021,9 @@ impl Unattended {
             if self.save() && cfg!(windows) && self.admin_wanted() != self.status.admin {
                 // Starting elevated at sign in follows the permission for
                 // elevated windows, and only an administrator can change it.
-                self.say("Click Set up everything that is missing to apply this. Windows asks once.");
+                self.say(
+                    "Click Set up everything that is missing to apply this. Windows asks once.",
+                );
             }
         }
     }

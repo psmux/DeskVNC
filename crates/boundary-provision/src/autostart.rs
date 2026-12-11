@@ -225,8 +225,10 @@ pub fn launch_agent_program(plist: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn plist(entry: Entry) -> Result<PathBuf> {
-    Ok(PathBuf::from(std::env::var_os("HOME").context("No home folder")?)
-        .join(format!("Library/LaunchAgents/{}.plist", entry.label)))
+    Ok(
+        PathBuf::from(std::env::var_os("HOME").context("No home folder")?)
+            .join(format!("Library/LaunchAgents/{}.plist", entry.label)),
+    )
 }
 #[cfg(target_os = "macos")]
 fn recorded(entry: Entry) -> Option<Option<PathBuf>> {
@@ -323,7 +325,8 @@ mod tests {
     fn the_installed_copy_wins_over_the_running_one() {
         let installed = p(r"C:\Program Files\DeskVNC Support\DeskVNC Support.exe");
         let own = p(r"C:\Users\someone\AppData\Local\Programs\DeskVNC Support\DeskVNC Support.exe");
-        let running = p(r"C:\Users\someone\Downloads\DeskVNC-Support-Windows (1)\DeskVNC Support.exe");
+        let running =
+            p(r"C:\Users\someone\Downloads\DeskVNC-Support-Windows (1)\DeskVNC Support.exe");
         let both = [installed.clone(), own.clone()];
         assert_eq!(choose(&both, &running, |_| true), installed);
         // No service copy: the person's own installed copy.
@@ -358,7 +361,8 @@ mod tests {
 
     #[test]
     fn the_program_is_read_back_from_each_kind_of_entry() {
-        let downloads = r"C:\Users\someone\Downloads\DeskVNC-Support-Windows (1)\DeskVNC Support.exe";
+        let downloads =
+            r"C:\Users\someone\Downloads\DeskVNC-Support-Windows (1)\DeskVNC Support.exe";
         let query = format!(
             "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    DeskVNC Support    REG_SZ    \"{downloads}\" --background\r\n\r\n"
         );

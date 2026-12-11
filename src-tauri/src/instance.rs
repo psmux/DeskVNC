@@ -100,8 +100,12 @@ mod tests {
 
     #[test]
     fn copies_of_deskvnc_are_known_by_name_and_support_is_not() {
-        assert!(is_viewer(Path::new(r"C:\Program Files\DeskVNCViewer\deskvncviewer.exe")));
+        assert!(is_viewer(Path::new(
+            r"C:\Program Files\DeskVNCViewer\deskvncviewer.exe"
+        )));
         assert!(is_viewer(Path::new("/usr/bin/deskvncviewer")));
-        assert!(!is_viewer(Path::new(r"C:\Program Files\DeskVNC Support\DeskVNC Support.exe")));
+        assert!(!is_viewer(Path::new(
+            r"C:\Program Files\DeskVNC Support\DeskVNC Support.exe"
+        )));
     }
 }

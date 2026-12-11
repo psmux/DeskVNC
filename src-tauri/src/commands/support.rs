@@ -937,7 +937,10 @@ impl Model {
                 } else if self.access.password_chosen() {
                     format!(
                         "Set. A helper using it may: {}",
-                        self.access.password_grants().and(self.access.computer).summary()
+                        self.access
+                            .password_grants()
+                            .and(self.access.computer)
+                            .summary()
                     )
                 } else {
                     "Set. A helper using it may view and control.".into()
@@ -1413,7 +1416,8 @@ pub async fn support_open_support() -> Result<(), String> {
         return instance::send(&dir, "support", instance::Request::Permissions)
             .map_err(|e| e.to_string());
     }
-    let exe = instance::installed_support().ok_or("DeskVNC Support is not installed on this computer")?;
+    let exe =
+        instance::installed_support().ok_or("DeskVNC Support is not installed on this computer")?;
     std::process::Command::new(exe)
         .arg("--permissions")
         .spawn()
