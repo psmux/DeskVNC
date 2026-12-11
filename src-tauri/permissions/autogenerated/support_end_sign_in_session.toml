@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-support-end-sign-in-session"
+description = "Enables the support_end_sign_in_session command without any pre-configured scope."
+commands.allow = ["support_end_sign_in_session"]
+
+[[permission]]
+identifier = "deny-support-end-sign-in-session"
+description = "Denies the support_end_sign_in_session command without any pre-configured scope."
+commands.deny = ["support_end_sign_in_session"]

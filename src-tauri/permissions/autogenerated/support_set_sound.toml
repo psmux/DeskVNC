@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-support-set-sound"
+description = "Enables the support_set_sound command without any pre-configured scope."
+commands.allow = ["support_set_sound"]
+
+[[permission]]
+identifier = "deny-support-set-sound"
+description = "Denies the support_set_sound command without any pre-configured scope."
+commands.deny = ["support_set_sound"]

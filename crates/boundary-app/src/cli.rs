@@ -33,6 +33,19 @@ pub struct Status {
     /// The administrator's choices about the system account.
     pub system_tools_password: bool,
     pub system_tools_helpers: Vec<String>,
+    /// Why the copy at the sign in screen should be set up again (it runs
+    /// from where the person can change it, or is another version), with
+    /// the words Support's notice uses. `None` when it is fine.
+    pub refresh: Option<Refresh>,
+}
+
+/// The notice offering to set the copy at the sign in screen up again.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refresh {
+    pub title: String,
+    pub detail: String,
+    pub button: &'static str,
 }
 
 fn access() -> Access {
@@ -70,6 +83,11 @@ pub fn status() -> Status {
         autostart_program: program,
         system_tools_password: setup.admin.password,
         system_tools_helpers: setup.admin.helpers.clone(),
+        refresh: crate::login::refresh().map(|r| Refresh {
+            title: r.title(),
+            detail: r.detail(),
+            button: r.button(),
+        }),
     }
 }
 
@@ -85,7 +103,11 @@ pub fn set_up() -> Result<()> {
             firewall: true,
             admin: admin_wanted(&now.admin, &access),
         };
-        if now.service && now.firewall && plan.admin == now.admin {
+        if now.service
+            && now.firewall
+            && plan.admin == now.admin
+            && crate::login::refresh().is_none()
+        {
             return Ok(());
         }
         crate::login::elevated_setup(&plan)?;
@@ -93,9 +115,10 @@ pub fn set_up() -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = access;
-        if now.service && now.firewall {
+        if now.service && now.firewall && crate::login::refresh().is_none() {
             return Ok(());
         }
+
         crate::login::set(true)?;
     }
     let _ = crate::unattended::autostart::repair();

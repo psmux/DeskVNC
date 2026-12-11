@@ -52,6 +52,18 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   `--set-up`) so the rules are the same. Without Support installed it says
   what that would add and links to it. "Open DeskVNC Support" opens Support
   on its Permissions page (`--permissions`).
+* Get help now does everything DeskVNC Support does for the person being
+  helped: the approval asks whether the helper may see what they copy, and
+  the sharing panel can turn that on or off; "Let the helper hear this
+  computer's sound" and "The helper hears the sound this computer plays";
+  Share again where the desktop's remembered permission left the clipboard
+  out; the banner for a helper still connected from the sign in screen,
+  with End their session, and the commands helpers ran as the system
+  account; the offers to set up, or update, the copy at the sign in screen;
+  and the notice to choose what the password allows. Helpers paired with
+  the password at the sign in screen are saved by Get help too when
+  Support is not running. The files and rules for the sign in screen copy
+  now live in one shared place (`boundary_provision::handover`).
 
 ## [0.37.0] (2026-12-11)
 

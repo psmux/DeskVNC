@@ -46,6 +46,8 @@ export interface SetupStatus {
   autostartProgram: string | null;
   systemToolsPassword: boolean;
   systemToolsHelpers: string[];
+  /** Why the copy at the sign in screen should be set up again, in Support's words. */
+  refresh: { title: string; detail: string; button: string } | null;
   program: string;
 }
 
@@ -64,7 +66,14 @@ export interface SupportView {
   codesAvailable: boolean;
   codeMessage: string;
   codeService: string;
-  pending: { name: string; peer: string; tools: boolean } | null;
+  pending: { name: string; peer: string; tools: boolean; clipboard: boolean } | null;
+  /** The helper can take what this computer copies, and whether the person lets them now. */
+  clipboardOffered: boolean;
+  clipboard: boolean;
+  /** Why the desktop's remembered permission leaves the clipboard out; Share again fixes it. */
+  clipboardNote: string | null;
+  soundAllowed: boolean;
+  soundSending: boolean;
   helper: { name: string; peer: string; paired: boolean } | null;
   control: boolean;
   toolsOffered: boolean;
@@ -98,6 +107,13 @@ export interface SupportView {
     supportInstalled: boolean;
     setup: SetupStatus | null;
     setupBusy: boolean;
+    /** Helpers the copy at the sign in screen still serves since before sign in or unlock. */
+    signInSessions: { peer: string; name: string }[];
+    /** What helpers ran as the system account there, newest last. */
+    systemCommands: string[];
+    /** The password predates the list of what it allows, and nobody chose yet. */
+    passwordNotice: boolean;
+    loginNoticeDismissed: boolean;
     message: string;
     error: boolean;
     /** Every helper connected unattended right now. */
@@ -161,8 +177,15 @@ export const support = {
   fullInvitation: () => mustInvoke("support_full_invitation"),
   refreshDisplays: () => mustInvoke("support_refresh_displays"),
   setDisplay: (id: number) => mustInvoke("support_set_display", { id }),
-  answer: (decision: "control" | "view" | "deny", allowTools: boolean) =>
-    mustInvoke("support_answer", { decision, allowTools }),
+  answer: (decision: "control" | "view" | "deny", allowTools: boolean, allowClipboard = false) =>
+    mustInvoke("support_answer", { decision, allowTools, allowClipboard }),
+  setClipboard: (allowed: boolean) => mustInvoke("support_set_clipboard", { allowed }),
+  setSound: (allowed: boolean) => mustInvoke("support_set_sound", { allowed }),
+  /** End, forget the desktop's remembered grant and share again (Wayland). */
+  shareAgain: () => mustInvoke("support_share_again"),
+  endSignInSession: (peer: string) => mustInvoke("support_end_sign_in_session", { peer }),
+  dismissNotice: (which: "password" | "login") => mustInvoke("support_dismiss_notice", { which }),
+
   answerAsk: (decision: "control" | "view" | "deny", allowTools: boolean, pair: boolean) =>
     mustInvoke("support_answer_ask", { decision, allowTools, pair }),
   setControl: (allowed: boolean) => mustInvoke("support_set_control", { allowed }),

@@ -30,7 +30,9 @@ export function SupportOverlay(): ReactNode {
           asking={view.pending}
           inputPermission={view.inputPermission}
           note="The name is supplied by the helper. Confirm it with the person you invited."
-          onDecide={(decision, allowTools) => support.answer(decision, allowTools)}
+          onDecide={(decision, allowTools, _pair, allowClipboard) =>
+            support.answer(decision, allowTools, allowClipboard)
+          }
         />
       ) : view.unattended.ask ? (
         <Approval
@@ -64,14 +66,16 @@ function Approval({
   pairable = false,
   onDecide,
 }: {
-  asking: { name: string; peer: string; tools: boolean };
+  asking: { name: string; peer: string; tools: boolean; clipboard?: boolean };
   inputPermission: boolean;
   note: string;
   pairable?: boolean;
-  onDecide: (decision: Decision, allowTools: boolean, pair: boolean) => Promise<unknown>;
+  onDecide: (decision: Decision, allowTools: boolean, pair: boolean, allowClipboard: boolean) => Promise<unknown>;
 }): ReactNode {
   const dialog = useRef<HTMLDialogElement>(null);
   const [allowTools, setAllowTools] = useState(false);
+  // Off until the person ticks it: what they copy may be a password.
+  const [allowClipboard, setAllowClipboard] = useState(false);
   const [pair, setPair] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -82,7 +86,7 @@ function Approval({
   const pending = asking;
   const decide = (decision: Decision) => {
     setError("");
-    onDecide(decision, allowTools, pair).catch((err) => setError(String(err)));
+    onDecide(decision, allowTools, pair, allowClipboard).catch((err) => setError(String(err)));
   };
   return (
     <dialog
@@ -113,8 +117,26 @@ function Approval({
           </p>
         </div>
       ) : null}
+      {pending.clipboard ? (
+        <div className="mt-4">
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={allowClipboard}
+              onChange={(event) => setAllowClipboard(event.target.checked)}
+            />
+            <span>Also let them see what I copy</span>
+          </label>
+          <p className="mt-1 text-xs text-secondary">
+            Text you copy while they are connected goes to them, and that is sometimes a password. Leave this off unless
+            you need it. You can turn it off at any time.
+          </p>
+        </div>
+      ) : null}
       {pairable ? (
         <label className="mt-4 flex items-start gap-2 text-sm">
+
           <input
             type="checkbox"
             className="mt-1"

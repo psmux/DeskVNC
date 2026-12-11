@@ -85,7 +85,12 @@ tauri-plugin-global-shortcut = "2"
 # Raising the open file limit at start, see `raise_open_file_limit`.
 libc = "0.2"
 
+# Sound for sessions Get help hosts, as DeskVNC Support sends it.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+boundary-audio = { path = "../crates/boundary-audio" }
+
 [target.'cfg(windows)'.dependencies]
+
 local-pipe = { path = "../crates/local-pipe" }
 
 [dev-dependencies]

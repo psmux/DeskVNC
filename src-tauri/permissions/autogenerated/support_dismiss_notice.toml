@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-support-dismiss-notice"
+description = "Enables the support_dismiss_notice command without any pre-configured scope."
+commands.allow = ["support_dismiss_notice"]
+
+[[permission]]
+identifier = "deny-support-dismiss-notice"
+description = "Denies the support_dismiss_notice command without any pre-configured scope."
+commands.deny = ["support_dismiss_notice"]

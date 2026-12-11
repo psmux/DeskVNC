@@ -78,12 +78,16 @@ function Body({ view, onClose }: { view: SupportView; onClose: () => void }): Re
           Close
         </button>
       </div>
+      <Notices view={view} run={run} />
       <section className="rounded-lg border border-subtle bg-surface p-4">
         {view.connected ? <Sharing view={view} run={run} /> : <Share view={view} run={run} />}
       </section>
       {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
       <StatusLine view={view} />
-      <details className="rounded-lg border border-subtle p-4" open={view.unattended.enabled}>
+      <details
+        className="rounded-lg border border-subtle p-4"
+        open={view.unattended.enabled || view.unattended.passwordNotice}
+      >
         <summary className="cursor-pointer font-medium">
           Permissions{" "}
           <span className="text-sm font-normal text-secondary">
@@ -110,6 +114,79 @@ function Body({ view, onClose }: { view: SupportView; onClose: () => void }): Re
 }
 
 type Run = (action: () => Promise<unknown>) => void;
+
+/**
+ * What DeskVNC Support shows above everything: helpers the copy at the sign
+ * in screen still serves, the commands they ran as the system account, and
+ * the offers to set that copy up, or set it up again.
+ */
+function Notices({ view, run }: { view: SupportView; run: Run }): ReactNode {
+  const u = view.unattended;
+  const setup = u.setup;
+  const [later, setLater] = useState(false);
+  useEffect(() => {
+    if (u.enabled) void support.setupStatus().catch(() => undefined);
+  }, [u.enabled]);
+  const offerLogin =
+    setup !== null && setup.loginSupported && u.enabled && !setup.login && !u.loginNoticeDismissed && !u.setupBusy;
+  return (
+    <>
+      {u.signInSessions.map((session) => (
+        <div key={session.peer} className="flex flex-wrap items-center gap-3 rounded-lg bg-danger p-3 text-sm text-white">
+          <span className="font-semibold">
+            {session.name} is connected, since before you signed in or unlocked. Their session goes on as it was
+          </span>
+          <button
+            type="button"
+            className="btn-secondary ml-auto"
+            onClick={() => run(() => support.endSignInSession(session.peer))}
+          >
+            End their session
+          </button>
+        </div>
+      ))}
+      {u.systemCommands.length > 0 ? (
+        <div className="rounded-lg border border-subtle p-3 text-sm">
+          <p className="font-semibold">Commands helpers ran as the system account</p>
+          {u.systemCommands.map((line, index) => (
+            <p key={index} className="mono text-xs">
+              {line}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {setup?.refresh && !later && !u.setupBusy ? (
+        <div className="rounded-lg border border-subtle p-3 text-sm">
+          <p className="font-semibold">{setup.refresh.title}</p>
+          <p className="text-secondary">{setup.refresh.detail}</p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" className="btn-primary" onClick={() => run(() => support.setUp())}>
+              {setup.refresh.button}
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => setLater(true)}>
+              Not now
+            </button>
+          </div>
+        </div>
+      ) : offerLogin ? (
+        <div className="rounded-lg border border-subtle p-3 text-sm">
+          <p className="font-semibold">Unattended access stops when this computer restarts</p>
+          <p className="text-secondary">
+            Until somebody signs in, paired helpers cannot reach it. Setting that up asks for an administrator once.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" className="btn-primary" onClick={() => run(() => support.setUp())}>
+              Set it up
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => run(() => support.dismissNotice("login"))}>
+              Not now
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
 
 function Copy({ text, label }: { text: string; label: string }): ReactNode {
   const [outcome, setOutcome] = useState<CopyOutcome>(null);
@@ -337,6 +414,44 @@ function Sharing({ view, run }: { view: SupportView; run: Run }): ReactNode {
           ) : null}
         </>
       ) : null}
+      {view.clipboardOffered ? (
+        <div>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={view.clipboard}
+              onChange={(event) => run(() => support.setClipboard(event.target.checked))}
+            />
+            Also let them see what I copy
+          </label>
+          <p className="text-xs text-secondary">
+            Text you copy while they are connected goes to them, and that is sometimes a password. Leave this off unless
+            you need it. You can turn it off at any time.
+          </p>
+        </div>
+      ) : null}
+      {view.clipboardNote ? (
+        <div className="text-sm">
+          <p className="text-xs text-secondary">{view.clipboardNote}</p>
+          <button
+            type="button"
+            className="btn-secondary mt-1"
+            title="Ends this session and forgets the permission your desktop remembered, so it asks again. Your helper connects again with the new code."
+            onClick={() => run(() => support.shareAgain())}
+          >
+            Share again
+          </button>
+        </div>
+      ) : null}
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={view.soundAllowed}
+          onChange={(event) => run(() => support.setSound(event.target.checked))}
+        />
+        Let the helper hear this computer's sound when they unmute it
+      </label>
+      {view.soundSending ? <p className="text-xs text-secondary">The helper hears the sound this computer plays.</p> : null}
       {helper ? (
         helper.paired ? (
           <p className="text-sm text-secondary">
@@ -607,13 +722,16 @@ function EditablePermissions({
   value,
   save,
   run,
+  startOpen = false,
 }: {
   view: SupportView;
   value: Permissions;
   save: (next: Permissions) => Promise<unknown>;
   run: Run;
+  /** Open the list at once, as the password notice's Show the list does. */
+  startOpen?: boolean;
 }): ReactNode {
-  const [draft, setDraft] = useState<Permissions | null>(null);
+  const [draft, setDraft] = useState<Permissions | null>(startOpen ? value : null);
   if (!draft) {
     return (
       <button type="button" className="btn-secondary self-start px-2.5 py-1 text-xs" onClick={() => setDraft(value)}>
@@ -802,7 +920,9 @@ function PasswordPermissions({ view, run }: { view: SupportView; run: Run }): Re
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [local, setLocal] = useState("");
+  const [showList, setShowList] = useState(false);
   const setNewPassword = () => {
+
     setLocal("");
     if (password !== confirm) {
       setLocal("The two passwords differ");
@@ -847,6 +967,23 @@ function PasswordPermissions({ view, run }: { view: SupportView; run: Run }): Re
         ) : null}
       </div>
       {local ? <p className="text-danger">{local}</p> : null}
+      {u.passwordNotice && !showList ? (
+        <div className="rounded-md border border-subtle p-3">
+          <p className="font-medium">Choose what the password allows</p>
+          <p className="text-secondary">
+            Today it lets a helper view and control, nothing more. You can now choose from the whole list, and a helper
+            who uses the password is paired, so they come back without it.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" className="btn-secondary" onClick={() => setShowList(true)}>
+              Show the list
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => run(() => support.dismissNotice("password"))}>
+              Keep it as it is
+            </button>
+          </div>
+        </div>
+      ) : null}
       {u.hasPassword ? (
         <>
           <p className="text-xs text-secondary">
@@ -865,8 +1002,13 @@ function PasswordPermissions({ view, run }: { view: SupportView; run: Run }): Re
                 system_tools: false,
               }
             }
-            save={(next) => support.setPasswordPermissions(next)}
+            save={async (next) => {
+              await support.setPasswordPermissions(next);
+              if (u.passwordNotice) await support.dismissNotice("password");
+            }}
             run={run}
+            startOpen={showList}
+            key={showList ? "open" : "closed"}
           />
         </>
       ) : null}

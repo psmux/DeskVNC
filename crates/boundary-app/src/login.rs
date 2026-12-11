@@ -380,7 +380,7 @@ const LOOP_TICK: Duration = Duration::from_millis(500);
 
 /// The log of what helpers' tools did through the copy that runs as the
 /// system account, beside the machine ID, shown on the sharing screen.
-pub const SYSTEM_COMMANDS_LOG: &str = "system-commands.log";
+pub use boundary_provision::handover::SYSTEM_COMMANDS_LOG;
 
 /// Add an event to the log the app in the tray reads.
 fn event(dir: &std::path::Path, event: &handover::Event) {

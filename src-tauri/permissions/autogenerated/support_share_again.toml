@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-support-share-again"
+description = "Enables the support_share_again command without any pre-configured scope."
+commands.allow = ["support_share_again"]
+
+[[permission]]
+identifier = "deny-support-share-again"
+description = "Denies the support_share_again command without any pre-configured scope."
+commands.deny = ["support_share_again"]
