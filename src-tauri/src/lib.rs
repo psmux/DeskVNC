@@ -9,6 +9,8 @@ mod agent;
 mod commands;
 mod framing;
 mod i18n;
+#[cfg(desktop)]
+mod instance;
 mod logging;
 mod menu;
 mod state;
@@ -57,6 +59,9 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
+        // An older DeskVNC still running quits for this newer one, rather
+        // than this one handing itself to it (see instance.rs).
+        instance::replace_older();
         builder = builder
             // Must be registered first so a second launch is forwarded before
             // any other plugin runs.
@@ -134,6 +139,8 @@ pub fn run() {
             // Get help: sharing this computer, and unattended access when
             // the person switched it on.
             commands::support::install(app.handle());
+            #[cfg(desktop)]
+            instance::hold(app.handle());
             // Started at sign in for unattended access: out of the way until
             // a helper connects, when the window comes forward to say so.
             if std::env::args().any(|a| a == boundary_provision::autostart::BACKGROUND) {
@@ -427,7 +434,10 @@ pub fn run() {
         .expect("failed to build tauri application")
         .run(|app, event| {
             if let RunEvent::ExitRequested { .. } = event {
+                #[cfg(desktop)]
+                instance::withdraw();
                 // Release the keyboard before anything else can fail: the app
+
                 // must never exit leaving a native hook installed.
                 commands::capture::force_release(app);
                 // Every password manager session is dropped before the app

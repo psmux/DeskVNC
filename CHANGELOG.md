@@ -10,6 +10,49 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* "Start DeskVNC Support when I sign in" now starts the installed copy, the
+  one the service runs under Program Files, else the person's own installed
+  copy, and only then the copy that ticked the box. Before, it kept whatever
+  copy was running at the time, so a computer could go on starting an old
+  0.36 download from the Downloads folder after the service had installed
+  0.37. An entry that names another copy, or one that is gone, is pointed at
+  the right one when the app starts and when the service is set up or
+  updated. The same applies to the macOS launch agent (Applications first)
+  and the Linux autostart file (the copy `--install` made). If that ever
+  fails, the settings say what the entry starts and offer Fix it.
+* Only one DeskVNC Support runs per person. A newer version, or at the same
+  version the installed copy, asks the running one to quit and takes over,
+  ending it after six seconds if it does not go; any other copy brings the
+  running one forward and exits. A copy from before this change is found by
+  its program name and ended the same way. The service, the copy at the sign
+  in screen, the SYSTEM copy that shows the secure desktop and one shot
+  steps such as setup are never counted.
+* While DeskVNC Support runs, DeskVNC's own Get help no longer answers
+  unattended connections for the same computer ID. Support, which the
+  service backs at the sign in screen and the lock screen, is the one that
+  answers; Get help says so and still shows and changes the same settings.
+  DeskVNC's own sign in entry is pointed at the running copy too.
+
+### Changed
+
+* DeskVNC Support has a Permissions page beside Settings, reached from the
+  top bar and from the home screen. It shows at a glance whether unattended
+  access is on, with its switch when it is off; what is set up on this
+  computer with "Set up everything that is missing" on top; what the
+  computer allows; each paired helper with a line saying what they may do
+  and an Edit button that opens their list; and what the password allows.
+  The Unattended access card under Settings keeps the switch, the ID and
+  starting at sign in, and links to the page.
+* DeskVNC's Get help has the same Permissions section: the full list for
+  the computer, for each paired helper and for the password, where it had
+  only two boxes per helper, plus the setup rows and the one Set up button,
+  which run through the installed DeskVNC Support (`--status-json`,
+  `--set-up`) so the rules are the same. Without Support installed it says
+  what that would add and links to it. "Open DeskVNC Support" opens Support
+  on its Permissions page (`--permissions`).
+
 ## [0.37.0] (2026-12-11)
 
 ### Added
