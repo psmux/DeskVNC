@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.1] (2026-12-12)
+
 ### Fixed
 
 * "Start DeskVNC Support when I sign in" now starts the installed copy, the
