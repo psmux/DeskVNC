@@ -236,14 +236,40 @@ fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// The copy of DeskVNC Support to ask about setup: the installed one, else
-/// the one running.
+/// The copies of DeskVNC Support to ask about setup: the installed one,
+/// then the one running.
+fn support_candidates() -> Vec<PathBuf> {
+    let mut copies: Vec<PathBuf> = boundary_provision::instance::installed_support()
+        .into_iter()
+        .collect();
+    if let Some(running) = boundary_provision::instance::running_support() {
+        if running.exe.is_file() && !copies.contains(&running.exe) {
+            copies.push(running.exe);
+        }
+    }
+    copies
+}
+
+/// The copy to set up with: the first that answers `--status-json`. An
+/// installed copy older than 0.37.1 does not know it, and a newer copy the
+/// person opened sets up the service with itself, as its own button does.
 fn support_exe() -> Option<PathBuf> {
-    boundary_provision::instance::installed_support().or_else(|| {
-        boundary_provision::instance::running_support()
-            .map(|c| c.exe)
-            .filter(|p| p.is_file())
-    })
+    let copies = support_candidates();
+    copies
+        .iter()
+        .find(|exe| status_of(exe).is_some())
+        .or(copies.first())
+        .cloned()
+}
+
+/// What `exe --status-json` says, if it knows the flag.
+fn status_of(exe: &std::path::Path) -> Option<serde_json::Value> {
+    let output = run_support(exe, &["--status-json"]).ok()?;
+    let mut value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("program".into(), exe.display().to_string().into());
+    }
+    Some(value)
 }
 
 /// Run DeskVNC Support with `args` and wait for it.
@@ -260,13 +286,7 @@ fn run_support(exe: &std::path::Path, args: &[&str]) -> std::io::Result<std::pro
 
 /// What DeskVNC Support says is set up, or `None` without a copy.
 fn read_setup() -> Option<serde_json::Value> {
-    let exe = support_exe()?;
-    let output = run_support(&exe, &["--status-json"]).ok()?;
-    let mut value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    if let Some(object) = value.as_object_mut() {
-        object.insert("program".into(), exe.display().to_string().into());
-    }
-    Some(value)
+    support_candidates().iter().find_map(|exe| status_of(exe))
 }
 
 /// What the window shows. Rebuilt from the model on every poll.
