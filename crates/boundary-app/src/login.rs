@@ -680,8 +680,8 @@ pub fn refresh() -> Option<Refresh> {
             // A newer service than this app: nothing to offer.
             return None;
         }
-        return (std::fs::read(&this).ok() != std::fs::read(&installed).ok())
-            .then_some(Refresh::Update { running });
+        (std::fs::read(&this).ok() != std::fs::read(&installed).ok())
+            .then_some(Refresh::Update { running })
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     return None;
