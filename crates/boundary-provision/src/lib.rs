@@ -2,6 +2,8 @@
 
 pub mod autostart;
 pub mod cloudflare;
+pub mod handover;
+pub mod instance;
 pub mod network;
 pub mod platform;
 mod process;

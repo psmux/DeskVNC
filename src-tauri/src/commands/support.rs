@@ -17,6 +17,7 @@
 
 use boundary_provision::{autostart, network::Profile};
 use boundary_session::{
+    permissions::{Permission, Permissions},
     unattended::{self, Access, Listener, Notice, SecretKey, MIN_PASSWORD},
     Approval, Event, Session,
 };
@@ -57,7 +58,26 @@ struct Pending {
     name: String,
     peer: String,
     tools: bool,
+    /// The helper can take what the person copies.
+    clipboard: bool,
     answer: oneshot::Sender<Approval>,
+}
+
+/// The time, in seconds, of the last pairing from the sign in screen that
+/// was saved. The same file DeskVNC Support keeps, so neither saves one twice.
+const PAIRINGS_MERGED: &str = "sign-in-screen-pairings-merged";
+/// Answered the notice about what the password allows. Shared with Support.
+const PASSWORD_NOTICE: &str = "password-list-notice-dismissed";
+/// Said Not now to setting up the copy at the sign in screen. Shared with
+/// Support.
+const LOGIN_NOTICE: &str = "sign-in-screen-notice-dismissed";
+
+/// A helper the copy at the sign in screen still serves.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SignInSession {
+    peer: String,
+    name: String,
 }
 
 /// A helper connected with nobody's approval, held so the person at the
@@ -144,6 +164,134 @@ struct Model {
     message_error: bool,
     autostart: bool,
     last_start: Option<Instant>,
+    /// DeskVNC Support runs for this person and answers unattended
+    /// connections, so this app does not: one answerer per computer, and
+    /// the installed app, which the service backs, is the one that stays.
+    /// Settings here are that app's settings too: both read one file.
+    support_answers: bool,
+    support_checked: Option<Instant>,
+    /// When the settings file last changed as this app knows it, so a change
+    /// DeskVNC Support made is read in.
+    access_seen: Option<std::time::SystemTime>,
+    /// What DeskVNC Support says is set up on this computer, from
+    /// `--status-json`. `None` until asked, or with no copy installed.
+    setup: Option<serde_json::Value>,
+    setup_busy: bool,
+    support_too_old: bool,
+    /// Whether this helper can be shown what the person copies at all, and
+    /// whether the person lets them see it now.
+    clipboard_offered: bool,
+    clipboard: bool,
+    /// Helpers the copy at the sign in screen serves now, by key and name.
+    login_sessions: Vec<(String, String)>,
+    /// The last lines of what helpers ran as the system account there.
+    system_commands: Vec<String>,
+    sign_in_checked: Option<Instant>,
+    password_notice_dismissed: bool,
+    login_notice_dismissed: bool,
+}
+
+/// One line of the permission list, as Support draws it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionRow {
+    /// The field's name in [`Permissions`] as it travels to the window.
+    key: &'static str,
+    label: &'static str,
+    detail: &'static str,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HelperSummary {
+    id: String,
+    /// What they may do now: their list within what the computer allows.
+    summary: String,
+}
+
+/// The name a permission's field has in [`Permissions`].
+fn permission_key(p: Permission) -> &'static str {
+    match p {
+        Permission::Control => "control",
+        Permission::SecureDesktop => "secure_desktop",
+        Permission::Elevated => "elevated",
+        Permission::Tools => "tools",
+        Permission::Clipboard => "clipboard",
+        Permission::Sound => "sound",
+        Permission::SystemTools => "system_tools",
+    }
+}
+
+/// Whether the empty file `name` is in the data folder.
+fn data_flag(name: &str) -> bool {
+    boundary_provision::platform::data_dir().is_ok_and(|dir| dir.join(name).exists())
+}
+/// Leave the empty file `name` in the data folder.
+fn set_data_flag(name: &str) {
+    if let Ok(dir) = boundary_provision::platform::data_dir() {
+        let _ = std::fs::write(dir.join(name), b"");
+    }
+}
+
+/// When `path` last changed.
+fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// The copies of DeskVNC Support to ask about setup, the installed one,
+/// then the one running, and only those that say in their file that they
+/// know `--status-json` and `--set-up`. A copy is never run to find out:
+/// one from before 0.37.1 opens as a second app when given a flag it does
+/// not know.
+fn support_candidates() -> Vec<PathBuf> {
+    use boundary_provision::instance;
+    let mut copies: Vec<PathBuf> = instance::installed_support().into_iter().collect();
+    if let Some(running) = instance::running_support() {
+        if running.exe.is_file() && !copies.contains(&running.exe) {
+            copies.push(running.exe);
+        }
+    }
+    copies.retain(|exe| instance::support_version(exe).is_some());
+    copies
+}
+
+/// An installed DeskVNC Support too old to be asked anything, and no newer
+/// copy to ask instead: it has to be updated first.
+fn support_too_old() -> bool {
+    boundary_provision::instance::installed_support().is_some() && support_candidates().is_empty()
+}
+
+/// The copy to set up with: the installed one when it is new enough, else
+/// a newer copy the person opened, which sets the service up with itself,
+/// as its own button does.
+fn support_exe() -> Option<PathBuf> {
+    support_candidates().into_iter().next()
+}
+
+/// What `exe --status-json` says, if it knows the flag.
+fn status_of(exe: &std::path::Path) -> Option<serde_json::Value> {
+    let output = run_support(exe, &["--status-json"]).ok()?;
+    let mut value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("program".into(), exe.display().to_string().into());
+    }
+    Some(value)
+}
+
+/// Run DeskVNC Support with `args` and wait for it.
+fn run_support(exe: &std::path::Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut command = std::process::Command::new(exe);
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command.output()
+}
+
+/// What DeskVNC Support says is set up, or `None` without a copy.
+fn read_setup() -> Option<serde_json::Value> {
+    support_candidates().iter().find_map(|exe| status_of(exe))
 }
 
 /// What the window shows. Rebuilt from the model on every poll.
@@ -166,6 +314,13 @@ pub struct View {
     code_message: String,
     code_service: String,
     pending: Option<PendingView>,
+    clipboard_offered: bool,
+    clipboard: bool,
+    /// Why the desktop's remembered sharing permission leaves the
+    /// clipboard out, with Share again offered beside it.
+    clipboard_note: Option<&'static str>,
+    sound_allowed: bool,
+    sound_sending: bool,
     helper: Option<HelperView>,
     control: bool,
     tools_offered: bool,
@@ -188,6 +343,8 @@ struct PendingView {
     name: String,
     peer: String,
     tools: bool,
+    /// The helper can take what the person copies, so the person is asked.
+    clipboard: bool,
 }
 #[derive(Serialize)]
 struct HelperView {
@@ -204,11 +361,32 @@ struct UnattendedView {
     addresses: Vec<String>,
     autostart: bool,
     helpers: Vec<unattended::Helper>,
+    helper_summaries: Vec<HelperSummary>,
     has_password: bool,
     min_password: usize,
+    /// What this computer allows any helper.
+    computer: Permissions,
+    computer_summary: String,
+    /// What the password allows, once chosen.
+    password_permissions: Option<Permissions>,
+    password_summary: String,
+    /// The list's lines, so the window shows the same words as Support.
+    permission_list: Vec<PermissionRow>,
+    support_answers: bool,
+    support_installed: bool,
+    /// The installed copy predates what Get help needs, and no newer copy
+    /// runs: "Update DeskVNC Support".
+    support_too_old: bool,
+    setup: Option<serde_json::Value>,
+    setup_busy: bool,
     message: String,
     error: bool,
     active: Vec<ActiveView>,
+    sign_in_sessions: Vec<SignInSession>,
+    system_commands: Vec<String>,
+    /// The password predates the list of what it allows, and nobody chose.
+    password_notice: bool,
+    login_notice_dismissed: bool,
     ask: Option<PendingView>,
 }
 #[derive(Serialize)]
@@ -278,10 +456,28 @@ impl Model {
             message_error: false,
             autostart: autostart::enabled(AUTOSTART),
             last_start: None,
+            support_answers: false,
+            support_checked: None,
+            access_seen: None,
+            setup: None,
+            setup_busy: false,
+            support_too_old: false,
+            clipboard_offered: false,
+            clipboard: false,
+            login_sessions: Vec::new(),
+            system_commands: Vec::new(),
+            sign_in_checked: None,
+            password_notice_dismissed: data_flag(PASSWORD_NOTICE),
+            login_notice_dismissed: data_flag(LOGIN_NOTICE),
         };
+        // An entry left by another copy of DeskVNC starts this one now.
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = autostart::repair(AUTOSTART, &exe);
+        }
         match load_unattended() {
             Ok((path, key, access)) => {
                 model.machine = unattended::machine_id(&key);
+                model.access_seen = modified(&path);
                 model.access_path = path;
                 model.key = Some(key);
                 model.access = access;
@@ -360,25 +556,38 @@ impl Model {
         self.control = false;
         self.tools_offered = false;
         self.tools = false;
+        self.clipboard_offered = false;
+        self.clipboard = false;
         self.activity.clear();
         self.invitation.clear();
         self.helper = None;
         self.status = "Session ended".into();
         self.error = false;
     }
-    fn answer(&mut self, decision: Approval, allow_tools: bool) -> Result<(), String> {
+    fn answer(
+        &mut self,
+        decision: Approval,
+        allow_tools: bool,
+        allow_clipboard: bool,
+    ) -> Result<(), String> {
         let pending = self
             .pending
             .take()
             .ok_or("Nobody is waiting for an answer")?;
         let allow = pending.tools && allow_tools && !matches!(decision, Approval::Deny);
+        // As in DeskVNC Support: only when the helper can take it, the
+        // person ticked it, and they let them in.
+        let read = pending.clipboard && allow_clipboard && !matches!(decision, Approval::Deny);
         if let Some(session) = &self.session {
             // Set before the answer, so the grant the helper reads already
             // says it.
             session.set_tools(allow);
+            session.set_clipboard_read(read);
         }
         self.tools_offered = pending.tools;
         self.tools = allow;
+        self.clipboard_offered = pending.clipboard;
+        self.clipboard = read;
         self.approved_name = pending.name;
         let _ = pending.answer.send(decision);
         Ok(())
@@ -393,6 +602,7 @@ impl Model {
             .map_err(|e| format!("{e:#}"))?;
         // What they may do later starts as what they may do now.
         self.access.allow_tools(&peer, self.tools);
+        self.access.allow_clipboard(&peer, self.clipboard);
         self.access.enabled = true;
         self.save()?;
         self.session
@@ -417,11 +627,115 @@ impl Model {
             let message = format!("{error:#}");
             self.fail(message.clone());
             message
-        })
+        })?;
+        self.access_seen = modified(&self.access_path);
+        Ok(())
+    }
+    /// Read the settings again when DeskVNC Support changed them.
+    fn reload_if_changed(&mut self) {
+        let now = modified(&self.access_path);
+        if now.is_none() || now == self.access_seen {
+            return;
+        }
+        if let Ok(access) = Access::load(&self.access_path) {
+            self.access_seen = now;
+            let was = self.access.enabled;
+            self.access = access;
+            if was && !self.access.enabled {
+                self.halt();
+            }
+        }
+    }
+    /// What the copy at the sign in screen serves and did, read from the
+    /// files it writes, as DeskVNC Support reads them: helpers still in a
+    /// session from before the person signed in or unlocked, commands run
+    /// as the system account, and helpers it paired after the password,
+    /// which are saved here when Support is not running to save them.
+    fn read_sign_in_screen(&mut self) {
+        use boundary_provision::handover;
+        if self
+            .sign_in_checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.sign_in_checked = Some(Instant::now());
+        let Ok(dir) = boundary_provision::platform::data_dir() else {
+            return;
+        };
+        let events = std::fs::read_to_string(dir.join(handover::EVENTS)).unwrap_or_default();
+        // Only while that copy holds the ID: otherwise it serves nobody.
+        self.login_sessions = if self.listener.is_none() {
+            handover::serving(&events)
+        } else {
+            Vec::new()
+        };
+        if !self.support_answers {
+            let merged_path = dir.join(PAIRINGS_MERGED);
+            let merged = std::fs::read_to_string(&merged_path)
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+                .unwrap_or(0u64);
+            let pairings = handover::paired_since(&events, merged);
+            if let Some(last) = pairings.iter().map(|p| p.0).max() {
+                for (_, peer, name, permissions) in &pairings {
+                    let Ok(permissions) = serde_json::from_str::<Permissions>(permissions) else {
+                        continue;
+                    };
+                    if self.access.pair(peer, name, permissions, true).is_ok() {
+                        self.say(format!(
+                            "{name} used the password at the sign in screen and is now paired"
+                        ));
+                    }
+                }
+                if self.save().is_ok() {
+                    let _ = std::fs::write(&merged_path, last.to_string());
+                }
+            }
+        }
+        let commands =
+            std::fs::read_to_string(dir.join(handover::SYSTEM_COMMANDS_LOG)).unwrap_or_default();
+        let lines: Vec<&str> = commands.lines().collect();
+        self.system_commands = lines[lines.len().saturating_sub(ACTIVITY_LINES)..]
+            .iter()
+            .map(|line| {
+                line.split_once(' ')
+                    .map_or(*line, |(_, rest)| rest)
+                    .to_string()
+            })
+            .collect();
+    }
+    /// Look, every few seconds, whether DeskVNC Support runs for this
+    /// person, and step aside for it.
+    fn watch_support(&mut self) {
+        if self
+            .support_checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+        {
+            return;
+        }
+        self.support_checked = Some(Instant::now());
+        let answers = boundary_provision::instance::running_support().is_some();
+        if answers == self.support_answers {
+            return;
+        }
+        self.support_answers = answers;
+        if answers {
+            if self.listener.is_some() {
+                self.halt();
+            }
+            self.say("DeskVNC Support is running and answers unattended connections for this computer. What you change here changes it too");
+        } else {
+            // It quit: this app answers again on the next poll.
+            self.last_start = None;
+        }
     }
     fn start_listener(&mut self) {
         let Some(key) = self.key.clone() else { return };
         if self.listener.is_some() {
+            return;
+        }
+        if self.support_answers {
             return;
         }
         self.last_start = Some(Instant::now());
@@ -498,6 +812,9 @@ impl Model {
     /// helper is asking to be let in, or came in unattended.
     fn poll(&mut self) -> bool {
         let mut raise = false;
+        self.watch_support();
+        self.reload_if_changed();
+        self.read_sign_in_screen();
         if self.permission_check.elapsed() > Duration::from_secs(1) {
             self.screen_permission = boundary_platform::screen_permission();
             self.input_permission = boundary_platform::input_permission();
@@ -529,20 +846,18 @@ impl Model {
                         self.error = false;
                     }
                     Event::Invitation(ticket) => invitation = Some(ticket),
-                    // This window never offers what the person copies to a
-                    // helper (DeskVNC Support does), so a helper's clipboard
-                    // ability is not asked about here and read stays off.
                     Event::Approval {
                         name,
                         peer,
                         tools,
+                        clipboard,
                         answer,
-                        ..
                     } => {
                         self.pending = Some(Pending {
                             name,
                             peer,
                             tools,
+                            clipboard,
                             answer,
                         });
                         raise = true;
@@ -740,7 +1055,17 @@ impl Model {
                 name: p.name.clone(),
                 peer: p.peer.clone(),
                 tools: p.tools,
+                clipboard: p.clipboard,
             }),
+            clipboard_offered: self.clipboard_offered,
+            clipboard: self.clipboard,
+            clipboard_note: boundary_platform::clipboard_left_out()
+                .filter(|_| self.clipboard_offered),
+            sound_allowed: self.session.as_ref().is_some_and(|s| s.sound_allowed()),
+            sound_sending: self
+                .session
+                .as_ref()
+                .is_some_and(|s| *s.sound_sending().borrow()),
             helper: self.helper.as_ref().map(|(name, peer)| HelperView {
                 name: name.clone(),
                 peer: peer.clone(),
@@ -762,8 +1087,52 @@ impl Model {
                 addresses: self.addresses.clone(),
                 autostart: self.autostart,
                 helpers: self.access.helpers.clone(),
+                helper_summaries: self
+                    .access
+                    .helpers
+                    .iter()
+                    .map(|h| {
+                        let mut p = h.permissions().and(self.access.computer);
+                        p.system_tools = h.system_tools;
+                        HelperSummary {
+                            id: h.id.clone(),
+                            summary: p.summary(),
+                        }
+                    })
+                    .collect(),
                 has_password: self.access.has_password(),
                 min_password: MIN_PASSWORD,
+                computer: self.access.computer,
+                computer_summary: self.access.computer.summary(),
+                password_permissions: self.access.password_permissions,
+                password_summary: if !self.access.has_password() {
+                    "No password is set.".into()
+                } else if self.access.password_chosen() {
+                    format!(
+                        "Set. A helper using it may: {}",
+                        self.access
+                            .password_grants()
+                            .and(self.access.computer)
+                            .summary()
+                    )
+                } else {
+                    "Set. A helper using it may view and control.".into()
+                },
+                permission_list: Permission::ALL
+                    .iter()
+                    .filter(|p| **p != Permission::SystemTools)
+                    .map(|p| PermissionRow {
+                        key: permission_key(*p),
+                        label: p.label(),
+                        detail: p.detail(),
+                    })
+                    .collect(),
+                support_answers: self.support_answers,
+                support_installed: boundary_provision::instance::installed_support().is_some(),
+                support_too_old: self.support_too_old,
+                setup: self.setup.clone(),
+                setup_busy: self.setup_busy,
+
                 message: self.message.clone(),
                 error: self.message_error,
                 active: self
@@ -777,10 +1146,24 @@ impl Model {
                         activity: a.activity.clone(),
                     })
                     .collect(),
+                sign_in_sessions: self
+                    .login_sessions
+                    .iter()
+                    .map(|(peer, name)| SignInSession {
+                        peer: peer.clone(),
+                        name: name.clone(),
+                    })
+                    .collect(),
+                system_commands: self.system_commands.clone(),
+                password_notice: self.access.has_password()
+                    && !self.access.password_chosen()
+                    && !self.password_notice_dismissed,
+                login_notice_dismissed: self.login_notice_dismissed,
                 ask: self.ask.as_ref().map(|a| PendingView {
                     name: a.name.clone(),
                     peer: a.peer.clone(),
                     tools: a.tools,
+                    clipboard: false,
                 }),
             },
         }
@@ -841,6 +1224,10 @@ impl Support {
 /// Make the model and start polling. Unattended access, if the person
 /// switched it on, starts on the first poll.
 pub fn install(app: &AppHandle) {
+    // Sessions Get help hosts can send sound, once a helper unmutes it.
+    #[cfg(any(windows, target_os = "macos"))]
+    boundary_audio::install_capture();
+
     let mut model = Model::new();
     model.never_relay = super::boundary::never_relay(app);
     let support = Arc::new(Support {
@@ -945,6 +1332,7 @@ pub async fn support_answer(
     support: Shared<'_>,
     decision: String,
     allow_tools: bool,
+    allow_clipboard: Option<bool>,
 ) -> Result<(), String> {
     let decision = match decision.as_str() {
         "control" => Approval::Control,
@@ -958,9 +1346,103 @@ pub async fn support_answer(
                 "Accessibility permission is needed for control. You can allow viewing now".into(),
             );
         }
-        m.answer(decision, allow_tools)
+        m.answer(decision, allow_tools, allow_clipboard.unwrap_or(false))
     })
 }
+/// Let the connected helper see what the person copies, or stop it. A
+/// paired helper keeps the choice for next time, as in DeskVNC Support.
+#[tauri::command]
+pub async fn support_set_clipboard(
+    app: AppHandle,
+    support: Shared<'_>,
+    allowed: bool,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        if !m.clipboard_offered {
+            return Err("This helper cannot take what you copy".into());
+        }
+        let session = m.session.as_ref().ok_or("No helper is connected")?;
+        session.set_clipboard_read(allowed);
+        m.clipboard = allowed;
+        let paired = match m.helper.clone() {
+            Some((_, peer)) => m.access.allow_clipboard(&peer, allowed),
+            None => false,
+        };
+        if paired {
+            m.save()?;
+        }
+        Ok(())
+    })
+}
+/// Let the connected helper hear this computer when they unmute it.
+#[tauri::command]
+pub async fn support_set_sound(
+    app: AppHandle,
+    support: Shared<'_>,
+    allowed: bool,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        m.session
+            .as_ref()
+            .ok_or("No helper is connected")?
+            .set_sound_allowed(allowed);
+        Ok(())
+    })
+}
+/// End this session, forget the permission the desktop remembered, and
+/// share again, so the desktop asks once more with its clipboard switch.
+#[tauri::command]
+pub async fn support_share_again(app: AppHandle, support: Shared<'_>) -> Result<(), String> {
+    support.act(&app, |m| {
+        boundary_platform::forget_screen_grant();
+        m.stop();
+        m.share()?;
+        m.say("Sharing again. Give your helper the new code. When your desktop asks which screen to share, leave Allow Clipboard Access on");
+        Ok(())
+    })
+}
+/// Ask the copy at the sign in screen to end a helper's session.
+#[tauri::command]
+pub async fn support_end_sign_in_session(
+    app: AppHandle,
+    support: Shared<'_>,
+    peer: String,
+) -> Result<(), String> {
+    use boundary_provision::handover;
+    let dir = boundary_provision::platform::data_dir().map_err(|e| format!("{e:#}"))?;
+    std::fs::write(
+        dir.join(handover::END),
+        format!("{} {peer}", handover::now_ms()),
+    )
+    .map_err(|e| e.to_string())?;
+    support.act(&app, |m| {
+        m.say("Ending their session");
+        Ok(())
+    })
+}
+/// Answered a notice: "password" or "login".
+#[tauri::command]
+pub async fn support_dismiss_notice(
+    app: AppHandle,
+    support: Shared<'_>,
+    which: String,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        match which.as_str() {
+            "password" => {
+                set_data_flag(PASSWORD_NOTICE);
+                m.password_notice_dismissed = true;
+            }
+            "login" => {
+                set_data_flag(LOGIN_NOTICE);
+                m.login_notice_dismissed = true;
+            }
+            _ => return Err("Unknown notice".into()),
+        }
+        Ok(())
+    })
+}
+
 #[tauri::command]
 pub async fn support_set_control(
     app: AppHandle,
@@ -1096,8 +1578,146 @@ pub async fn support_set_autostart(
         Ok(())
     })
 }
+/// What this computer allows any helper. Running commands as the system
+/// account is an administrator's choice and is never changed here.
+#[tauri::command]
+pub async fn support_set_computer_permissions(
+    app: AppHandle,
+    support: Shared<'_>,
+    permissions: Permissions,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        let mut p = permissions;
+        p.system_tools = m.access.computer.system_tools;
+        m.access.computer = p;
+        m.save()?;
+        m.say("This computer now allows what you ticked");
+        Ok(())
+    })
+}
+/// Everything one paired helper may do, within what the computer allows.
+#[tauri::command]
+pub async fn support_set_helper_permissions(
+    app: AppHandle,
+    support: Shared<'_>,
+    id: String,
+    permissions: Permissions,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        let helper = m
+            .access
+            .helpers
+            .iter()
+            .find(|h| h.id == id)
+            .ok_or("That helper is no longer paired")?;
+        let mut p = permissions;
+        p.system_tools = helper.system_tools;
+        m.access.set_helper(&id, p);
+        m.save()
+    })
+}
+/// What a helper using the password may do. Choosing it also pairs them
+/// when they connect, as in DeskVNC Support.
+#[tauri::command]
+pub async fn support_set_password_permissions(
+    app: AppHandle,
+    support: Shared<'_>,
+    permissions: Permissions,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        if !m.access.has_password() {
+            return Err("Set a password first".into());
+        }
+        let mut p = permissions;
+        p.system_tools = m
+            .access
+            .password_permissions
+            .is_some_and(|old| old.system_tools);
+        m.access.password_permissions = Some(p);
+        m.save()?;
+        m.say("The password now allows what you ticked");
+        Ok(())
+    })
+}
+/// Ask DeskVNC Support what is set up on this computer.
+#[tauri::command]
+pub async fn support_setup_status(app: AppHandle, support: Shared<'_>) -> Result<(), String> {
+    let (setup, too_old) = tokio::task::spawn_blocking(|| (read_setup(), support_too_old()))
+        .await
+        .map_err(|e| e.to_string())?;
+    support.act(&app, |m| {
+        m.setup = setup;
+        m.support_too_old = too_old;
+        Ok(())
+    })
+}
+/// Set up everything that is missing, through DeskVNC Support, with one
+/// administrator prompt, by the same rules as its own button.
+#[tauri::command]
+pub async fn support_set_up(app: AppHandle, support: Shared<'_>) -> Result<(), String> {
+    let exe = support_exe().ok_or(if support_too_old() {
+        "The DeskVNC Support installed here is older than this DeskVNC. Get the new DeskVNC Support, open it and click Set up everything that is missing"
+    } else {
+        "DeskVNC Support is not installed on this computer. Install it to start before sign in and at the lock screen"
+    })?;
+
+    support.act(&app, |m| {
+        m.setup_busy = true;
+        m.say("Your system asks once for an administrator");
+        Ok(())
+    })?;
+    let (result, setup) = tokio::task::spawn_blocking(move || {
+        let result = run_support(&exe, &["--set-up"]);
+        (result, read_setup())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    support.act(&app, |m| {
+        m.setup_busy = false;
+        m.setup = setup;
+        match result {
+            Ok(output) if output.status.success() => {
+                m.say("Set up. Nothing asks for an administrator again, after a restart too");
+                Ok(())
+            }
+            Ok(output) => {
+                let why = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let why = if why.is_empty() {
+                    "It was cancelled, or did not finish".to_string()
+                } else {
+                    why
+                };
+                m.fail(why.clone());
+                Err(why)
+            }
+            Err(error) => {
+                m.fail(error.to_string());
+                Err(error.to_string())
+            }
+        }
+    })
+}
+/// Bring DeskVNC Support forward on its Permissions page, starting the
+/// installed copy if it is not running.
+#[tauri::command]
+pub async fn support_open_support() -> Result<(), String> {
+    use boundary_provision::instance;
+    if instance::running_support().is_some() {
+        let dir = boundary_provision::platform::data_dir().map_err(|e| format!("{e:#}"))?;
+        return instance::send(&dir, "support", instance::Request::Permissions)
+            .map_err(|e| e.to_string());
+    }
+    let exe =
+        instance::installed_support().ok_or("DeskVNC Support is not installed on this computer")?;
+    std::process::Command::new(exe)
+        .arg("--permissions")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 /// End one unattended helper's session.
 #[tauri::command]
+
 pub async fn support_end_unattended(
     app: AppHandle,
     support: Shared<'_>,
@@ -1266,7 +1886,7 @@ mod tests {
         let pending = model.view().pending.unwrap();
         assert_eq!(pending.name, "Test helper");
         assert!(pending.tools);
-        model.answer(Approval::View, true).unwrap();
+        model.answer(Approval::View, true, false).unwrap();
         until(&mut model, "the connection", |m| m.connected).await;
         assert!(model.tools && model.tools_offered && !model.control);
 

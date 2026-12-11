@@ -219,6 +219,9 @@ pub fn status() -> Status {
             std::process::Command::new("netsh.exe")
                 .args(["advfirewall", "firewall", "show", "rule"])
                 .arg(format!("name={RULE} (installed, UDP)"))
+                // Without verbose netsh leaves the Program line out, and
+                // the check below would never find the path.
+                .arg("verbose")
                 .creation_flags(0x0800_0000)
                 .output()
                 .is_ok_and(|o| {

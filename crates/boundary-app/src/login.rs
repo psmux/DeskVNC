@@ -380,7 +380,7 @@ const LOOP_TICK: Duration = Duration::from_millis(500);
 
 /// The log of what helpers' tools did through the copy that runs as the
 /// system account, beside the machine ID, shown on the sharing screen.
-pub const SYSTEM_COMMANDS_LOG: &str = "system-commands.log";
+pub use boundary_provision::handover::SYSTEM_COMMANDS_LOG;
 
 /// Add an event to the log the app in the tray reads.
 fn event(dir: &std::path::Path, event: &handover::Event) {
@@ -613,6 +613,13 @@ impl Refresh {
     pub fn title(&self) -> String {
         match self {
             Refresh::Move => "The sign in screen copy should move".into(),
+            Refresh::Update { running: Some(v) } if cfg!(windows) => {
+                format!("The DeskVNC Support service is out of date: it runs version {v}")
+            }
+            Refresh::Update { running: None } if cfg!(windows) => {
+                "The DeskVNC Support service is out of date: it runs an older copy".into()
+            }
+
             Refresh::Update { running: Some(v) } => {
                 format!("The sign in screen still runs version {v}")
             }
@@ -658,16 +665,24 @@ pub fn refresh() -> Option<Refresh> {
     // administrator can replace, so an update of this app leaves it behind
     // until the person agrees to one administrator prompt.
     #[cfg(windows)]
-    return (enabled()
-        && std::env::current_exe()
-            .ok()
-            .zip(imp::installed().ok())
-            .is_some_and(|(this, installed)| {
-                this != installed
-                    && installed.exists()
-                    && std::fs::read(&this).ok() != std::fs::read(&installed).ok()
-            }))
-    .then_some(Refresh::Update { running: None });
+    {
+        let (this, installed) = std::env::current_exe().ok().zip(imp::installed().ok())?;
+        if !enabled() || this == installed || !installed.exists() {
+            return None;
+        }
+        // Its version, read from the file: copies up to 0.37.0 carry none.
+        let running = boundary_provision::instance::support_version(&installed);
+        let key = boundary_provision::instance::version_key;
+        if running
+            .as_deref()
+            .is_some_and(|v| key(v) > key(env!("CARGO_PKG_VERSION")))
+        {
+            // A newer service than this app: nothing to offer.
+            return None;
+        }
+        (std::fs::read(&this).ok() != std::fs::read(&installed).ok())
+            .then_some(Refresh::Update { running })
+    }
     #[cfg(not(any(target_os = "macos", windows)))]
     return None;
 }
@@ -1230,6 +1245,10 @@ mod imp {
             "failure {SERVICE} reset= 86400 actions= restart/5000/restart/5000/restart/30000"
         ));
         sc(&format!("start {SERVICE}"))?;
+        // The sign in entry starts the copy just installed from now on, not
+        // the one this ran from. The person's own app repairs it too, when
+        // this run is another account's.
+        let _ = crate::unattended::autostart::repair();
         Ok(())
     }
     pub fn uninstall() -> Result<()> {

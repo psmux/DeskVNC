@@ -223,6 +223,54 @@ impl Permissions {
             }
         }
     }
+    /// One line saying what these allow, for a list where the boxes are
+    /// folded away: "View and control the screen, sound" or "View only".
+    pub fn summary(&self) -> String {
+        let parts: Vec<&str> = Permission::ALL
+            .iter()
+            .filter(|p| self.get(**p))
+            .map(|p| p.short())
+            .collect();
+        if parts.is_empty() {
+            "View only".into()
+        } else {
+            format!("View, {}", parts.join(", "))
+        }
+    }
+}
+
+impl Permission {
+    /// A few words for [`Permissions::summary`].
+    pub fn short(self) -> &'static str {
+        match self {
+            Permission::Control => "control",
+            Permission::SecureDesktop => "lock and sign in screens, UAC",
+            Permission::Elevated => "administrator windows",
+            Permission::Tools => "commands and files",
+            Permission::Clipboard => "clipboard",
+            Permission::Sound => "sound",
+            Permission::SystemTools => "commands as the system account",
+        }
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn a_summary_names_each_thing_allowed() {
+        assert_eq!(Permissions::none().summary(), "View only");
+        let mut p = Permissions::none();
+        p.control = true;
+        p.sound = true;
+        assert_eq!(p.summary(), "View, control, sound");
+        assert!(
+            !Permissions::select_all()
+                .summary()
+                .contains("system account")
+        );
+    }
 }
 
 /// What a helper gets for one connection, from what it was granted, what it

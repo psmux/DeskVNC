@@ -30,3 +30,7 @@ boundary-audio.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = "0.30"
+
+# The version resource on Windows (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3"

@@ -15,12 +15,40 @@ export type NetworkProfile =
   | { mode: "Private"; address: string }
   | { mode: "Relay"; url: string };
 
-export interface PairedHelper {
+/** What a helper may do, as Rust's `Permissions` travels. */
+export interface Permissions {
+  control: boolean;
+  secure_desktop: boolean;
+  elevated: boolean;
+  tools: boolean;
+  clipboard: boolean;
+  sound: boolean;
+  system_tools: boolean;
+}
+export type PermissionKey = keyof Permissions;
+
+export interface PairedHelper extends Permissions {
   id: string;
   name: string;
-  control: boolean;
-  tools: boolean;
+  by_password?: boolean;
   added: number;
+}
+
+/** What DeskVNC Support says is set up, from `--status-json`. */
+export interface SetupStatus {
+  version: string;
+  loginSupported: boolean;
+  login: boolean;
+  firewall: boolean;
+  startsElevated: boolean;
+  elevatedWanted: boolean;
+  autostart: "off" | "current" | "stale";
+  autostartProgram: string | null;
+  systemToolsPassword: boolean;
+  systemToolsHelpers: string[];
+  /** Why the copy at the sign in screen should be set up again, in Support's words. */
+  refresh: { title: string; detail: string; button: string } | null;
+  program: string;
 }
 
 export interface SupportView {
@@ -38,7 +66,14 @@ export interface SupportView {
   codesAvailable: boolean;
   codeMessage: string;
   codeService: string;
-  pending: { name: string; peer: string; tools: boolean } | null;
+  pending: { name: string; peer: string; tools: boolean; clipboard: boolean } | null;
+  /** The helper can take what this computer copies, and whether the person lets them now. */
+  clipboardOffered: boolean;
+  clipboard: boolean;
+  /** Why the desktop's remembered permission leaves the clipboard out; Share again fixes it. */
+  clipboardNote: string | null;
+  soundAllowed: boolean;
+  soundSending: boolean;
   helper: { name: string; peer: string; paired: boolean } | null;
   control: boolean;
   toolsOffered: boolean;
@@ -57,8 +92,31 @@ export interface SupportView {
     addresses: string[];
     autostart: boolean;
     helpers: PairedHelper[];
+    /** What each helper may do now, in a few words. */
+    helperSummaries: { id: string; summary: string }[];
     hasPassword: boolean;
     minPassword: number;
+    computer: Permissions;
+    computerSummary: string;
+    passwordPermissions: Permissions | null;
+    passwordSummary: string;
+    /** The list's lines, in the same words DeskVNC Support uses. */
+    permissionList: { key: PermissionKey; label: string; detail: string }[];
+    /** DeskVNC Support runs and answers for this computer instead of DeskVNC. */
+    supportAnswers: boolean;
+    supportInstalled: boolean;
+    /** The installed DeskVNC Support is too old to be asked, and no newer copy runs. */
+    supportTooOld: boolean;
+
+    setup: SetupStatus | null;
+    setupBusy: boolean;
+    /** Helpers the copy at the sign in screen still serves since before sign in or unlock. */
+    signInSessions: { peer: string; name: string }[];
+    /** What helpers ran as the system account there, newest last. */
+    systemCommands: string[];
+    /** The password predates the list of what it allows, and nobody chose yet. */
+    passwordNotice: boolean;
+    loginNoticeDismissed: boolean;
     message: string;
     error: boolean;
     /** Every helper connected unattended right now. */
@@ -122,8 +180,15 @@ export const support = {
   fullInvitation: () => mustInvoke("support_full_invitation"),
   refreshDisplays: () => mustInvoke("support_refresh_displays"),
   setDisplay: (id: number) => mustInvoke("support_set_display", { id }),
-  answer: (decision: "control" | "view" | "deny", allowTools: boolean) =>
-    mustInvoke("support_answer", { decision, allowTools }),
+  answer: (decision: "control" | "view" | "deny", allowTools: boolean, allowClipboard = false) =>
+    mustInvoke("support_answer", { decision, allowTools, allowClipboard }),
+  setClipboard: (allowed: boolean) => mustInvoke("support_set_clipboard", { allowed }),
+  setSound: (allowed: boolean) => mustInvoke("support_set_sound", { allowed }),
+  /** End, forget the desktop's remembered grant and share again (Wayland). */
+  shareAgain: () => mustInvoke("support_share_again"),
+  endSignInSession: (peer: string) => mustInvoke("support_end_sign_in_session", { peer }),
+  dismissNotice: (which: "password" | "login") => mustInvoke("support_dismiss_notice", { which }),
+
   answerAsk: (decision: "control" | "view" | "deny", allowTools: boolean, pair: boolean) =>
     mustInvoke("support_answer_ask", { decision, allowTools, pair }),
   setControl: (allowed: boolean) => mustInvoke("support_set_control", { allowed }),
@@ -139,6 +204,19 @@ export const support = {
   removeHelper: (id: string) => mustInvoke("support_remove_helper", { id }),
   setPassword: (password: string | null) => mustInvoke("support_set_password", { password }),
   setAutostart: (enabled: boolean) => mustInvoke("support_set_autostart", { enabled }),
+  setComputerPermissions: (permissions: Permissions) =>
+    mustInvoke("support_set_computer_permissions", { permissions }),
+  setHelperPermissions: (id: string, permissions: Permissions) =>
+    mustInvoke("support_set_helper_permissions", { id, permissions }),
+  setPasswordPermissions: (permissions: Permissions) =>
+    mustInvoke("support_set_password_permissions", { permissions }),
+  /** Ask DeskVNC Support what is set up; the answer arrives in the view. */
+  setupStatus: () => mustInvoke("support_setup_status"),
+  /** Set up everything missing through DeskVNC Support, one administrator prompt. */
+  setUp: () => mustInvoke("support_set_up"),
+  /** Bring DeskVNC Support forward on its Permissions page. */
+  openSupport: () => mustInvoke("support_open_support"),
+
   endUnattended: (id: number) => mustInvoke("support_end_unattended", { id }),
   stopUnattendedTools: (id: number) => mustInvoke("support_stop_unattended_tools", { id }),
   requestScreenPermission: () => mustInvoke("support_request_screen_permission"),

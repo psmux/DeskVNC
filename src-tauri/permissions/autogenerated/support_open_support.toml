@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-support-open-support"
+description = "Enables the support_open_support command without any pre-configured scope."
+commands.allow = ["support_open_support"]
+
+[[permission]]
+identifier = "deny-support-open-support"
+description = "Denies the support_open_support command without any pre-configured scope."
+commands.deny = ["support_open_support"]

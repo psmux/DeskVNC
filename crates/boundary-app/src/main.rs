@@ -4,10 +4,12 @@
 
 mod access_ui;
 mod attention;
+mod cli;
 mod codes;
 mod copy;
 mod handover;
 mod install;
+mod instance;
 mod journal;
 mod launcher;
 mod login;
@@ -31,6 +33,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 fn main() -> eframe::Result {
+    // Referenced at run time, so no linker drops it: `#[used]` alone did
+    // not keep it in the Windows release build.
+    std::hint::black_box(VERSION_MARK.as_bytes());
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
     // Answered before anything else: these never open a window, so they
@@ -42,28 +47,30 @@ fn main() -> eframe::Result {
     if let Some(code) = other_mode(&args) {
         std::process::exit(code);
     }
+    // An option this version does not know never opens the app: DeskVNC's
+    // Get help once ran an older copy with `--status-json` to ask it what
+    // was set up, and that copy opened as a second app instead of answering.
+    if let Some(unknown) = unknown_option(&args) {
+        eprintln!("{APP_NAME}: unknown option {unknown}. Run it with --help to see the options.");
+        std::process::exit(2);
+    }
     let background = flag("--background");
     boundary_platform::set_app_id(APP_ID);
     // Sessions this app hosts can send sound, once a helper unmutes it.
     #[cfg(any(windows, target_os = "macos"))]
     boundary_audio::install_capture();
-    // A copy started at sign in steps aside for one already running. Two
-    // copies would listen as the same machine ID and keep pushing each other
-    // off the relay, so neither could be reached. A copy that is quitting
-    // holds the lock a moment longer, so this waits before giving up.
-    let _instance = match only_instance() {
-        Some(lock) => Some(lock),
-        None if background => {
-            let waited = (0..30).find_map(|_| {
-                std::thread::sleep(Duration::from_secs(1));
-                only_instance()
-            });
-            match waited {
-                Some(lock) => Some(lock),
-                None => return Ok(()),
-            }
-        }
-        None => None,
+    // One copy runs per person. Two would listen as the same machine ID and
+    // keep pushing each other off the relay, so neither could be reached,
+    // and an old download started at sign in kept running beside the
+    // installed copy. A newer or the installed copy takes over; any other
+    // brings the running one forward and exits (see instance.rs).
+    let permissions = flag("--permissions");
+    if permissions {
+        instance::PERMISSIONS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let _instance = match instance::start(background, permissions) {
+        instance::Start::Run(lock) => lock,
+        instance::Start::Exit => return Ok(()),
     };
     let runtime = tokio::runtime::Runtime::new().expect("Cannot start the connection runtime");
     let _guard = runtime.enter();
@@ -80,8 +87,14 @@ fn main() -> eframe::Result {
             },
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+        Box::new(|cc| {
+            let _ = instance::CONTEXT.set(cc.egui_ctx.clone());
+            Ok(Box::new(App::new(cc)))
+        }),
     );
+    // The next copy to start finds nobody claiming the lock while this one
+    // finishes, and waits for it rather than ending it.
+    instance::withdraw();
     // The window closing dropped the listener, which tells each helper still
     // connected that this computer went away. Those close frames go out from
     // the runtime's tasks, so they get a moment before the runtime stops.
@@ -109,6 +122,23 @@ fn main() -> eframe::Result {
 }
 /// The name a person sees, in the title bar, the dock and notifications.
 const APP_NAME: &str = "DeskVNC Support";
+/// This version in the program file itself, so DeskVNC's Get help can tell
+/// a copy that knows `--status-json` and `--set-up` from an older one
+/// without running it (`boundary_provision::instance::support_version`).
+#[used]
+static VERSION_MARK: &str = concat!("DESKVNC_SUPPORT_VERSION=", env!("CARGO_PKG_VERSION"), ";");
+/// The options that open the app. Every other one is a mode handled in
+/// `other_mode` before this, or a mistake.
+const APP_OPTIONS: &[&str] = &["--background", "--permissions"];
+
+/// The first `--` option that neither opens the app nor names a mode.
+fn unknown_option(args: &[String]) -> Option<&str> {
+    args.iter()
+        .skip(1)
+        .map(String::as_str)
+        .find(|a| a.starts_with("--") && !APP_OPTIONS.contains(a))
+}
+
 /// The Wayland app ID and X11 class, which match `deskvnc-support.desktop`,
 /// so the dock finds that file and shows the app's name and icon.
 const APP_ID: &str = "deskvnc-support";
@@ -262,6 +292,13 @@ fn other_mode(args: &[String]) -> Option<i32> {
                 );
             }
         })
+    } else if args.iter().any(|a| a == "--status-json") {
+        // For DeskVNC's Get help, which shows what is set up (cli.rs).
+        serde_json::to_string(&cli::status())
+            .map(|json| println!("{json}"))
+            .map_err(Into::into)
+    } else if args.iter().any(|a| a == "--set-up") {
+        cli::set_up()
     } else if args.iter().any(|a| a == "--uninstall-service") {
         #[cfg(windows)]
         let result = login::uninstall();
@@ -369,6 +406,9 @@ const ACTIVITY_LINES: usize = 8;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
+    /// Who may connect unattended, what each may do, and what is set up on
+    /// this computer for it.
+    Permissions,
     Settings,
 }
 struct App {
@@ -1042,6 +1082,9 @@ impl App {
                 } else {
                     theme::muted(ui, "Off");
                 }
+                if ui.small_button("Permissions").clicked() {
+                    self.page = Page::Permissions;
+                }
                 if ui.small_button("Change").clicked() {
                     self.page = Page::Settings;
                 }
@@ -1170,7 +1213,9 @@ impl App {
             theme::card(ui, |ui| {
                 theme::title(ui, "Unattended access");
                 ui.add_space(6.0);
-                self.unattended.settings(ui);
+                if self.unattended.settings(ui) {
+                    self.page = Page::Permissions;
+                }
             });
             ui.add_space(12.0);
             theme::card(ui, |ui| {
@@ -1487,6 +1532,18 @@ impl eframe::App for App {
             self.quitting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        // The person opened the app again, and that copy stepped aside.
+        if instance::SHOW.swap(false, std::sync::atomic::Ordering::Relaxed) && !self.quitting {
+            self.hide_frames = 0;
+            show(ctx);
+        }
+        // Opened with --permissions, or asked for that page by Get help.
+        if instance::PERMISSIONS.swap(false, std::sync::atomic::Ordering::Relaxed)
+            && self.session.is_none()
+        {
+            self.page = Page::Permissions;
+        }
+
         // With unattended access on, the window closing must not take the
         // listener with it: that left a computer unreachable until somebody
         // opened the app again by hand. It goes to the Dock instead.
@@ -1635,12 +1692,24 @@ impl App {
                     if ui.add(theme::danger(ui, "End session")).clicked() {
                         self.stop();
                     }
-                } else if self.page == Page::Settings {
-                    if ui.button("Done").clicked() {
+                } else {
+                    // Right to left: Settings, then Permissions, then Done.
+                    if ui
+                        .selectable_label(self.page == Page::Settings, "Settings")
+                        .clicked()
+                    {
+                        self.page = Page::Settings;
+                    }
+                    if ui
+                        .selectable_label(self.page == Page::Permissions, "Permissions")
+                        .on_hover_text("Who may connect unattended, what each may do, and what is set up on this computer")
+                        .clicked()
+                    {
+                        self.page = Page::Permissions;
+                    }
+                    if self.page != Page::Home && ui.button("Done").clicked() {
                         self.page = Page::Home;
                     }
-                } else if ui.button("Settings").clicked() {
-                    self.page = Page::Settings;
                 }
             });
         });
@@ -1656,6 +1725,14 @@ impl App {
             self.remote(ui);
         } else if self.page == Page::Settings {
             self.settings(ui);
+        } else if self.page == Page::Permissions {
+            egui::ScrollArea::vertical()
+                .id_salt("permissions")
+                .show(ui, |ui| {
+                    ui.add_space(6.0);
+                    self.unattended.permissions(ui);
+                    ui.add_space(6.0);
+                });
         } else {
             self.home(ui);
         }
@@ -2017,6 +2094,28 @@ fn ended_status(shared: bool, result: &anyhow::Result<()>) -> Option<(String, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_option_never_opens_the_app() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            unknown_option(&args(&["app", "--status-jsn"])),
+            Some("--status-jsn")
+        );
+        assert_eq!(unknown_option(&args(&["app", "--background"])), None);
+        assert_eq!(unknown_option(&args(&["app", "--permissions"])), None);
+        assert_eq!(unknown_option(&args(&["app"])), None);
+        // macOS adds a process serial number with one dash to an old launch.
+        assert_eq!(unknown_option(&args(&["app", "-psn_0_12345"])), None);
+    }
+
+    #[test]
+    fn the_program_carries_its_version_where_get_help_reads_it() {
+        assert_eq!(
+            boundary_provision::instance::version_in(VERSION_MARK.as_bytes()).as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+    }
 
     /// The round trip on show stays put while it wanders a little, so a
     /// still window stays still, and follows a real change.

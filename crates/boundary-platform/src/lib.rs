@@ -729,11 +729,12 @@ impl Capturer {
                 return refused(ELEVATED_NO_SERVICE);
             };
             return Some(link.input(input.clone()).map_err(|error| {
+                // The reason is for the helper to act on; the system's own
+                // words go to the log only.
+                eprintln!("input past an elevated window failed: {error:#}");
                 InputUnavailable {
                     trouble: InputTrouble::Other,
-                    reason: format!(
-                        "An elevated window has the foreground, which only DeskVNC Support's service can type past: {error:#}"
-                    ),
+                    reason: ELEVATED_OLD_SERVICE.into(),
                 }
                 .into()
             }));
@@ -741,9 +742,10 @@ impl Capturer {
         let reason = match self.link.as_mut() {
             Some(link) => match link.input(input.clone()) {
                 Ok(()) => return Some(Ok(())),
-                Err(error) => format!(
-                    "Windows is showing its secure desktop, and DeskVNC Support's service could not type there: {error:#}"
-                ),
+                Err(error) => {
+                    eprintln!("input on the secure desktop failed: {error:#}");
+                    SECURE_OLD_SERVICE.into()
+                }
             },
             None => "Windows is showing its secure desktop, such as a UAC prompt or the lock screen, which only DeskVNC Support's service can type on".into(),
         };
@@ -1477,10 +1479,16 @@ mod permissions {
 }
 /// Told to a helper whose input meets a window that runs as administrator
 /// it is not allowed to control.
-pub const ELEVATED_NOT_ALLOWED: &str = "A window that runs as administrator is in front on that computer, and its owner has not allowed you to control those. They can allow it in DeskVNC Support, Settings, Unattended access: Control windows that run as administrator";
+pub const ELEVATED_NOT_ALLOWED: &str = "A window that runs as administrator is in front on that computer, and its owner has not allowed you to control those. They can allow it in DeskVNC Support, Permissions: Control windows that run as administrator";
 /// Told to a helper whose input meets a window that runs as administrator
 /// with no service to type past it.
-pub const ELEVATED_NO_SERVICE: &str = "A window that runs as administrator is in front on that computer, and Windows keeps DeskVNC Support's typing and clicks away from it. The person there can close or answer that window, or allow Control windows that run as administrator in DeskVNC Support's settings, which sets up its service once";
+pub const ELEVATED_NO_SERVICE: &str = "A window that runs as administrator is in front on that computer, and Windows keeps DeskVNC Support's typing and clicks away from it. The person there can close or answer that window, or allow Control windows that run as administrator on DeskVNC Support's Permissions page, which sets up its service once";
+/// Told to a helper whose input meets a window that runs as administrator
+/// while the service there cannot type past it: it is older than the app,
+/// or was never set up.
+pub const ELEVATED_OLD_SERVICE: &str = "A window that runs as administrator is in front on that computer. The DeskVNC Support service there is out of date or not set up, so it cannot type into that window. The person there can close or answer that window, or open DeskVNC Support, go to Permissions and click Set up everything that is missing to update the service";
+/// The same for the secure desktop: a UAC prompt or the lock screen.
+pub const SECURE_OLD_SERVICE: &str = "That computer is showing its secure desktop, such as a UAC prompt or the lock screen. The DeskVNC Support service there is out of date or not set up, so it cannot type there. The person there can open DeskVNC Support, go to Permissions and click Set up everything that is missing to update the service";
 
 pub fn screen_permission() -> bool {
     #[cfg(target_os = "macos")]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-support-set-computer-permissions"
+description = "Enables the support_set_computer_permissions command without any pre-configured scope."
+commands.allow = ["support_set_computer_permissions"]
+
+[[permission]]
+identifier = "deny-support-set-computer-permissions"
+description = "Denies the support_set_computer_permissions command without any pre-configured scope."
+commands.deny = ["support_set_computer_permissions"]
