@@ -359,10 +359,11 @@ fn windows_resource_version(bytes: &[u8]) -> Option<String> {
     let rest = &bytes[at..bytes.len().min(at + 64)];
     let start = rest.iter().position(|b| *b != 0)?;
     let version: String = rest[start..]
-        .chunks_exact(2)
-        .map_while(|pair| {
-            (pair[1] == 0 && (pair[0].is_ascii_digit() || pair[0] == b'.'))
-                .then_some(pair[0] as char)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map_while(|[low, high]| {
+            (*high == 0 && (low.is_ascii_digit() || *low == b'.')).then_some(*low as char)
         })
         .collect();
     (!version.is_empty()).then_some(version)
