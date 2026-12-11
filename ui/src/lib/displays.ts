@@ -81,7 +81,8 @@ export function syntheticSplits(w: number, h: number): DisplayOption[] {
 }
 
 /**
- * Monitor shapes common enough to guess by: 16:9, 16:10, 4:3, 5:4 and 21:9.
+ * Monitor shapes common enough to guess by, most common first: 16:9, 16:10,
+ * 4:3, 5:4 and 21:9.
  */
 const MONITOR_ASPECTS = [16 / 9, 16 / 10, 4 / 3, 5 / 4, 64 / 27];
 
@@ -94,13 +95,13 @@ export const GRID_ID_BASE = -201;
  * picture and says nothing more (issue #139). A split is offered only when
  * each share comes out at a whole number of pixels and within 1% of a common
  * monitor shape, so a desktop that is merely wide is not carved up into
- * monitors it does not have. The fewest monitors that fit wins: 7680x1080 is
- * four 1920x1080 screens, not two 32:9 ones, because 32:9 is not on the list.
+ * monitors it does not have. The more common shape wins where two would
+ * fit: 7680x1080 is four 1920x1080 screens rather than three 2560x1080
+ * ultrawides.
  */
 export function guessMonitorGrid(w: number, h: number): DisplayOption[] {
   if (w <= 0 || h <= 0) return [];
-  const shaped = (mw: number, mh: number): boolean =>
-    MONITOR_ASPECTS.some((a) => Math.abs(mw / mh - a) / a < 0.01);
+  const shaped = (a: number, mw: number, mh: number): boolean => Math.abs(mw / mh - a) / a < 0.01;
   const build = (n: number, across: boolean): DisplayOption[] => {
     const mw = across ? w / n : w;
     const mh = across ? h : h / n;
@@ -115,11 +116,15 @@ export function guessMonitorGrid(w: number, h: number): DisplayOption[] {
       short: `${i + 1}/${n}`,
     }));
   };
-  for (let n = 2; n <= 6; n++) {
-    if (w % n === 0 && shaped(w / n, h)) return build(n, true);
+  for (const a of MONITOR_ASPECTS) {
+    for (let n = 2; n <= 6; n++) {
+      if (w % n === 0 && shaped(a, w / n, h)) return build(n, true);
+    }
   }
-  for (let n = 2; n <= 4; n++) {
-    if (h % n === 0 && shaped(w, h / n)) return build(n, false);
+  for (const a of MONITOR_ASPECTS) {
+    for (let n = 2; n <= 4; n++) {
+      if (h % n === 0 && shaped(a, w, h / n)) return build(n, false);
+    }
   }
   return [];
 }

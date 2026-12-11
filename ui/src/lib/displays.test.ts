@@ -181,7 +181,9 @@ describe("guessMonitorGrid", () => {
     ]);
     expect(guessMonitorGrid(2560, 1024)).toHaveLength(2); // two 5:4
     expect(guessMonitorGrid(3200, 1200)).toHaveLength(2); // two 4:3
-    expect(guessMonitorGrid(7680, 1080)).toHaveLength(4); // four, not two 32:9
+    expect(guessMonitorGrid(7680, 1080)).toHaveLength(4); // four 1080p, not three 21:9
+    expect(guessMonitorGrid(7680, 1080)[0].width).toBe(1920);
+    expect(guessMonitorGrid(5120, 1080)).toHaveLength(2); // two 2560x1080 ultrawides
     expect(rects(guessMonitorGrid(1920, 2160))).toEqual([
       [0, 0, 1920, 1080],
       [0, 1080, 1920, 1080],
