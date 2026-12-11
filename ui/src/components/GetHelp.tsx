@@ -661,7 +661,7 @@ function SetupRows({ view, run }: { view: SupportView; run: Run }): ReactNode {
   useEffect(() => {
     void support.setupStatus().catch(() => undefined);
   }, [u.supportInstalled]);
-  const windows = !isMac() && navigator.userAgent.includes("Windows");
+  const windows = !isMac && navigator.userAgent.includes("Windows");
   return (
     <section className="flex flex-col gap-2">
       <h3 className="font-semibold">Set up on this computer</h3>
@@ -683,7 +683,7 @@ function SetupRows({ view, run }: { view: SupportView; run: Run }): ReactNode {
               <StateRow
                 ok={setup.login}
                 label={
-                  isMac()
+                  isMac
                     ? "Start before anyone signs in, at the login window"
                     : "Start before anyone signs in, such as after a restart, and at the lock screen and UAC prompts"
                 }
