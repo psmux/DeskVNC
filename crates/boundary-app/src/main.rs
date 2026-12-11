@@ -4,6 +4,7 @@
 
 mod access_ui;
 mod attention;
+mod cli;
 mod codes;
 mod copy;
 mod handover;
@@ -53,7 +54,11 @@ fn main() -> eframe::Result {
     // and an old download started at sign in kept running beside the
     // installed copy. A newer or the installed copy takes over; any other
     // brings the running one forward and exits (see instance.rs).
-    let _instance = match instance::start(background) {
+    let permissions = flag("--permissions");
+    if permissions {
+        instance::PERMISSIONS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let _instance = match instance::start(background, permissions) {
         instance::Start::Run(lock) => lock,
         instance::Start::Exit => return Ok(()),
     };
@@ -260,6 +265,13 @@ fn other_mode(args: &[String]) -> Option<i32> {
                 );
             }
         })
+    } else if args.iter().any(|a| a == "--status-json") {
+        // For DeskVNC's Get help, which shows what is set up (cli.rs).
+        serde_json::to_string(&cli::status())
+            .map(|json| println!("{json}"))
+            .map_err(Into::into)
+    } else if args.iter().any(|a| a == "--set-up") {
+        cli::set_up()
     } else if args.iter().any(|a| a == "--uninstall-service") {
         #[cfg(windows)]
         let result = login::uninstall();
@@ -1498,6 +1510,13 @@ impl eframe::App for App {
             self.hide_frames = 0;
             show(ctx);
         }
+        // Opened with --permissions, or asked for that page by Get help.
+        if instance::PERMISSIONS.swap(false, std::sync::atomic::Ordering::Relaxed)
+            && self.session.is_none()
+        {
+            self.page = Page::Permissions;
+        }
+
         // With unattended access on, the window closing must not take the
         // listener with it: that left a computer unreachable until somebody
         // opened the app again by hand. It goes to the Dock instead.

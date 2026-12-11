@@ -29,6 +29,8 @@ pub const ROLES: &[&str] = &[
     "--install-login-screen",
     "--uninstall-login-screen",
     "--login-screen-status",
+    "--status-json",
+    "--set-up",
 ];
 /// How long a copy asked to quit gets before it is ended.
 const QUIT_GRACE: Duration = Duration::from_secs(6);
@@ -38,6 +40,8 @@ const SETTLED: u64 = 15;
 
 /// Set when another copy asked this one to come forward.
 pub static SHOW: AtomicBool = AtomicBool::new(false);
+/// Set when that copy asked for the Permissions page.
+pub static PERMISSIONS: AtomicBool = AtomicBool::new(false);
 
 /// What `main` does next.
 pub enum Start {
@@ -53,7 +57,7 @@ fn me() -> Copy {
 }
 
 /// Become the one running copy, or step aside for the right one.
-pub fn start(background: bool) -> Start {
+pub fn start(background: bool, permissions: bool) -> Start {
     let Ok(dir) = boundary_provision::platform::data_dir() else {
         return Start::Run(crate::only_instance());
     };
@@ -86,7 +90,9 @@ pub fn start(background: bool) -> Start {
                 take_over(&dir, &me, &[them.pid], background)
             }
             Decision::Defer => {
-                if !background {
+                if permissions {
+                    let _ = instance::send(&dir, APP, Request::Permissions);
+                } else if !background {
                     let _ = instance::send(&dir, APP, Request::Show);
                 }
                 Start::Exit
@@ -162,6 +168,11 @@ fn hold(dir: &Path, me: &Copy, lock: std::fs::File) -> std::fs::File {
     instance::watch(dir.to_path_buf(), APP, |request| {
         match request {
             Request::Show => SHOW.store(true, Ordering::Relaxed),
+            Request::Permissions => {
+                PERMISSIONS.store(true, Ordering::Relaxed);
+                SHOW.store(true, Ordering::Relaxed);
+            }
+
             Request::Quit => crate::TERMINATED.store(true, Ordering::Relaxed),
         }
         wake();
@@ -170,6 +181,7 @@ fn hold(dir: &Path, me: &Copy, lock: std::fs::File) -> std::fs::File {
     // while this runs is ended, and this one comes forward in its place, as
     // a newer copy would have made it.
     std::thread::spawn(|| {
+        let mut seen = None;
         loop {
             std::thread::sleep(Duration::from_secs(4));
             if crate::TERMINATED.load(Ordering::Relaxed) {
@@ -178,6 +190,15 @@ fn hold(dir: &Path, me: &Copy, lock: std::fs::File) -> std::fs::File {
             let Ok(dir) = boundary_provision::platform::data_dir() else {
                 continue;
             };
+            // Settings DeskVNC's Get help changed are read in on the next
+            // frame, even with the window hidden in the tray.
+            let changed = std::fs::metadata(dir.join("access.json"))
+                .and_then(|m| m.modified())
+                .ok();
+            if changed != seen {
+                seen = changed;
+                wake();
+            }
             let announced = instance::announced(&dir, APP).map(|c| c.pid);
             for old in instance::legacy(is_support, ROLES) {
                 if old.age >= SETTLED && Some(old.pid) != announced && instance::kill(old.pid) {

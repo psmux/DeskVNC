@@ -77,6 +77,9 @@ pub struct Unattended {
     autostart_stale: Option<String>,
     /// The paired helper whose list is open on the Permissions page.
     editing: Option<String>,
+    /// When the settings file last changed as this app knows it, so a change
+    /// DeskVNC's Get help made is read in.
+    access_seen: Option<std::time::SystemTime>,
     /// Whether the copy at the sign in screen is set up.
     login: bool,
     /// Setting that up or taking it away, which waits on an administrator.
@@ -125,6 +128,11 @@ const PASSWORD_NOTICE: &str = "password-list-notice-dismissed";
 /// this app saved.
 const PAIRINGS_MERGED: &str = "sign-in-screen-pairings-merged";
 
+/// When `path` last changed.
+fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 /// A file beside the machine ID.
 fn data_file(name: &str) -> Option<PathBuf> {
     boundary_provision::platform::data_dir()
@@ -156,6 +164,7 @@ impl Unattended {
             autostart: autostart::enabled(),
             autostart_stale: None,
             editing: None,
+            access_seen: None,
             login: crate::login::enabled(),
             login_change: None,
             login_notice_dismissed: notice_dismissed(),
@@ -195,6 +204,7 @@ impl Unattended {
         match Self::load() {
             Ok((path, key, access)) => {
                 this.machine = unattended::machine_id(&key);
+                this.access_seen = modified(&path);
                 this.access_path = path;
                 this.key = Some(key);
                 this.access = access;
@@ -224,15 +234,40 @@ impl Unattended {
     }
     fn save(&mut self) -> bool {
         match self.access.save(&self.access_path) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.access_seen = modified(&self.access_path);
+                true
+            }
             Err(error) => {
                 self.fail(format!("{error:#}"));
                 false
             }
         }
     }
+    /// Read the settings again when another app changed them: DeskVNC's
+    /// Get help shows and changes this app's settings while this app
+    /// answers. Switching unattended access on or off there takes effect.
+    fn reload_if_changed(&mut self) {
+        let now = modified(&self.access_path);
+        if now.is_none() || now == self.access_seen {
+            return;
+        }
+        let Ok(access) = Access::load(&self.access_path) else {
+            return;
+        };
+        self.access_seen = now;
+        let was = self.access.enabled;
+        self.access = access;
+        if self.access.enabled && !was {
+            self.start();
+        } else if !self.access.enabled && was {
+            self.halt();
+        }
+        self.ctx.request_repaint();
+    }
     /// Start listening, if there is an identity to listen as.
     fn start(&mut self) {
+
         let Some(key) = self.key.clone() else { return };
         if self.listener.is_some() {
             return;
@@ -388,6 +423,7 @@ impl Unattended {
     /// Take in what the listener reported. True when a question arrived that
     /// somebody at this computer has to answer, so the window should show.
     pub fn poll(&mut self) -> bool {
+        self.reload_if_changed();
         self.hand_over();
         self.read_sign_in_screen();
         let mut arrived = false;
@@ -1108,10 +1144,7 @@ impl Unattended {
     /// who may run commands as the system account, and whether the app
     /// starts as administrator at sign in.
     fn admin_wanted(&self) -> boundary_session::permissions::SystemTools {
-        let mut admin = self.status.admin.clone();
-        admin.start_elevated =
-            cfg!(windows) && self.access.enabled && self.access.computer.elevated;
-        admin
+        crate::cli::admin_wanted(&self.status.admin, &self.access)
     }
 
     /// Set up everything missing in one elevated step, changing the system
@@ -1897,52 +1930,12 @@ pub mod autostart {
     /// person's own installed copy, else this one.
     pub fn preferred() -> PathBuf {
         let current = std::env::current_exe().unwrap_or_default();
-        autostart::choose(&installed_copies(&current), &current, Path::is_file)
+        autostart::choose(&installed_copies(), &current, Path::is_file)
     }
 
     /// The installed copies, most preferred first.
-    pub fn installed_copies(current: &Path) -> Vec<PathBuf> {
-        #[allow(unused_mut)]
-        let mut copies = Vec::new();
-        #[cfg(windows)]
-        {
-            let _ = current;
-            if let Ok(installed) = crate::login::installed_path() {
-                copies.push(installed);
-            }
-            if let Ok(local) = std::env::var("LOCALAPPDATA") {
-                copies.push(PathBuf::from(crate::setup::per_user_copy(&local)));
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let binary = current
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "boundary".into());
-            copies.extend(mac_copies(
-                std::env::var_os("HOME").map(PathBuf::from).as_deref(),
-                &binary,
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        copies.extend(crate::launcher::installed_program(current));
-        copies
-    }
-
-    /// The app in Applications, then in the person's own Applications.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn mac_copies(home: Option<&Path>, binary: &str) -> Vec<PathBuf> {
-        let inside = |apps: PathBuf| {
-            apps.join("DeskVNC Support.app")
-                .join("Contents/MacOS")
-                .join(binary)
-        };
-        let mut copies = vec![inside(PathBuf::from("/Applications"))];
-        if let Some(home) = home {
-            copies.push(inside(home.join("Applications")));
-        }
-        copies
+    pub fn installed_copies() -> Vec<PathBuf> {
+        boundary_provision::instance::support_copies()
     }
 }
 

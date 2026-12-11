@@ -102,6 +102,9 @@ pub enum Request {
     Show,
     /// Quit, a newer or the preferred copy takes over.
     Quit,
+    /// Come forward on the Permissions page: DeskVNC's Get help asked.
+    Permissions,
+
 }
 
 fn info_file(dir: &Path, app: &str) -> PathBuf {
@@ -256,6 +259,63 @@ fn processes() -> Option<sysinfo::System> {
     Some(sys)
 }
 
+/// Where DeskVNC Support's installed copies live on this computer, most
+/// preferred first, whether or not they are there: the copy the service
+/// runs, then the person's own installed copy.
+pub fn support_copies() -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    support_copies_in(
+        var("ProgramFiles").as_deref(),
+        var("LOCALAPPDATA").as_deref(),
+        var("HOME").as_deref(),
+        var("XDG_DATA_HOME")
+            .filter(|p| p.is_absolute())
+            .as_deref(),
+    )
+}
+
+/// [`support_copies`] for the folders given.
+pub fn support_copies_in(
+    program_files: Option<&Path>,
+    local_app_data: Option<&Path>,
+    home: Option<&Path>,
+    xdg_data: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut copies = Vec::new();
+    if cfg!(windows) {
+        let exe = |base: PathBuf| base.join("DeskVNC Support").join("DeskVNC Support.exe");
+        copies.extend(program_files.map(|p| exe(p.to_path_buf())));
+        copies.extend(local_app_data.map(|l| exe(l.join("Programs"))));
+    } else if cfg!(target_os = "macos") {
+        let inside = |apps: PathBuf| apps.join("DeskVNC Support.app/Contents/MacOS/boundary");
+        copies.push(inside(PathBuf::from("/Applications")));
+        copies.extend(home.map(|h| inside(h.join("Applications"))));
+    } else {
+        // Where `deskvnc-support --install` copies the program.
+        let data = xdg_data
+            .map(Path::to_path_buf)
+            .or_else(|| home.map(|h| h.join(".local/share")));
+        if let Some(data) = data {
+            let folder = data.join("deskvnc-support");
+            copies.push(folder.join("deskvnc-support"));
+            copies.push(folder.join("deskvnc-support.AppImage"));
+        }
+    }
+    copies
+}
+
+/// The installed copy of DeskVNC Support to use, if there is one.
+pub fn installed_support() -> Option<PathBuf> {
+    support_copies().into_iter().find(|p| p.is_file())
+}
+
+/// The copy of DeskVNC Support running for this person now, if it says so
+/// (versions from 0.37.1 on do).
+pub fn running_support() -> Option<Copy> {
+    let dir = crate::platform::data_dir().ok()?;
+    announced(&dir, "support").filter(alive)
+}
+
 /// Wait up to `most` for `done`, looking every quarter second.
 pub fn wait_for(most: Duration, mut done: impl FnMut() -> bool) -> bool {
     let until = std::time::Instant::now() + most;
@@ -286,6 +346,42 @@ mod tests {
 
     fn decide(me: &Copy, them: &Copy) -> Decision {
         decide_with(me, them, Path::new(INSTALLED), |a, b| a == b)
+    }
+
+    #[test]
+    fn support_is_looked_for_where_it_installs() {
+        let copies = support_copies_in(
+            Some(Path::new(r"C:\Program Files")),
+            Some(Path::new(r"C:\Users\someone\AppData\Local")),
+            Some(Path::new("/home/someone")),
+            None,
+        );
+        if cfg!(windows) {
+            assert_eq!(
+                copies,
+                vec![
+                    PathBuf::from(r"C:\Program Files\DeskVNC Support\DeskVNC Support.exe"),
+                    PathBuf::from(
+                        r"C:\Users\someone\AppData\Local\Programs\DeskVNC Support\DeskVNC Support.exe"
+                    ),
+                ]
+            );
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(
+                copies,
+                vec![
+                    PathBuf::from("/Applications/DeskVNC Support.app/Contents/MacOS/boundary"),
+                    PathBuf::from(
+                        "/home/someone/Applications/DeskVNC Support.app/Contents/MacOS/boundary"
+                    ),
+                ]
+            );
+        } else {
+            assert_eq!(
+                copies[0],
+                PathBuf::from("/home/someone/.local/share/deskvnc-support/deskvnc-support")
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,103 @@
+//! Commands DeskVNC's Get help runs this app with, so the parts of
+//! unattended access that need the installed service work the same from
+//! there as from this app's Permissions page, by the same rules:
+//!
+//! * `--status-json` prints what is set up on this computer, as JSON.
+//! * `--set-up` sets up everything that is missing, with one administrator
+//!   prompt, exactly as the Set up everything that is missing button does.
+//!
+//! Neither opens a window, and neither is the app in the tray, so the single
+//! instance rule (instance.rs) leaves them alone.
+
+use anyhow::Result;
+use boundary_session::{permissions::SystemTools, unattended::Access};
+use serde::Serialize;
+
+/// What `--status-json` prints.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub version: &'static str,
+    /// Whether this system can start anything before sign in at all.
+    pub login_supported: bool,
+    /// Started before anyone signs in (the service on Windows).
+    pub login: bool,
+    pub firewall: bool,
+    /// Windows only: whether the app starts as administrator at sign in,
+    /// and whether the computer's permissions want it to.
+    pub starts_elevated: bool,
+    pub elevated_wanted: bool,
+    /// The sign in entry: "off", "current" or "stale".
+    pub autostart: &'static str,
+    pub autostart_program: Option<String>,
+    /// The administrator's choices about the system account.
+    pub system_tools_password: bool,
+    pub system_tools_helpers: Vec<String>,
+}
+
+fn access() -> Access {
+    boundary_provision::platform::data_dir()
+        .ok()
+        .and_then(|dir| Access::load(&dir.join("access.json")).ok())
+        .unwrap_or_default()
+}
+
+/// The administrator's choices this app wants: what the file says now,
+/// with starting elevated following the permission for elevated windows.
+pub fn admin_wanted(now: &SystemTools, access: &Access) -> SystemTools {
+    let mut admin = now.clone();
+    admin.start_elevated = cfg!(windows) && access.enabled && access.computer.elevated;
+    admin
+}
+
+pub fn status() -> Status {
+    use boundary_provision::autostart::State;
+    let setup = crate::setup::status();
+    let access = access();
+    let (autostart, program) = match crate::unattended::autostart::state() {
+        State::Off => ("off", None),
+        State::Current => ("current", None),
+        State::Stale(program) => ("stale", program.map(|p| p.display().to_string())),
+    };
+    Status {
+        version: env!("CARGO_PKG_VERSION"),
+        login_supported: crate::login::SUPPORTED,
+        login: setup.service,
+        firewall: setup.firewall,
+        starts_elevated: setup.admin.start_elevated,
+        elevated_wanted: admin_wanted(&setup.admin, &access).start_elevated,
+        autostart,
+        autostart_program: program,
+        system_tools_password: setup.admin.password,
+        system_tools_helpers: setup.admin.helpers.clone(),
+    }
+}
+
+/// Set up everything that is missing, as the button does.
+pub fn set_up() -> Result<()> {
+    let _ = crate::unattended::autostart::set(true);
+    let now = crate::setup::status();
+    let access = access();
+    #[cfg(windows)]
+    {
+        let plan = crate::setup::Plan {
+            service: true,
+            firewall: true,
+            admin: admin_wanted(&now.admin, &access),
+        };
+        if now.service && now.firewall && plan.admin == now.admin {
+            return Ok(());
+        }
+        crate::login::elevated_setup(&plan)?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = access;
+        if now.service && now.firewall {
+            return Ok(());
+        }
+        crate::login::set(true)?;
+    }
+    let _ = crate::unattended::autostart::repair();
+    Ok(())
+}
