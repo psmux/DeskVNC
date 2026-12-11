@@ -929,5 +929,10 @@
   "Every support session starts muted, and while it is muted the other computer sends no sound at all. With this on, sound starts as soon as that computer offers it. Mute or unmute any session from its toolbar.": "每个支持会话开始时都是静音的，静音期间对方电脑完全不发送声音。打开此项后，对方电脑一提供声音就开始播放。可以在任一会话的工具栏中静音或取消静音。",
   "Mute sound": "静音",
   "Unmute sound": "取消静音",
-  "The person at that computer has turned its sound off": "对方电脑前的人已关闭声音"
+  "The person at that computer has turned its sound off": "对方电脑前的人已关闭声音",
+  "Fit height": "适应高度",
+  "Fit Height": "适应高度",
+  "Show scrollbars": "显示滚动条",
+  "Show Scrollbars": "显示滚动条",
+  "Scrollbars along the right and bottom when the remote desktop is bigger than the window, such as at 1:1 or on a row of monitors. Ctrl+Shift+wheel scrolls the view too.": "当远程桌面大于窗口时（例如 1:1 显示或多台显示器并排），在右侧和底部显示滚动条。Ctrl+Shift+滚轮也可以滚动视图。"
 }

@@ -404,6 +404,22 @@ canvas.session-canvas {
   touch-action: none;
 }
 
+/* Scrollbars over a desktop bigger than the window (issue #139). They sit
+ * over the picture rather than beside it, so the track stays light enough to
+ * read what is under it, and the thumb brightens under the pointer. */
+.view-scrollbar {
+  background: rgb(0 0 0 / 0.18);
+  touch-action: none;
+}
+.view-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.55);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35);
+}
+.view-scrollbar:hover .view-scrollbar-thumb,
+.view-scrollbar:active .view-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.8);
+}
+
 /* Local pointer over the session.
  *
  * "dot" replaces the system arrow with a small ring: the arrow hides the

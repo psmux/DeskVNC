@@ -20,6 +20,7 @@
  */
 import type { WebGLRenderer } from "./WebGLRenderer";
 import { traceMark } from "./trace";
+import { wheelToScroll } from "../lib/scrollView";
 import { codePointToKeysym, keyEventToIds, KEYSYM, type KeyIds } from "./keysyms";
 
 /**
@@ -907,6 +908,17 @@ export class SessionInput {
 
   // --------------------------------------------------------------- wheel
 
+  /** Scroll the view (not the remote) by a wheel event, in device pixels. */
+  private scrollViewByWheel(e: WheelEvent): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const dpr = rect.width > 0 ? this.canvas.width / rect.width : 1;
+    const unit = e.deltaMode === 1 ? WHEEL_STEP : e.deltaMode === 2 ? this.canvas.height : 1;
+    const s = this.renderer.scrollState();
+    const { dx, dy } = wheelToScroll(s, e.deltaX * unit * dpr, e.deltaY * unit * dpr);
+    if (dx === 0 && dy === 0) return;
+    this.renderer.scrollTo(s.x.offset + dx, s.y.offset + dy);
+  }
+
   /** One wheel click = press+release of the scroll button bit, both in one buffer. */
   private sendWheel(bit: number, x: number, y: number): void {
     const v = this.wheelView;
@@ -925,6 +937,14 @@ export class SessionInput {
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    // Ctrl+Shift+wheel (Cmd+Shift on a Mac) scrolls the VIEW of a desktop
+    // bigger than the window, the way the scrollbars do, and the plain wheel
+    // keeps scrolling whatever is under the pointer on the remote desktop.
+    // Taken before the view only check: moving the view sends nothing.
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
+      this.scrollViewByWheel(e);
+      return;
+    }
     if (this.viewOnly) return;
     // Ctrl/Cmd + wheel = zoom, handled by the app layer via renderer.
     // A trackpad pinch arrives exactly this way, which is why locking zoom

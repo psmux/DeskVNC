@@ -135,7 +135,7 @@ pub struct DisplayEntry {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMenuState {
-    /// `fit`, `aspect-fit`, `actual`, `remote-resize` or `custom`.
+    /// `fit`, `aspect-fit`, `fit-height`, `actual`, `remote-resize` or `custom`.
     scaling_mode: String,
     /// `auto`, `high`, `medium`, `low` or `bw`.
     quality: String,
@@ -148,6 +148,10 @@ pub struct SessionMenuState {
     always_refresh: bool,
     zoom_locked: bool,
     edge_pan: bool,
+    /// Scrollbars over a desktop bigger than the window. Defaulted so a
+    /// webview from before they existed still parses.
+    #[serde(default)]
+    scrollbars: bool,
     /// False while the SSH probe is running or when it came back negative.
     files_available: bool,
     /// True when `displays` is the server's own layout rather than guesses,
@@ -389,6 +393,7 @@ fn build(app: &AppHandle) -> tauri::Result<SessionMenu> {
         .separator()
         .item(&check!("menu:scale-fit", tr("Fit to Window")))
         .item(&check!("menu:scale-aspect", tr("Aspect Fit")))
+        .item(&check!("menu:scale-height", tr("Fit Height")))
         .item(&check!("menu:scale-actual", tr("Actual Size")))
         .item(&check!(
             "menu:scale-remote",
@@ -400,6 +405,7 @@ fn build(app: &AppHandle) -> tauri::Result<SessionMenu> {
         .item(&action!("menu:zoom-reset", tr("Zoom to 100%")))
         .item(&check!("menu:lock-zoom", tr("Lock Zoom (Ignore Pinch)")))
         .item(&check!("menu:edge-pan", tr("Pan by Moving to Edges")))
+        .item(&check!("menu:scrollbars", tr("Show Scrollbars")))
         .separator()
         .item(&displays)
         .item(&resolution)
@@ -690,13 +696,14 @@ pub fn sync(app: &AppHandle, update: MenuSync) {
     let scaling = match s.scaling_mode.as_str() {
         "fit" => "fit",
         "aspect-fit" => "aspect",
+        "fit-height" => "height",
         "actual" => "actual",
         "remote-resize" => "remote",
         _ => "",
     };
     menu.radio(
         "menu:scale-",
-        &["fit", "aspect", "actual", "remote"],
+        &["fit", "aspect", "height", "actual", "remote"],
         scaling,
     );
     menu.radio(
@@ -721,6 +728,7 @@ pub fn sync(app: &AppHandle, update: MenuSync) {
     menu.check("menu:always-refresh", s.always_refresh);
     menu.check("menu:lock-zoom", s.zoom_locked);
     menu.check("menu:edge-pan", s.edge_pan);
+    menu.check("menu:scrollbars", s.scrollbars);
 
     // Cheap identity for the monitor list, so an unchanged one is left alone.
     let sig = format!(

@@ -60,6 +60,8 @@ import {
   type ViewPrefs,
 } from "../lib/viewPrefs";
 import { syncSessionMenu, type SessionMenuState } from "../lib/menuSync";
+import { isMultiMonitorShape } from "../lib/scrollView";
+import { ViewScrollbars } from "../components/ViewScrollbars";
 import { ClipboardEcho, syncsOnArrival } from "../lib/clipboardEcho";
 import { useAutoSaveNotice } from "../hooks/useAutoSaveNotice";
 import {
@@ -72,6 +74,7 @@ import {
   PREF_MATCH_LOCAL_LAYOUT,
   PREF_NATURAL_SCROLL,
   PREF_EDGE_PAN,
+  PREF_SCROLLBARS,
   PREF_ZOOM_LOCKED,
   readBoolPref,
   writeBoolPref,
@@ -374,6 +377,15 @@ function SessionView({
    * window that changed it is not this one.
    */
   const [hideToolbar, setHideToolbar] = useState(() => readBoolPref(PREF_HIDE_TOOLBAR, false));
+  /**
+   * Scrollbars over a desktop bigger than the window (issue #139). An app
+   * wide preference like edge panning, re-read on focus with the others.
+   */
+  const [scrollbars, setScrollbarsState] = useState(() => readBoolPref(PREF_SCROLLBARS, true));
+  const toggleScrollbars = useCallback((on: boolean): void => {
+    setScrollbarsState(on);
+    writeBoolPref(PREF_SCROLLBARS, on);
+  }, []);
   /**
    * Latest values for the native-menu listener below. It is registered once
    * per visible view, while these callbacks are defined further down and are
@@ -734,6 +746,7 @@ function SessionView({
       inputRef.current?.setForwardInsertedText(readBoolPref(PREF_FORWARD_INSERTED_TEXT, true));
       inputRef.current?.setTypeLocalPaste(readBoolPref(PREF_TYPE_LOCAL_PASTE, true));
       setHideToolbar(readBoolPref(PREF_HIDE_TOOLBAR, false));
+      setScrollbarsState(readBoolPref(PREF_SCROLLBARS, true));
       if (sid) {
         const matchLocal = readBoolPref(PREF_MATCH_LOCAL_LAYOUT, false);
         void safeInvoke(
@@ -880,6 +893,26 @@ function SessionView({
   useEffect(() => {
     rendererRef.current?.setZoom(zoom);
   }, [zoom]);
+
+  /**
+   * A row of monitors served as one picture (5760x1080 for three, issue
+   * #139) is unreadable scaled down to fit a window, which is what Aspect fit
+   * does with it. So a computer nothing has been chosen for yet starts such a
+   * desktop at Fit height instead: one monitor's height fills the window and
+   * the scrollbar reaches the rest. Only once, only from the factory or
+   * Preferences default of Aspect fit, and never for an ordinary screen, so
+   * nobody's normal desktop changes. Choosing anything afterwards sticks as
+   * usual, and so does this, against that computer.
+   */
+  const wideDefaultDoneRef = useRef(false);
+  useEffect(() => {
+    if (wideDefaultDoneRef.current || !remoteSize) return;
+    wideDefaultDoneRef.current = true;
+    if (hasStoredViewPref(prefsKey, "scalingMode")) return;
+    if (stored.scalingMode !== "aspect-fit" || stored.display) return;
+    if (!isMultiMonitorShape(remoteSize.w, remoteSize.h)) return;
+    setScalingModeState((m) => (m === "aspect-fit" ? "fit-height" : m));
+  }, [remoteSize, prefsKey, stored]);
 
   /**
    * Monitor detection: when the server sends no layout, read the current
@@ -1908,6 +1941,12 @@ function SessionView({
       case "menu:scale-actual":
         setScalingModeState("actual");
         break;
+      case "menu:scale-height":
+        setScalingModeState("fit-height");
+        break;
+      case "menu:scrollbars":
+        toggleScrollbars(!scrollbars);
+        break;
       case "menu:scale-remote":
         setScalingModeState("remote-resize");
         // On RDP the resolution setting owns this, so the two do not disagree.
@@ -2043,6 +2082,7 @@ function SessionView({
       alwaysRefresh,
       zoomLocked,
       edgePan,
+      scrollbars,
       filesAvailable: sshAvailable === true,
       layoutKnown,
       displays: orderedDisplays.map((o, i) => ({ id: o.id, label: displayLabel(o, i) })),
@@ -2063,6 +2103,7 @@ function SessionView({
       alwaysRefresh,
       zoomLocked,
       edgePan,
+      scrollbars,
       sshAvailable,
       layoutKnown,
       orderedDisplays,
@@ -2124,6 +2165,10 @@ function SessionView({
         aria-label={`Remote desktop: ${session.desktopName}`}
       />
 
+      {scrollbars && viewReady && painted && st.state === "connected" ? (
+        <ViewScrollbars renderer={rendererRef.current} canvas={canvasRef.current} />
+      ) : null}
+
       {/* Preferences ▸ Session can take the bar away; the View and Session
           menus carry the same options either way.
 
@@ -2164,6 +2209,8 @@ function SessionView({
           layoutKnown={layoutKnown}
           displayId={displayId}
           onDisplay={chooseDisplay}
+          scrollbars={scrollbars}
+          onScrollbars={toggleScrollbars}
           onDetectDisplays={detectDisplays}
           showRemoteCursor={settings.showRemoteCursor}
           onShowRemoteCursor={(show) => update({ showRemoteCursor: show })}

@@ -18,6 +18,7 @@ import {
   PREF_CLIPBOARD_ON_FOCUS,
   PREF_CLIPBOARD_ON_PASTE,
   PREF_EDGE_PAN,
+  PREF_SCROLLBARS,
   PREF_FORWARD_INSERTED_TEXT,
   PREF_TYPE_LOCAL_PASTE,
   PREF_COMPACT_AGENT_ROW,
@@ -259,6 +260,7 @@ export function Preferences({
   const [boundarySoundDefault, setBoundarySoundDefault] = usePref(PREF_BOUNDARY_SOUND, false);
   const [zoomLocked, setZoomLocked] = usePref(PREF_ZOOM_LOCKED, false);
   const [edgePan, setEdgePan] = usePref(PREF_EDGE_PAN, true);
+  const [scrollbars, setScrollbars] = usePref(PREF_SCROLLBARS, true);
   const [hideAgentStatus, setHideAgentStatus] = usePref(PREF_HIDE_AGENT_STATUS, false);
   const [compactAgentRow, setCompactAgentRow] = usePref(PREF_COMPACT_AGENT_ROW, true);
   const [viewDefaults, setViewDefaults] = useViewDefaults();
@@ -553,6 +555,12 @@ export function Preferences({
                   value={edgePan}
                   onChange={setEdgePan}
                 />
+                <Toggle
+                  label={t("Show scrollbars")}
+                  description={t("Scrollbars along the right and bottom when the remote desktop is bigger than the window, such as at 1:1 or on a row of monitors. Ctrl+Shift+wheel scrolls the view too.")}
+                  value={scrollbars}
+                  onChange={setScrollbars}
+                />
 
                 <div className="border-t border-subtle pt-5">
                   <p className="text-sm font-medium text-primary">{t("Defaults for new computers")}</p>
@@ -569,6 +577,7 @@ export function Preferences({
                     [
                       ["aspect-fit", t("Aspect fit")],
                       ["fit", t("Fit")],
+                      ["fit-height", t("Fit height")],
                       ["actual", "1:1"],
                       ["remote-resize", t("Remote")],
                     ] as [ScalingMode, string][]

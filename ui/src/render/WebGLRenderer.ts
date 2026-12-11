@@ -4,7 +4,7 @@
  * - One TEXTURE_2D at remote-desktop size; dirty rects land via texSubImage2D.
  * - One full-screen quad drawn at most once per requestAnimationFrame, and only
  *   when something is dirty.
- * - Scaling (fit / aspect-fit / actual / custom zoom + pan) happens in the
+ * - Scaling (fit / aspect-fit / fit-height / actual / custom zoom + pan) happens in the
  *   vertex transform, the canvas backing store is always at device pixels.
  * - Grayscale/B&W quantization path lives in the fragment shader (levels
  *   256/16/8/4/2, plus 1-bit with 4x4 ordered Bayer dithering).
@@ -25,10 +25,16 @@ import {
   type WireRect,
 } from "./frameProtocol";
 import { traceMark } from "./trace";
+import {
+  offsetFromPan,
+  panFromOffset,
+  sameScrollState,
+  type ScrollState,
+} from "../lib/scrollView";
 import { VideoPacer, type LearnedLag } from "./videoPacer";
 import { annexBUnits, avcConfig, toLengthPrefixed } from "./avc";
 
-export type RendererScalingMode = "fit" | "aspect-fit" | "actual" | "custom";
+export type RendererScalingMode = "fit" | "aspect-fit" | "fit-height" | "actual" | "custom";
 
 export interface ContentTransform {
   /** top-left of the content in device pixels */
@@ -522,6 +528,8 @@ export class WebGLRenderer {
   private zoom = 1;
   private panX = 0;
   private panY = 0;
+  private viewListeners = new Set<(s: ScrollState) => void>();
+  private lastViewState: ScrollState | null = null;
   /**
    * Per-monitor view: the framebuffer subrect on display, in framebuffer
    * pixels. Zero width/height means "the whole desktop", which is also the
@@ -680,6 +688,7 @@ export class WebGLRenderer {
     this.sawFrame = false;
     // A monitor rect cut from the old geometry means nothing in the new one.
     this.clearViewRect();
+    this.startAtLeftEdge();
     // Every decoder's target geometry just became meaningless.
     this.closeAllH264();
     gl.bindTexture(gl.TEXTURE_2D, this.frameTex);
@@ -703,6 +712,9 @@ export class WebGLRenderer {
     if (this.canvas.width !== deviceW || this.canvas.height !== deviceH) {
       this.canvas.width = Math.max(1, deviceW);
       this.canvas.height = Math.max(1, deviceH);
+      // A bigger window leaves less to scroll; a pan left over from the
+      // smaller one would park the picture off its edge.
+      this.clampPan();
     }
     this.markDirty();
   }
@@ -1371,7 +1383,17 @@ export class WebGLRenderer {
       this.panX = 0;
       this.panY = 0;
     }
+    this.startAtLeftEdge();
     this.markDirty();
+  }
+
+  /**
+   * "Fit height" starts at the left edge rather than in the middle: on two
+   * monitors side by side the middle is the seam between them, half of each,
+   * and a scrollbar reads from the left anyway.
+   */
+  private startAtLeftEdge(): void {
+    if (this.mode === "fit-height" && this.fbWidth > 0) this.scrollTo(0, null);
   }
 
   getScalingMode(): RendererScalingMode {
@@ -1407,10 +1429,18 @@ export class WebGLRenderer {
   /** Back to the whole desktop. */
   clearViewRect(): void {
     if (this.viewW === 0 && this.viewH === 0) return;
+    // Back from one monitor to the whole desktop: when the whole desktop is
+    // bigger than the window, keep that monitor in view, from its left
+    // edge, rather than jumping to the middle of the row.
+    const was = this.viewRect();
     this.viewW = 0;
     this.viewH = 0;
     this.panX = 0;
     this.panY = 0;
+    if (this.fbWidth > 0) {
+      const t = this.contentTransform();
+      this.scrollTo(was.x * t.scaleX, was.y * t.scaleY);
+    }
     this.markDirty();
   }
 
@@ -1462,6 +1492,59 @@ export class WebGLRenderer {
     this.markDirty();
   }
 
+  /**
+   * The view as a pair of scrollbars would see it: picture size, window size
+   * and distance from the start, per axis, in device pixels. See
+   * `lib/scrollView` for the conversion from the centred pan kept here.
+   */
+  scrollState(): ScrollState {
+    const t = this.contentTransform();
+    const v = this.viewRect();
+    const cw = v.w * t.scaleX;
+    const ch = v.h * t.scaleY;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    return {
+      x: { content: cw, viewport: W, offset: offsetFromPan(cw, W, this.panX) },
+      y: { content: ch, viewport: H, offset: offsetFromPan(ch, H, this.panY) },
+    };
+  }
+
+  /**
+   * Put the view at these offsets from the top left of the picture, in
+   * device pixels; either may be null to leave that axis where it is.
+   */
+  scrollTo(offsetX: number | null, offsetY: number | null): void {
+    const s = this.scrollState();
+    if (offsetX !== null) this.panX = panFromOffset(s.x.content, s.x.viewport, offsetX);
+    if (offsetY !== null) this.panY = panFromOffset(s.y.content, s.y.viewport, offsetY);
+    this.clampPan();
+    this.markDirty();
+  }
+
+  /**
+   * Hear about every change to the view's geometry (pan, zoom, mode, window
+   * or desktop size), for the scrollbars. Called after a draw whose geometry
+   * differs from the last one reported, so a stream of frames that only
+   * changes pixels costs one comparison each and no callbacks.
+   */
+  onViewChange(cb: (s: ScrollState) => void): () => void {
+    this.viewListeners.add(cb);
+    this.lastViewState = null;
+    this.markDirty();
+    return () => {
+      this.viewListeners.delete(cb);
+    };
+  }
+
+  private reportView(): void {
+    if (this.viewListeners.size === 0) return;
+    const s = this.scrollState();
+    if (sameScrollState(s, this.lastViewState)) return;
+    this.lastViewState = s;
+    for (const cb of this.viewListeners) cb(s);
+  }
+
   private clampPan(): void {
     const t = this.contentTransform();
     const v = this.viewRect();
@@ -1493,6 +1576,14 @@ export class WebGLRenderer {
         break;
       case "aspect-fit": {
         const s = Math.min(W / v.w, H / v.h);
+        sx = s;
+        sy = s;
+        break;
+      }
+      case "fit-height": {
+        // One monitor's height fills the window and the rest of a row of
+        // monitors runs off to the side, reached by the scrollbars (#139).
+        const s = H / v.h;
         sx = s;
         sy = s;
         break;
@@ -1558,6 +1649,7 @@ export class WebGLRenderer {
       if (this.dirty) {
         this.dirty = false;
         this.draw();
+        this.reportView();
       }
       this.rafId = requestAnimationFrame(loop);
     };

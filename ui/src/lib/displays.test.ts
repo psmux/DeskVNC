@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   DETECTED_LEFT_ID,
   DETECTED_RIGHT_ID,
+  GRID_ID_BASE,
   buildDisplayOptions,
+  guessMonitorGrid,
   matchDisplay,
   orderDisplays,
   toChoice,
@@ -154,5 +156,66 @@ describe("orderDisplays", () => {
     // Sorting by x would interleave every "Left ..." ahead of every "Right".
     const opts = buildDisplayOptions([], { w: 3840, h: 1080 }, null);
     expect(orderDisplays(opts, false)).toBe(opts);
+  });
+});
+
+describe("guessMonitorGrid", () => {
+  const rects = (opts: DisplayOption[]) => opts.map(({ x, y, width, height }) => [x, y, width, height]);
+
+  it("cuts a TightVNC three monitor desktop into three 1920x1080 screens", () => {
+    const g = guessMonitorGrid(5760, 1080);
+    expect(rects(g)).toEqual([
+      [0, 0, 1920, 1080],
+      [1920, 0, 1920, 1080],
+      [3840, 0, 1920, 1080],
+    ]);
+    expect(g.map((o) => o.short)).toEqual(["1/3", "2/3", "3/3"]);
+    expect(g.every((o) => o.guess)).toBe(true);
+    expect(g[0].label).toBe("Display 1 (1920×1080)");
+  });
+
+  it("finds pairs of common shapes, and a column of stacked monitors", () => {
+    expect(rects(guessMonitorGrid(3840, 1080))).toEqual([
+      [0, 0, 1920, 1080],
+      [1920, 0, 1920, 1080],
+    ]);
+    expect(guessMonitorGrid(2560, 1024)).toHaveLength(2); // two 5:4
+    expect(guessMonitorGrid(3200, 1200)).toHaveLength(2); // two 4:3
+    expect(guessMonitorGrid(7680, 1080)).toHaveLength(4); // four 1080p, not three 21:9
+    expect(guessMonitorGrid(7680, 1080)[0].width).toBe(1920);
+    expect(guessMonitorGrid(5120, 1080)).toHaveLength(2); // two 2560x1080 ultrawides
+    expect(rects(guessMonitorGrid(1920, 2160))).toEqual([
+      [0, 0, 1920, 1080],
+      [0, 1080, 1920, 1080],
+    ]);
+  });
+
+  it("leaves a single screen, and a desktop that is merely wide, alone", () => {
+    expect(guessMonitorGrid(1920, 1080)).toEqual([]);
+    expect(guessMonitorGrid(3840, 2160)).toEqual([]);
+    expect(guessMonitorGrid(3440, 1440)).toEqual([]); // 21:9 ultrawide
+    expect(guessMonitorGrid(3200, 1080)).toEqual([]); // 1920 + 1280, not an even split
+    expect(guessMonitorGrid(5761, 1080)).toEqual([]); // no whole pixel split
+    expect(guessMonitorGrid(0, 0)).toEqual([]);
+  });
+
+  it("replaces the detected pair and goes above the manual cuts for three or more", () => {
+    const opts = buildDisplayOptions([], { w: 5760, h: 1080 }, pair(1920, 5760));
+    expect(opts.slice(0, 3).map((o) => o.id)).toEqual([GRID_ID_BASE, GRID_ID_BASE - 1, GRID_ID_BASE - 2]);
+    expect(opts.some((o) => o.id === DETECTED_LEFT_ID)).toBe(false);
+    // The manual thirds are the same rectangles, so they are not offered twice.
+    expect(opts.filter((o) => o.x === 1920 && o.width === 1920)).toHaveLength(1);
+  });
+
+  it("stays below a detected pair it duplicates", () => {
+    const opts = buildDisplayOptions([], { w: 3840, h: 1080 }, pair(1920));
+    expect(opts[0].id).toBe(DETECTED_LEFT_ID);
+    expect(opts.some((o) => o.id === GRID_ID_BASE)).toBe(false);
+  });
+
+  it("is still matched after a reconnect by its rectangle", () => {
+    const opts = buildDisplayOptions([], { w: 5760, h: 1080 }, null);
+    const want = toChoice(opts.find((o) => o.id === GRID_ID_BASE - 1));
+    expect(matchDisplay(want, buildDisplayOptions([], { w: 5760, h: 1080 }, null))?.x).toBe(1920);
   });
 });

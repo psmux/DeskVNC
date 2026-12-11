@@ -80,6 +80,55 @@ export function syntheticSplits(w: number, h: number): DisplayOption[] {
   return out;
 }
 
+/**
+ * Monitor shapes common enough to guess by, most common first: 16:9, 16:10,
+ * 4:3, 5:4 and 21:9.
+ */
+const MONITOR_ASPECTS = [16 / 9, 16 / 10, 4 / 3, 5 / 4, 64 / 27];
+
+/** Ids for the even split, clear of the manual cuts (-1 down) and the detected pair. */
+export const GRID_ID_BASE = -201;
+
+/**
+ * Guess a row (or column) of identical monitors from the desktop's shape
+ * alone, as a TightVNC server sends three 1920x1080 screens as one 5760x1080
+ * picture and says nothing more (issue #139). A split is offered only when
+ * each share comes out at a whole number of pixels and within 1% of a common
+ * monitor shape, so a desktop that is merely wide is not carved up into
+ * monitors it does not have. The more common shape wins where two would
+ * fit: 7680x1080 is four 1920x1080 screens rather than three 2560x1080
+ * ultrawides.
+ */
+export function guessMonitorGrid(w: number, h: number): DisplayOption[] {
+  if (w <= 0 || h <= 0) return [];
+  const shaped = (a: number, mw: number, mh: number): boolean => Math.abs(mw / mh - a) / a < 0.01;
+  const build = (n: number, across: boolean): DisplayOption[] => {
+    const mw = across ? w / n : w;
+    const mh = across ? h : h / n;
+    return Array.from({ length: n }, (_, i) => ({
+      id: GRID_ID_BASE - i,
+      x: across ? i * mw : 0,
+      y: across ? 0 : i * mh,
+      width: mw,
+      height: mh,
+      label: `Display ${i + 1} (${mw}×${mh})`,
+      guess: true,
+      short: `${i + 1}/${n}`,
+    }));
+  };
+  for (const a of MONITOR_ASPECTS) {
+    for (let n = 2; n <= 6; n++) {
+      if (w % n === 0 && shaped(a, w / n, h)) return build(n, true);
+    }
+  }
+  for (const a of MONITOR_ASPECTS) {
+    for (let n = 2; n <= 4; n++) {
+      if (h % n === 0 && shaped(a, w, h / n)) return build(n, false);
+    }
+  }
+  return [];
+}
+
 /** A rectangle in framebuffer pixels. */
 export interface Rect {
   x: number;
@@ -109,6 +158,14 @@ export function buildDisplayOptions(
   if (screens.length >= 2) return screens;
   if (!size) return [];
   const opts: DisplayOption[] = [];
+  // An even split by monitor shape. Three or more go first and stand in for
+  // the detected pair: the seam detector only ever finds two monitors, which
+  // on a row of three is the wrong answer however good its seam. A pair goes
+  // after the detected one, which reads the real seam and usually duplicates
+  // it anyway.
+  const grid = guessMonitorGrid(size.w, size.h);
+  const row = grid.length >= 3;
+  if (row) opts.push(...grid);
   const inside = (r: Rect): boolean =>
     r.width > 0 &&
     r.height > 0 &&
@@ -116,7 +173,7 @@ export function buildDisplayOptions(
     r.y >= 0 &&
     r.x + r.width <= size.w &&
     r.y + r.height <= size.h;
-  if (detected && detected.length === 2 && detected.every(inside)) {
+  if (!row && detected && detected.length === 2 && detected.every(inside)) {
     const ids = [DETECTED_LEFT_ID, DETECTED_RIGHT_ID];
     detected.forEach((r, i) => {
       opts.push({
@@ -133,6 +190,9 @@ export function buildDisplayOptions(
   // there is none; drop them.
   const same = (a: Rect, b: Rect): boolean =>
     a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  for (const s of row ? [] : grid) {
+    if (!opts.some((o) => same(o, s))) opts.push(s);
+  }
   for (const s of syntheticSplits(size.w, size.h)) {
     if (!opts.some((o) => same(o, s))) opts.push(s);
   }

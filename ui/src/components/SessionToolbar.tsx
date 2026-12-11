@@ -164,6 +164,9 @@ export interface SessionToolbarProps {
   /** Selected option id, or null for the whole desktop. */
   displayId: number | null;
   onDisplay: (id: number | null) => void;
+  /** Scrollbars over a desktop bigger than the window (issue #139). */
+  scrollbars: boolean;
+  onScrollbars: (on: boolean) => void;
   /** Re-run the monitor-seam detector (only offered when the layout is guessed). */
   onDetectDisplays: () => void;
   showRemoteCursor: boolean;
@@ -696,7 +699,7 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
           <IconMonitor size={15} />
           {props.displayId !== null ? (
             <span className="text-xs text-secondary">
-              {props.screens.findIndex((s) => s.id === props.displayId) + 1}/{props.screens.length}
+              {displayBadge(props.screens, props.displayId)}
             </span>
           ) : null}
         </ToolButton>
@@ -871,7 +874,7 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
           ) : null}
           {openMenu === "scale" ? (
             <div>
-              {(["fit", "aspect-fit", "actual"] as ScalingMode[]).map((m) => (
+              {(["fit", "aspect-fit", "fit-height", "actual"] as ScalingMode[]).map((m) => (
                 <MenuRow key={m} selected={props.scalingMode === m} onClick={() => props.onScalingMode(m)}>
                   {scaleLabel(m)}
                 </MenuRow>
@@ -921,6 +924,18 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
               <MenuRow selected={props.edgePan} onClick={() => props.onEdgePan(!props.edgePan)}>
                 Pan by moving to edges
               </MenuRow>
+              <MenuRow
+                selected={props.scrollbars}
+                onClick={() => props.onScrollbars(!props.scrollbars)}
+              >
+                Show scrollbars
+              </MenuRow>
+              {props.scrollbars ? (
+                <p className="px-2.5 pb-1 text-2xs text-tertiary">
+                  {isMac ? "Cmd" : "Ctrl"}+Shift+wheel scrolls the view; the wheel
+                  alone still scrolls the remote desktop.
+                </p>
+              ) : null}
             </div>
           ) : null}
           {openMenu === "pointer" ? (
@@ -1200,12 +1215,24 @@ function CaptureStatusNote({
   );
 }
 
+/**
+ * What the Displays button says while one monitor is showing: the row's own
+ * badge ("2/3" for an even split), else its place in the list.
+ */
+export function displayBadge(screens: DisplayOption[], displayId: number | null): string {
+  const i = screens.findIndex((s) => s.id === displayId);
+  if (i < 0) return "";
+  return screens[i].short ?? `${i + 1}/${screens.length}`;
+}
+
 function scaleLabel(m: ScalingMode): string {
   switch (m) {
     case "fit":
       return "Fit";
     case "aspect-fit":
       return "Aspect fit";
+    case "fit-height":
+      return "Fit height";
     case "actual":
       return "1:1";
     case "remote-resize":

@@ -28,6 +28,7 @@ export interface SessionMenuState {
   alwaysRefresh: boolean;
   zoomLocked: boolean;
   edgePan: boolean;
+  scrollbars: boolean;
   /** False while the SSH probe is running, which greys out File Transfer. */
   filesAvailable: boolean;
   /** True when the monitor list is the server's own rather than guesses. */
@@ -72,6 +73,7 @@ export function terminalSessionMenu(): SessionMenuState {
     alwaysRefresh: false,
     zoomLocked: false,
     edgePan: false,
+    scrollbars: false,
     filesAvailable: false,
     layoutKnown: true,
     displays: [],
