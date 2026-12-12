@@ -1342,18 +1342,19 @@ mod imp {
     /// that the service started, so the new program runs.
     pub fn restart_service() -> Result<()> {
         let _ = sc(&format!("stop {SERVICE}"));
-        let stopped = boundary_provision::instance::wait_for(
-            std::time::Duration::from_secs(40),
-            || {
+        let stopped =
+            boundary_provision::instance::wait_for(std::time::Duration::from_secs(40), || {
                 Command::new("sc.exe")
                     .args(["query", SERVICE])
                     .creation_flags(NO_WINDOW)
                     .output()
                     .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("STOPPED"))
-            },
-        );
+            });
         ensure!(stopped, "The service did not stop");
-        ensure!(sc(&format!("start {SERVICE}"))?, "The service did not start again");
+        ensure!(
+            sc(&format!("start {SERVICE}"))?,
+            "The service did not start again"
+        );
         Ok(())
     }
     pub fn uninstall() -> Result<()> {

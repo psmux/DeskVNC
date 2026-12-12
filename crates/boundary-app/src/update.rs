@@ -165,10 +165,8 @@ fn replace(me: &Path, target: &Path) -> Result<()> {
         // Windows does not rename over a running program, but renames the
         // running program itself: move it aside first.
         if cfg!(windows) && target.exists() {
-            let aside = target.with_file_name(format!(
-                "DeskVNC Support.old-{}.exe",
-                std::process::id()
-            ));
+            let aside =
+                target.with_file_name(format!("DeskVNC Support.old-{}.exe", std::process::id()));
             if let Err(error) = std::fs::rename(target, &aside) {
                 let _ = std::fs::remove_file(&partial);
                 return Err(error).context("Cannot move the old program aside");
@@ -445,11 +443,7 @@ pub fn serve(dir: &Path, handled: &mut Vec<String>) -> bool {
             Err(error) => format!("{error:#}"),
         },
     };
-    let line = format!(
-        "update from {}: {}",
-        request.from.display(),
-        answer.message
-    );
+    let line = format!("update from {}: {}", request.from.display(), answer.message);
     crate::journal::note(dir, "sign-in-screen.log", &line);
     if let (Ok(folder), Ok(json)) = (
         boundary_session::owned::Folder::open(dir),
@@ -474,10 +468,8 @@ fn take(from: &Path) -> Result<String> {
         "Not a program DeskVNC Support would take"
     );
     let target = crate::login::installed_path()?;
-    let staged = target.with_file_name(format!(
-        "DeskVNC Support.update-{}.exe",
-        std::process::id()
-    ));
+    let staged =
+        target.with_file_name(format!("DeskVNC Support.update-{}.exe", std::process::id()));
     let _ = std::fs::remove_file(&staged);
     std::fs::copy(from, &staged).context("Cannot copy the new program beside the service")?;
     let result = check(&staged).and_then(|version| {
@@ -557,11 +549,15 @@ mod tests {
     #[test]
     fn the_service_takes_only_a_newer_copy_from_its_own_publisher() {
         let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let microsoft: Vec<PathBuf> = ["explorer.exe", r"System32\notepad.exe", r"System32\ntoskrnl.exe"]
-            .iter()
-            .map(|p| Path::new(&windows).join(p))
-            .filter(|p| boundary_platform::secure::signer_of(p).is_some())
-            .collect();
+        let microsoft: Vec<PathBuf> = [
+            "explorer.exe",
+            r"System32\notepad.exe",
+            r"System32\ntoskrnl.exe",
+        ]
+        .iter()
+        .map(|p| Path::new(&windows).join(p))
+        .filter(|p| boundary_platform::secure::signer_of(p).is_some())
+        .collect();
         let unsigned = std::env::current_exe().unwrap();
         // A service that is not signed takes nothing.
         let error = check_against(&unsigned, &unsigned).unwrap_err().to_string();
@@ -589,8 +585,7 @@ mod tests {
         if let Some(other) = microsoft.get(1) {
             let error = check_against(own, other).unwrap_err().to_string();
             assert!(
-                error.contains("does not say which version")
-                    || error.contains("another publisher"),
+                error.contains("does not say which version") || error.contains("another publisher"),
                 "{error}"
             );
         }

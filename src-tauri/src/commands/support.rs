@@ -290,9 +290,7 @@ fn support_to_start() -> Option<PathBuf> {
         .collect();
     installed
         .iter()
-        .find(|p| {
-            instance::support_version(p).map(|v| instance::version_key(&v)) >= wanted
-        })
+        .find(|p| instance::support_version(p).map(|v| instance::version_key(&v)) >= wanted)
         .or(if bundled.is_some() {
             None
         } else {
@@ -1782,7 +1780,9 @@ pub async fn support_open_support() -> Result<(), String> {
 /// installed, and return that place.
 #[cfg(windows)]
 fn own_copy_of(bundled: &std::path::Path) -> Option<PathBuf> {
-    let target = boundary_provision::instance::support_copies().get(1)?.clone();
+    let target = boundary_provision::instance::support_copies()
+        .get(1)?
+        .clone();
     std::fs::create_dir_all(target.parent()?).ok()?;
     std::fs::copy(bundled, &target).ok()?;
     Some(target)
@@ -1842,7 +1842,10 @@ fn sync_support() {
                     needs_admin: report.needs_admin(),
                     failed: report.failed(),
                 },
-                Err(error) => failed(version, format!("it answered something unexpected ({error})")),
+                Err(error) => failed(
+                    version,
+                    format!("it answered something unexpected ({error})"),
+                ),
             }
         }
         Ok(output) => failed(
@@ -1859,8 +1862,15 @@ fn failed(version: Option<String>, why: String) -> SyncView {
         state: "done",
         summary: format!(
             "DeskVNC could not update DeskVNC Support{}: {}",
-            version.as_deref().map(|v| format!(" to {v}")).unwrap_or_default(),
-            if why.is_empty() { "no reason given" } else { &why }
+            version
+                .as_deref()
+                .map(|v| format!(" to {v}"))
+                .unwrap_or_default(),
+            if why.is_empty() {
+                "no reason given"
+            } else {
+                &why
+            }
         ),
         version,
         needs_admin: false,

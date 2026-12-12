@@ -1043,7 +1043,8 @@ impl Unattended {
             return;
         };
         // Only about this version: a newer copy installed since knows better.
-        if boundary_provision::instance::version_key(&report.version) < boundary_provision::instance::version_key(env!("CARGO_PKG_VERSION"))
+        if boundary_provision::instance::version_key(&report.version)
+            < boundary_provision::instance::version_key(env!("CARGO_PKG_VERSION"))
         {
             return;
         }
@@ -1053,7 +1054,8 @@ impl Unattended {
         ui.horizontal_wrapped(|ui| {
             if BUSY.load(Ordering::Relaxed) {
                 theme::small(ui, "Updating DeskVNC Support from DeskVNC…");
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
                 return;
             }
             if left {

@@ -182,9 +182,7 @@ pub fn bundled_in(viewer: &Path) -> Vec<PathBuf> {
     } else if cfg!(target_os = "macos") {
         // Contents/MacOS/deskvncviewer -> Contents/Library/...
         dir.parent()
-            .map(|contents| {
-                contents.join("Library/DeskVNC Support.app/Contents/MacOS/boundary")
-            })
+            .map(|contents| contents.join("Library/DeskVNC Support.app/Contents/MacOS/boundary"))
             .into_iter()
             .collect()
     } else {
@@ -295,7 +293,9 @@ mod tests {
     fn the_bundled_copy_is_looked_for_where_packages_put_it() {
         if cfg!(windows) {
             assert_eq!(
-                bundled_in(Path::new(r"C:\Program Files\DeskVNCViewer\deskvncviewer.exe")),
+                bundled_in(Path::new(
+                    r"C:\Program Files\DeskVNCViewer\deskvncviewer.exe"
+                )),
                 vec![PathBuf::from(
                     r"C:\Program Files\DeskVNCViewer\DeskVNC Support.exe"
                 )]
@@ -321,7 +321,9 @@ mod tests {
         assert!(is_bundled(Path::new(
             "/Applications/DeskVNCViewer.app/Contents/Library/DeskVNC Support.app/Contents/MacOS/boundary"
         )));
-        assert!(is_bundled(Path::new("/usr/lib/DeskVNCViewer/deskvnc-support")));
+        assert!(is_bundled(Path::new(
+            "/usr/lib/DeskVNCViewer/deskvnc-support"
+        )));
         assert!(!is_bundled(Path::new(
             r"C:\Program Files\DeskVNC Support\DeskVNC Support.exe"
         )));
