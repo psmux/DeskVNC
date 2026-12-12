@@ -237,15 +237,16 @@ fn input_probe(args: &[String]) -> Result<()> {
         let (x, y) = text.split_once(',').context("X,Y")?;
         Ok((x.parse()?, y.parse()?))
     };
-    let send = |desktop: &mut Box<dyn boundary_session::Desktop>, input: Input| -> Result<Duration> {
-        let start = std::time::Instant::now();
-        let done = desktop.input(input.clone());
-        let took = start.elapsed();
-        if let Err(error) = done {
-            println!("REFUSED {input:?}: {error:#}");
-        }
-        Ok(took)
-    };
+    let send =
+        |desktop: &mut Box<dyn boundary_session::Desktop>, input: Input| -> Result<Duration> {
+            let start = std::time::Instant::now();
+            let done = desktop.input(input.clone());
+            let took = start.elapsed();
+            if let Err(error) = done {
+                println!("REFUSED {input:?}: {error:#}");
+            }
+            Ok(took)
+        };
     for step in args.iter().skip(1).filter(|a| a.contains(':')) {
         let (what, rest) = step.split_once(':').context("step")?;
         match what {
@@ -256,14 +257,20 @@ fn input_probe(args: &[String]) -> Result<()> {
             "click" => {
                 let (x, y) = point(rest)?;
                 let mut took = send(&mut desktop, Input::Move { x, y })?;
-                took += send(&mut desktop, Input::Button {
-                    button: Button::Left,
-                    down: true,
-                })?;
-                took += send(&mut desktop, Input::Button {
-                    button: Button::Left,
-                    down: false,
-                })?;
+                took += send(
+                    &mut desktop,
+                    Input::Button {
+                        button: Button::Left,
+                        down: true,
+                    },
+                )?;
+                took += send(
+                    &mut desktop,
+                    Input::Button {
+                        button: Button::Left,
+                        down: false,
+                    },
+                )?;
                 println!("click {rest} in {} us", took.as_micros());
             }
             "text" => {
@@ -278,10 +285,13 @@ fn input_probe(args: &[String]) -> Result<()> {
                 }
             }
             "up" => {
-                send(&mut desktop, Input::Key {
-                    key: key(rest)?,
-                    down: false,
-                })?;
+                send(
+                    &mut desktop,
+                    Input::Key {
+                        key: key(rest)?,
+                        down: false,
+                    },
+                )?;
             }
             "wait" => std::thread::sleep(Duration::from_millis(rest.parse()?)),
             // What a helper would see now, as a PNG.

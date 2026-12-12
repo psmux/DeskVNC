@@ -65,12 +65,12 @@ pub fn set_app_id(id: &'static str) {
 }
 #[cfg(windows)]
 mod mf;
+#[cfg(any(windows, test))]
+mod route;
 #[cfg(target_os = "macos")]
 mod sck;
 #[cfg(windows)]
 pub mod secure;
-#[cfg(any(windows, test))]
-mod route;
 #[cfg(any(windows, test))]
 mod secure_wire;
 #[cfg(windows)]

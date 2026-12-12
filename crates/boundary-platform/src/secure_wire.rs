@@ -38,9 +38,7 @@ const DONE: u8 = 4;
 pub enum Request {
     /// The screen if it changed: only what changed when `whole` is false
     /// and the asker holds the last picture, otherwise all of it.
-    Capture {
-        whole: bool,
-    },
+    Capture { whole: bool },
     /// Type this only where the asker's own input would be dropped: on the
     /// secure desktop, or while a window above the asker has the foreground.
     /// Otherwise [`Reply::Normal`].

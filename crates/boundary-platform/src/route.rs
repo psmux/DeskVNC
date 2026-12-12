@@ -127,21 +127,27 @@ mod tests {
     fn full_access_sends_everything_through_the_system_copy() {
         // In front or not, elevated or not: no foreground check at all, so
         // nothing can race it.
-        assert_eq!(route(facts(false, true, true, Link::Full), never), Way::Always);
-        assert_eq!(route(facts(true, true, true, Link::Full), never), Way::Always);
+        assert_eq!(
+            route(facts(false, true, true, Link::Full), never),
+            Way::Always
+        );
+        assert_eq!(
+            route(facts(true, true, true, Link::Full), never),
+            Way::Always
+        );
         // Without the secure desktop allowed, the person's own desktop still
         // goes through it.
-        assert_eq!(route(facts(false, false, true, Link::Full), never), Way::Always);
+        assert_eq!(
+            route(facts(false, false, true, Link::Full), never),
+            Way::Always
+        );
     }
 
     #[test]
     fn without_the_permission_this_process_types_and_says_why_it_cannot() {
         let f = facts(false, true, false, Link::Full);
         assert_eq!(route(f, || false), Way::Direct);
-        assert_eq!(
-            route(f, || true),
-            Way::Refused(Refusal::ElevatedNotAllowed)
-        );
+        assert_eq!(route(f, || true), Way::Refused(Refusal::ElevatedNotAllowed));
     }
 
     #[test]
@@ -160,7 +166,10 @@ mod tests {
         let f = facts(false, true, true, Link::Older);
         assert_eq!(route(f, || false), Way::Direct);
         assert_eq!(route(f, || true), Way::Lent);
-        assert_eq!(route(facts(true, true, true, Link::Older), never), Way::Lent);
+        assert_eq!(
+            route(facts(true, true, true, Link::Older), never),
+            Way::Lent
+        );
     }
 
     #[test]

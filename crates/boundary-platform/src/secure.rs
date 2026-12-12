@@ -613,7 +613,10 @@ impl Screen {
                 key: Key::Control,
                 down,
             } => self.control = *down,
-            Input::Key { key: Key::Alt, down } => self.alt = *down,
+            Input::Key {
+                key: Key::Alt,
+                down,
+            } => self.alt = *down,
             Input::Key {
                 key: Key::Delete,
                 down: true,
@@ -1149,9 +1152,11 @@ mod tests {
             .chain(std::iter::once(Path::new(&windows).join("explorer.exe")))
             .filter_map(|p| signer(&p))
             .collect::<Vec<_>>();
-        assert!(signed.iter().all(|(subject, issuer)| {
-            !subject.is_empty() && !issuer.is_empty()
-        }));
+        assert!(
+            signed
+                .iter()
+                .all(|(subject, issuer)| { !subject.is_empty() && !issuer.is_empty() })
+        );
         eprintln!("{} of Windows' programs read as signed", signed.len());
         // A test build is never signed, so nothing is taken for its
         // publisher's.

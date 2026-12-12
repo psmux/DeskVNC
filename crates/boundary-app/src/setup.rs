@@ -207,7 +207,10 @@ fn allow_ctrl_alt_del() {
         .and_then(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .split_whitespace()
-                .find_map(|w| w.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()))
+                .find_map(|w| {
+                    w.strip_prefix("0x")
+                        .and_then(|h| u32::from_str_radix(h, 16).ok())
+                })
         });
     if let Some(value) = sas_policy(now) {
         let _ = std::process::Command::new("reg.exe")
