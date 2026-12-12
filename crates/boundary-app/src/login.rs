@@ -496,6 +496,9 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
     let dir = std::path::PathBuf::from(&owner).join("Boundary");
     // Update requests answered already, so each is acted on once.
     let mut handled: Vec<String> = Vec::new();
+    // When this service started, taken now: a request made before it was
+    // the service before it to answer.
+    crate::update::started();
     while !stop.load(Ordering::Relaxed) {
         let console = system::console();
         let seen = console.as_ref().map(|c| (c.session, c.signed_in, c.locked));

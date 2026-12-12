@@ -461,9 +461,11 @@ pub fn serve(dir: &Path, handled: &mut Vec<String>) -> bool {
     result.is_ok()
 }
 
-/// When this process started, in seconds since 1970.
+/// When this process started, in seconds since 1970: when it first asked,
+/// which the service does as it starts. Taken at the first request instead,
+/// that request looked older than the service and went unanswered.
 #[cfg(windows)]
-fn started() -> u64 {
+pub fn started() -> u64 {
     static STARTED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *STARTED.get_or_init(sync::now)
 }
