@@ -1215,13 +1215,24 @@ mod imp {
         std::fs::create_dir_all(target.parent().context("No folder")?)?;
         let source = std::env::current_exe()?;
         if source != target {
+            remove_set_aside(&target);
             // The old copy may still be running for a moment after the stop.
             let mut copied = std::fs::copy(&source, &target);
-            for _ in 0..10 {
+            for _ in 0..4 {
                 if copied.is_ok() {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
+                copied = std::fs::copy(&source, &target);
+            }
+            if copied.is_err() {
+                // The person's own app, or the copy at the secure desktop,
+                // runs from this file and keeps it locked. Windows lets a
+                // running program be renamed, so move it aside and put the
+                // new one in its place; the next setup deletes it.
+                let aside = set_aside_name(&target, std::process::id());
+                std::fs::rename(&target, &aside)
+                    .context("Cannot replace the app in Program Files: it is in use")?;
                 copied = std::fs::copy(&source, &target);
             }
             copied.context("Cannot copy the app to Program Files")?;
@@ -1251,6 +1262,23 @@ mod imp {
         let _ = crate::unattended::autostart::repair();
         Ok(())
     }
+    /// Where a copy that was running during an update is moved.
+    pub(super) fn set_aside_name(target: &std::path::Path, pid: u32) -> PathBuf {
+        target.with_file_name(format!("DeskVNC Support.old-{pid}.exe"))
+    }
+    /// Delete copies set aside by earlier updates that no longer run.
+    fn remove_set_aside(target: &std::path::Path) {
+        let Some(dir) = target.parent() else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("DeskVNC Support.old-") && name.ends_with(".exe") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
     pub fn uninstall() -> Result<()> {
         let _ = sc(&format!("stop {SERVICE}"));
         ensure!(
@@ -1266,6 +1294,7 @@ mod imp {
                 target.with_file_name(boundary_session::permissions::SystemTools::FILE),
             );
             let _ = std::fs::remove_file(&target);
+            remove_set_aside(&target);
             let _ = target.parent().map(std::fs::remove_dir);
         }
         Ok(())

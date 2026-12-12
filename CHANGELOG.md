@@ -10,6 +10,15 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* Windows: updating DeskVNC Support with Set up failed with "Windows did
+  not allow it, or it was cancelled", and left the service stopped, when the
+  person's own app was running from the installed copy, because that file
+  was locked. Setup now moves the running copy aside, puts the new one in
+  its place, starts the service again and has the new app take over from
+  the old one. Copies moved aside are deleted by the next setup.
+
 ## [0.37.2] (2026-12-12)
 
 ### Added
