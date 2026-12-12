@@ -10,6 +10,28 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Changed
+
+* Windows: a helper allowed every window now reaches every window on that
+  computer, as the person there does. With DeskVNC Support's service set up,
+  all of the helper's clicks and keys go through the service's copy that
+  runs as the system account, on whichever desktop has the input: windows
+  opened with Run as administrator, UAC prompts (Yes and No both), the lock
+  screen, and Windows' own error messages shown by csrss.exe, such as
+  "Application Error ... Click OK", which used to swallow a click without a
+  word. Input no longer depends on which window Windows says is in front, a
+  check that could change between the look and the click. Without the
+  service, or with the permission unticked, input is typed as before and
+  the helper is told plainly what it cannot reach.
+* The permission is now called "Control every window, including ones that
+  run as administrator" and stays on by default. Permissions shows one row
+  saying whether helpers can use all of them, in DeskVNC Support and in
+  DeskVNC's Get help.
+* Ctrl+Alt+Del from a helper now works on Windows: the service's copy sends
+  it with SendSAS, and setting up the service allows services to do so.
+* DeskVNC's viewer, when its Get help hosts a session itself, can use the
+  same path when both programs carry the same publisher's signature.
+
 ## [0.37.3] (2026-12-12)
 
 ### Fixed

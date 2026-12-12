@@ -52,6 +52,8 @@ windows-sys = { version = "0.61", features = [
     # Whether a program connecting to it is signed by the same publisher,
     # as DeskVNC's viewer is.
     "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
     "Win32_Security_WinTrust",
     # SendSAS, for Ctrl+Alt+Del.
     "Win32_System_LibraryLoader",
