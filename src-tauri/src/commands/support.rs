@@ -1765,7 +1765,27 @@ pub async fn support_open_support() -> Result<(), String> {
             .map_err(|e| e.to_string());
     }
     let exe = support_to_start().ok_or("DeskVNC Support is not on this computer")?;
+    // Windows cannot replace a running program, so DeskVNC's next installer
+    // could not update the copy it carries while that copy runs as the app.
+    // The person's own installed copy runs instead, put there from it, and
+    // DeskVNC keeps that one up to date from then on.
+    #[cfg(windows)]
+    let exe = if boundary_provision::sync::is_bundled(&exe) {
+        own_copy_of(&exe).unwrap_or(exe)
+    } else {
+        exe
+    };
     boundary_provision::sync::launch(&exe, &["--permissions"], false).map_err(|e| e.to_string())
+}
+
+/// Put the copy DeskVNC carries where a person's own DeskVNC Support is
+/// installed, and return that place.
+#[cfg(windows)]
+fn own_copy_of(bundled: &std::path::Path) -> Option<PathBuf> {
+    let target = boundary_provision::instance::support_copies().get(1)?.clone();
+    std::fs::create_dir_all(target.parent()?).ok()?;
+    std::fs::copy(bundled, &target).ok()?;
+    Some(target)
 }
 
 /// What DeskVNC did with the DeskVNC Support it carries, for Get help.

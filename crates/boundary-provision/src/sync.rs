@@ -188,10 +188,15 @@ pub fn bundled_in(viewer: &Path) -> Vec<PathBuf> {
             .into_iter()
             .collect()
     } else {
+        // Named after the product or after the program, by bundler version.
         let mut found: Vec<PathBuf> = dir
             .parent()
-            .map(|usr| usr.join("lib/DeskVNCViewer/deskvnc-support"))
+            .map(|usr| {
+                ["DeskVNCViewer", "deskvncviewer"]
+                    .map(|name| usr.join("lib").join(name).join("deskvnc-support"))
+            })
             .into_iter()
+            .flatten()
             .collect();
         found.push(dir.join("deskvnc-support"));
         found
