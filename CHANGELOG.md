@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.4] (2026-12-12)
+
 ### Added
 
 * DeskVNC Support now comes inside DeskVNC. Every DeskVNC package carries the
