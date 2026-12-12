@@ -28,7 +28,7 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   place and restarts. An unsigned build, or a service from before this, is
   updated with one administrator prompt instead, from Get help's Update it
   button.
-* Linux: installing or updating the DeskVNC deb also updates the sign in
+* Linux: installing or updating the DeskVNC deb or rpm also updates the sign in
   screen service's copy of DeskVNC Support, since the package installs as
   root anyway.
 * Get help and DeskVNC Support's Permissions page say "DeskVNC Support X,
@@ -41,7 +41,7 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 * The release notes no longer ask DeskVNC users to download DeskVNC Support
   separately. It is still attached on its own for computers that only need
   to receive help.
-* macOS: the login window copy and, on Linux without the deb, the sign in
+* macOS: the login window copy and, on Linux from the AppImage, the sign in
   screen service still need an administrator password once per update,
   asked for by Get help's Update it button. Those copies are owned by root.
 * Windows: a helper allowed every window now reaches every window on that

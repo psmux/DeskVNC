@@ -437,7 +437,7 @@ jobs:
               printf '%s' '{"bundle":{"resources":{"binaries/DeskVNC Support.exe":"DeskVNC Support.exe"}}}' > "$conf"
               ;;
             Linux)
-              printf '%s' '{"bundle":{"resources":{"binaries/deskvnc-support":"deskvnc-support"},"linux":{"deb":{"postInstallScript":"linux/deb-postinst.sh"}}}}' > "$conf"
+              printf '%s' '{"bundle":{"resources":{"binaries/deskvnc-support":"deskvnc-support"},"linux":{"deb":{"postInstallScript":"linux/postinstall.sh"},"rpm":{"postInstallScript":"linux/postinstall.sh"}}}}' > "$conf"
               ;;
             macOS)
               [ -d "dist/DeskVNC Support.app" ] || { echo "::error::DeskVNC Support.app was not built"; exit 1; }

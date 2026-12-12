@@ -1,5 +1,5 @@
 #!/bin/sh
-# After the DeskVNC deb is installed or updated.
+# After the DeskVNC deb or rpm is installed or updated.
 #
 # DeskVNC carries DeskVNC Support at /usr/lib/DeskVNCViewer/deskvnc-support.
 # The sign in screen service runs its own copy under /usr/local, which only
