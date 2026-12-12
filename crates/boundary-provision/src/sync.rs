@@ -51,6 +51,10 @@ pub struct Request {
     pub id: String,
     /// The newer program, as DeskVNC carries it.
     pub from: PathBuf,
+    /// When it was asked, in seconds since 1970. A service that started
+    /// later, as the updated one does, leaves it to the one it replaced.
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// What the service answers.

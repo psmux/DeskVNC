@@ -363,6 +363,7 @@ fn ask_service(me: &Path) -> Result<()> {
     let request = sync::Request {
         id: id.clone(),
         from: me.to_path_buf(),
+        at: sync::now(),
     };
     let path = dir.join(sync::REQUEST);
     let partial = dir.join(format!("{}.{}.partial", sync::REQUEST, std::process::id()));
@@ -434,6 +435,10 @@ pub fn serve(dir: &Path, handled: &mut Vec<String>) -> bool {
         return false;
     }
     handled.push(request.id.clone());
+    // Asked before this service started: the one before it answered.
+    if request.at < started() {
+        return false;
+    }
     let result = take(&request.from);
     let answer = sync::Answer {
         id: request.id,
@@ -452,6 +457,13 @@ pub fn serve(dir: &Path, handled: &mut Vec<String>) -> bool {
         let _ = folder.append(sync::ANSWERS, &json, 64 * 1024);
     }
     result.is_ok()
+}
+
+/// When this process started, in seconds since 1970.
+#[cfg(windows)]
+fn started() -> u64 {
+    static STARTED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(sync::now)
 }
 
 /// The largest program taken.
