@@ -111,6 +111,7 @@ pub fn set_up() -> Result<()> {
             return Ok(());
         }
         crate::login::elevated_setup(&plan)?;
+        take_over_from_older();
     }
     #[cfg(not(windows))]
     {
@@ -123,4 +124,26 @@ pub fn set_up() -> Result<()> {
     }
     let _ = crate::unattended::autostart::repair();
     Ok(())
+}
+
+/// After an update, the person's own app may still be the old program,
+/// running from the file setup moved aside. Start the installed copy: it is
+/// newer, so it asks the old one to quit and takes its place.
+#[cfg(windows)]
+fn take_over_from_older() {
+    use boundary_provision::instance;
+    let Some(installed) = instance::installed_support() else {
+        return;
+    };
+    let Some(running) = instance::running_support() else {
+        return;
+    };
+    let Some(new) = instance::support_version(&installed) else {
+        return;
+    };
+    if instance::version_key(&new) > instance::version_key(&running.version) {
+        let _ = std::process::Command::new(&installed)
+            .arg("--background")
+            .spawn();
+    }
 }
