@@ -27,6 +27,10 @@ pub struct Status {
     /// and whether the computer's permissions want it to.
     pub starts_elevated: bool,
     pub elevated_wanted: bool,
+    /// Windows only: the service's SYSTEM copy answers in this session, so
+    /// a helper allowed every window can click and type in all of them:
+    /// administrator windows, UAC prompts and Windows error messages.
+    pub every_window: bool,
     /// The sign in entry: "off", "current" or "stale".
     pub autostart: &'static str,
     pub autostart_program: Option<String>,
@@ -79,6 +83,7 @@ pub fn status() -> Status {
         firewall: setup.firewall,
         starts_elevated: setup.admin.start_elevated,
         elevated_wanted: admin_wanted(&setup.admin, &access).start_elevated,
+        every_window: setup.every_window,
         autostart,
         autostart_program: program,
         system_tools_password: setup.admin.password,

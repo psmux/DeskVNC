@@ -187,7 +187,7 @@ with a fresh account:
    the relay registration time, a few seconds at most, and the app started
    within a few seconds of the sign in, not two minutes.
 6. Lock and unlock with a helper connected: no reconnect.
-7. Tick Control windows that run as administrator, confirm, restart, sign
+7. Tick Control every window, including ones that run as administrator, confirm, restart, sign
    in: the permissions screen says Running as administrator, and no UAC
    prompt appeared. Untick it, restart: Running without administrator rights.
 8. Set the password; the list shows everything but tools ticked. Connect a

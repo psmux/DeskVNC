@@ -15,13 +15,20 @@
 //! * Only the person signed in to the console and SYSTEM may open it at all
 //!   (its security descriptor), and never from another computer.
 //! * The SYSTEM copy serves only a process in its own session whose program
-//!   is the very same file as its own: the app in the tray, same version.
-//! * It captures only while the input desktop is a secure one. On the
-//!   person's own desktop it types only while the window with the
-//!   foreground belongs to a process above the client's integrity level,
-//!   such as an elevated program: Windows then drops the client's own input
-//!   for every window on the desktop, so a helper could use nothing at all
-//!   while such a program was in front. Otherwise it answers
+//!   is the very same file as its own (the app in the tray, same version),
+//!   or is signed by the same publisher with a signature Windows trusts
+//!   (DeskVNC's viewer, whose Get help hosts a session itself when the app
+//!   in the tray is not running). A build that is not signed serves only
+//!   itself.
+//! * It captures only while the input desktop is a secure one.
+//! * For a helper allowed every window ([`Request::InputAlways`]) it types
+//!   every event, on whichever desktop has the input, moving to it first.
+//!   It runs at the system's integrity level, which no window is above, so
+//!   elevated programs, UAC prompts and csrss.exe's error boxes all take it,
+//!   and no foreground check can race the event (see `route.rs`).
+//! * For [`Request::Input`], what clients before that send, it types on the
+//!   person's own desktop only while the window with the foreground belongs
+//!   to a process above the client's integrity level. Otherwise it answers
 //!   [`Reply::Normal`] and does nothing.
 //! * The app in the tray makes sure the other end is not a program of the
 //!   person's own account posing as the SYSTEM copy before it sends a key.
@@ -341,6 +348,110 @@ fn same_program(other: &Path) -> Result<bool> {
     Ok(equal)
 }
 
+/// Who signed a program: its signing certificate's subject and issuer, as
+/// encoded, when Windows trusts the signature. `None` for a program that is
+/// not signed, as a build of one's own is not.
+fn signer(program: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    use windows_sys::Win32::Security::WinTrust::{
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
+        WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+        WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTHelperGetProvCertFromChain,
+        WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
+    };
+    let path = wide(&program.to_string_lossy());
+    let mut file = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: path.as_ptr(),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        // Never fetch anything from the network to decide this.
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        ..Default::default()
+    };
+    data.Anonymous.pFile = &mut file;
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    // SAFETY: every structure is filled in as the call requires and outlives
+    // it; the state it keeps is closed below.
+    let trusted = unsafe {
+        WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            (&mut data as *mut WINTRUST_DATA).cast(),
+        )
+    } == 0;
+    let names = trusted
+        .then(|| {
+            // SAFETY: the state is open until closed below; each pointer is
+            // checked before it is followed, and the bytes are copied out.
+            unsafe {
+                let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+                if provider.is_null() {
+                    return None;
+                }
+                let signer = WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
+                if signer.is_null() {
+                    return None;
+                }
+                let cert = WTHelperGetProvCertFromChain(signer, 0);
+                if cert.is_null() || (*cert).pCert.is_null() {
+                    return None;
+                }
+                let info = (*(*cert).pCert).pCertInfo;
+                if info.is_null() {
+                    return None;
+                }
+                let blob = |b: &windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB| {
+                    std::slice::from_raw_parts(b.pbData, b.cbData as usize).to_vec()
+                };
+                Some((blob(&(*info).Subject), blob(&(*info).Issuer)))
+            }
+        })
+        .flatten();
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    // SAFETY: closes the state the first call opened.
+    unsafe {
+        WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            (&mut data as *mut WINTRUST_DATA).cast(),
+        );
+    }
+    names
+}
+
+/// Programs found to be signed by whoever signed this one.
+static SIGNED: std::sync::Mutex<Vec<(PathBuf, u64, std::time::SystemTime)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Whether `other` carries a signature Windows trusts from the same
+/// publisher as this program: DeskVNC's viewer, whose Get help hosts a
+/// session itself when DeskVNC Support is not running. Never true for a
+/// build that is not signed.
+fn same_publisher(other: &Path) -> Result<bool> {
+    let meta = std::fs::metadata(other)?;
+    let key = (other.to_path_buf(), meta.len(), meta.modified()?);
+    let mut signed = SIGNED.lock().unwrap_or_else(|e| e.into_inner());
+    if signed.contains(&key) {
+        return Ok(true);
+    }
+    static OWN: std::sync::OnceLock<Option<(Vec<u8>, Vec<u8>)>> = std::sync::OnceLock::new();
+    let own = OWN.get_or_init(|| std::env::current_exe().ok().and_then(|own| signer(&own)));
+    let Some(own) = own else {
+        return Ok(false);
+    };
+    let same = signer(other).as_ref() == Some(own);
+    if same {
+        signed.push(key);
+    }
+    Ok(same)
+}
+
 /// A pipe handle as a file, for reads and writes.
 fn file(handle: HANDLE) -> File {
     // SAFETY: the handle is open and owned from here on by the file.
@@ -438,8 +549,8 @@ fn client(pipe: File) -> Result<()> {
     );
     let image = process_image(pid).context("Cannot tell what program connected")?;
     ensure!(
-        same_program(&image)?,
-        "{} is not this program, or another version of it",
+        same_program(&image)? || same_publisher(&image)?,
+        "{} is not this program, nor signed by its publisher",
         image.display()
     );
     let level = process_integrity(pid).context("Cannot tell the client's integrity level")?;
@@ -454,6 +565,11 @@ fn client(pipe: File) -> Result<()> {
         let reply = match request {
             Request::Capture { whole } => screen.capture(whole),
             Request::Input(input) => screen.input(input),
+            Request::InputAlways {
+                display,
+                secure,
+                input,
+            } => screen.input_always(display, secure, input),
             Request::Release => {
                 screen.release();
                 Reply::Done
@@ -479,8 +595,76 @@ struct Screen {
     /// The client's integrity level. Input on the person's own desktop goes
     /// through here only while the foreground window is above it.
     level: u32,
+    /// Types every event a client with full access sends, on the display
+    /// it shares, opened when first needed.
+    typists: Vec<(u32, Box<dyn Desktop>)>,
+    /// Control and Alt are held down, for Ctrl+Alt+Del.
+    control: bool,
+    alt: bool,
 }
 impl Screen {
+    /// Whether `input` completes Ctrl+Alt+Del, which no typed key can make:
+    /// Windows takes it only from the system. Asked of every event, to
+    /// follow Control and Alt.
+    fn attention(&mut self, input: &Input) -> bool {
+        use boundary_session::Key;
+        match input {
+            Input::Key {
+                key: Key::Control,
+                down,
+            } => self.control = *down,
+            Input::Key {
+                key: Key::Alt,
+                down,
+            } => self.alt = *down,
+            Input::Key {
+                key: Key::Delete,
+                down: true,
+            } => return self.control && self.alt,
+            Input::Release => (self.control, self.alt) = (false, false),
+            _ => {}
+        }
+        false
+    }
+    /// Type `input` on whatever desktop has the input, whatever window is in
+    /// front: the way a helper allowed every window types. The thread moves
+    /// to the input desktop before each event (see `system::on_input_desktop`),
+    /// and this process runs at the system's own integrity level, which no
+    /// window is above, csrss.exe's error boxes included.
+    fn input_always(&mut self, display: u32, secure: bool, input: Input) -> Reply {
+        if self.attention(&input) {
+            return match send_sas() {
+                Ok(()) => Reply::Done,
+                Err(e) => Reply::Failed(format!("{e:#}")),
+            };
+        }
+        let done = match system::on_person_desktop() {
+            // Not this helper's: dropped, and the capture tells it soon.
+            Some(false) if !secure => Ok(()),
+            // The secure desktop is shown from the primary display.
+            Some(false) => self.desktop().and_then(|d| d.input(input)),
+            Some(true) => self.typist(display).and_then(|d| d.input(input)),
+            None => return Reply::Failed("Cannot tell which desktop has the input".into()),
+        };
+        match done {
+            Ok(()) => Reply::Done,
+            Err(e) => Reply::Failed(format!("{e:#}")),
+        }
+    }
+    /// The typist for `display`, or for the primary one when that display
+    /// cannot be opened here.
+    fn typist(&mut self, display: u32) -> Result<&mut Box<dyn Desktop>> {
+        if !self.typists.iter().any(|(id, _)| *id == display) {
+            let opened = crate::open(display).or_else(|_| crate::open_primary())?;
+            self.typists.push((display, opened));
+        }
+        Ok(&mut self
+            .typists
+            .iter_mut()
+            .find(|(id, _)| *id == display)
+            .expect("opened above")
+            .1)
+    }
     /// Whether the input desktop is a secure one, or the reply to give
     /// instead.
     fn secure(&mut self) -> Result<(), Reply> {
@@ -532,6 +716,12 @@ impl Screen {
         reply
     }
     fn input(&mut self, input: Input) -> Reply {
+        if self.attention(&input) && system::on_person_desktop() == Some(false) {
+            return match send_sas() {
+                Ok(()) => Reply::Done,
+                Err(e) => Reply::Failed(format!("{e:#}")),
+            };
+        }
         let done = match system::on_person_desktop() {
             Some(false) => self.desktop().and_then(|d| d.input(input)),
             // The person's own desktop, where Windows drops the client's
@@ -558,10 +748,115 @@ impl Screen {
         for desktop in [self.desktop.as_mut(), self.typist.as_mut()]
             .into_iter()
             .flatten()
+            .chain(self.typists.iter_mut().map(|(_, d)| d))
         {
             desktop.release();
         }
+        (self.control, self.alt) = (false, false);
     }
+}
+
+/// The event the service waits on to send Ctrl+Alt+Del. Only the system
+/// account may open it.
+fn sas_event_name() -> Vec<u16> {
+    wide(&format!(r"Global\{}.ctrl-alt-del", system::SERVICE))
+}
+
+/// Ctrl+Alt+Del for a helper. Windows takes `SendSAS` only from a service,
+/// and the SYSTEM copy is a program the service started, not the service,
+/// so it asks the service through an event only the system account can
+/// open. With no service waiting it tries itself, which a policy may allow.
+fn send_sas() -> Result<()> {
+    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    let name = sas_event_name();
+    // SAFETY: a NUL terminated name; the handle is closed below.
+    let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if !event.is_null() {
+        let event = Owned(event);
+        // SAFETY: an open event.
+        ensure!(
+            unsafe { SetEvent(event.0) } != 0,
+            "Cannot ask the service for Ctrl+Alt+Del: {}",
+            std::io::Error::last_os_error()
+        );
+        eprintln!("Asked the service for Ctrl+Alt+Del");
+        return Ok(());
+    }
+    sas_here()
+}
+
+/// Answer [`send_sas`] for as long as this process runs: what the service
+/// does, on a thread of its own.
+pub fn answer_ctrl_alt_del() {
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    std::thread::spawn(|| {
+        let sddl = wide("D:P(A;;GA;;;SY)");
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: a NUL terminated string; the descriptor lives as long as
+        // this thread, which is as long as the event.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return;
+        }
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let name = sas_event_name();
+        // SAFETY: the name and attributes outlive the call; auto reset.
+        let event = unsafe { CreateEventW(&attributes, 0, 0, name.as_ptr()) };
+        if event.is_null() {
+            eprintln!(
+                "Cannot wait for Ctrl+Alt+Del: {}",
+                std::io::Error::last_os_error()
+            );
+            return;
+        }
+        loop {
+            // SAFETY: an open event, kept for the life of the process.
+            if unsafe { WaitForSingleObject(event, INFINITE) } != 0 {
+                return;
+            }
+            if let Err(error) = sas_here() {
+                eprintln!("{error:#}");
+            }
+        }
+    });
+}
+
+/// Ctrl+Alt+Del, as the system makes it: `SendSAS` from sas.dll, which
+/// Windows honours from a service when the SoftwareSASGeneration policy lets
+/// services make it (setting up the service sets that).
+fn sas_here() -> Result<()> {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    static SAS: std::sync::OnceLock<Option<unsafe extern "system" fn(i32)>> =
+        std::sync::OnceLock::new();
+    let sas = SAS.get_or_init(|| {
+        let name = wide("sas.dll");
+        // SAFETY: a NUL terminated name; the library stays loaded for the
+        // life of the process, and SendSAS has this signature.
+        unsafe {
+            let library = LoadLibraryW(name.as_ptr());
+            if library.is_null() {
+                return None;
+            }
+            GetProcAddress(library, c"SendSAS".as_ptr().cast())
+                .map(|f| std::mem::transmute::<_, unsafe extern "system" fn(i32)>(f))
+        }
+    });
+    let sas = sas.context("This Windows has no SendSAS, so Ctrl+Alt+Del cannot be sent")?;
+    eprintln!("Sending Ctrl+Alt+Del");
+    // SAFETY: FALSE: the caller is a service, not the person.
+    unsafe { sas(0) };
+    Ok(())
 }
 
 /// How soon to try the pipe again after it could not be opened.
@@ -594,7 +889,14 @@ pub(crate) struct Linker {
     pub(crate) trouble: Option<String>,
     /// Input went through the SYSTEM copy since it was last released.
     lent: bool,
+    /// When the SYSTEM copy was found to be from before
+    /// [`Request::InputAlways`]. Asked again a while later, since setting
+    /// up again replaces it.
+    older: Option<Instant>,
 }
+
+/// How long a SYSTEM copy found too old is taken as one.
+const OLDER_FOR: Duration = Duration::from_secs(60);
 impl Linker {
     /// Open the pipe now, if it is not open, so the first switch does not
     /// wait for it.
@@ -673,6 +975,53 @@ impl Linker {
             Reply::Normal => bail!("The foreground window is not elevated any more"),
             Reply::Failed(why) => bail!("{why}"),
             _ => bail!("An answer out of turn"),
+        }
+    }
+    /// What the SYSTEM copy can do, for [`crate::route::route`].
+    pub(crate) fn state(&self) -> crate::route::Link {
+        if self.older.is_some_and(|t| t.elapsed() < OLDER_FOR) {
+            crate::route::Link::Older
+        } else {
+            crate::route::Link::Full
+        }
+    }
+    /// Have the SYSTEM copy type `input` whatever is in front, across
+    /// `display`, and on the secure desktop only if `secure`.
+    pub(crate) fn input_always(&mut self, display: u32, secure: bool, input: Input) -> Result<()> {
+        let request = Request::InputAlways {
+            display,
+            secure,
+            input,
+        };
+        // A pipe left from before the service restarted fails once: try a
+        // fresh one before deciding anything.
+        let fresh = self.link.is_none();
+        self.link()?;
+        let reply = match self.ask(&request) {
+            Err(_) if !fresh => {
+                self.link()?;
+                self.ask(&request)
+            }
+            other => other,
+        };
+        match reply {
+            Ok(Reply::Done) => {
+                self.lent = true;
+                self.older = None;
+                Ok(())
+            }
+            Ok(Reply::Failed(why)) => bail!("{why}"),
+            Ok(_) => bail!("An answer out of turn"),
+            Err(error) => {
+                // Connected, and the pipe went at the request: a copy that
+                // does not know it.
+                eprintln!(
+                    "The service's SYSTEM copy is from an earlier version; typing only past elevated windows through it"
+                );
+                self.older = Some(Instant::now());
+                self.tried = None;
+                Err(error)
+            }
         }
     }
     /// Let go of whatever the helper held down through the SYSTEM copy.
@@ -789,6 +1138,31 @@ mod tests {
             assert!(!owned_by_system(handle));
             assert!(!trusted_pipe(handle));
         }
+    }
+
+    #[test]
+    fn a_publisher_is_read_from_a_trusted_signature_only() {
+        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let system = Path::new(&windows).join("System32");
+        // Windows' own programs are signed by Microsoft, through a catalog
+        // or in the file. One signed in the file is what is asked here.
+        let signed = ["ntoskrnl.exe", "explorer.exe", "notepad.exe"]
+            .iter()
+            .map(|p| system.join(p))
+            .chain(std::iter::once(Path::new(&windows).join("explorer.exe")))
+            .filter_map(|p| signer(&p))
+            .collect::<Vec<_>>();
+        assert!(
+            signed
+                .iter()
+                .all(|(subject, issuer)| { !subject.is_empty() && !issuer.is_empty() })
+        );
+        eprintln!("{} of Windows' programs read as signed", signed.len());
+        // A test build is never signed, so nothing is taken for its
+        // publisher's.
+        let own = std::env::current_exe().unwrap();
+        assert!(signer(&own).is_none());
+        assert!(!same_publisher(&system.join("cmd.exe")).unwrap());
     }
 
     #[test]
