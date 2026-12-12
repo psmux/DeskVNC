@@ -509,10 +509,11 @@ fn take(from: &Path) -> Result<String> {
             // Written again beside the service, where it takes the folder's
             // permissions, so people can read and run it as before. The same
             // bytes that passed: nobody else can change them in between.
-            let beside = target
-                .with_file_name(format!("DeskVNC Support.update-{}.exe", std::process::id()));
+            let beside =
+                target.with_file_name(format!("DeskVNC Support.update-{}.exe", std::process::id()));
             let _ = std::fs::remove_file(&beside);
-            std::fs::write(&beside, &bytes).context("Cannot put the new program beside the service")?;
+            std::fs::write(&beside, &bytes)
+                .context("Cannot put the new program beside the service")?;
             crate::login::replace_installed(&beside).inspect_err(|_| {
                 let _ = std::fs::remove_file(&beside);
             })?;
