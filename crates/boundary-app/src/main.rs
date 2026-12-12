@@ -37,6 +37,10 @@ fn main() -> eframe::Result {
     // Referenced at run time, so no linker drops it: `#[used]` alone did
     // not keep it in the Windows release build.
     std::hint::black_box(VERSION_MARK.as_bytes());
+    std::hint::black_box(update::SELF_UPDATE_MARK);
+    // An app this starts never holds the pipes whoever started this reads.
+    #[cfg(windows)]
+    boundary_platform::system::keep_std_handles_to_self();
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
     // Answered before anything else: these never open a window, so they

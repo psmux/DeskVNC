@@ -50,6 +50,32 @@ pub struct Console {
     pub locked: bool,
 }
 
+/// Keep this process's own standard input, output and error from passing
+/// to every program it starts. Windows hands a new process every handle
+/// that may be inherited, not only the ones given to it, so an app started
+/// from `--update-installed` or `--set-up` held the pipes DeskVNC reads
+/// those runs' answers from, and DeskVNC waited for as long as that app
+/// ran. A handle given to a child on purpose is still passed: the standard
+/// library makes its own inheritable copy for that.
+pub fn keep_std_handles_to_self() {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle only reads this process's table, and the flag
+        // is changed on a handle it returned, which stays open.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
 /// The console session, or `None` while there is none, as during a switch.
 pub fn console() -> Option<Console> {
     // SAFETY: no arguments.

@@ -35,8 +35,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Says, in the program file, that this version's service updates itself
 /// when asked, so DeskVNC knows to ask rather than to need an administrator.
+/// `main` refers to it at run time: `#[used]` alone did not keep it in the
+/// Windows release build.
 #[used]
-static SELF_UPDATE_MARK: &[u8] = sync::SELF_UPDATE_MARK;
+pub static SELF_UPDATE_MARK: &[u8] = sync::SELF_UPDATE_MARK;
 
 /// How a version compares with this one.
 fn compare(version: Option<&str>) -> std::cmp::Ordering {
