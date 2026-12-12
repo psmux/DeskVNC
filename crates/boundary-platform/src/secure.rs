@@ -1062,6 +1062,29 @@ mod tests {
     }
 
     #[test]
+    fn a_publisher_is_read_from_a_trusted_signature_only() {
+        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let system = Path::new(&windows).join("System32");
+        // Windows' own programs are signed by Microsoft, through a catalog
+        // or in the file. One signed in the file is what is asked here.
+        let signed = ["ntoskrnl.exe", "explorer.exe", "notepad.exe"]
+            .iter()
+            .map(|p| system.join(p))
+            .chain(std::iter::once(Path::new(&windows).join("explorer.exe")))
+            .filter_map(|p| signer(&p))
+            .collect::<Vec<_>>();
+        assert!(signed.iter().all(|(subject, issuer)| {
+            !subject.is_empty() && !issuer.is_empty()
+        }));
+        eprintln!("{} of Windows' programs read as signed", signed.len());
+        // A test build is never signed, so nothing is taken for its
+        // publisher's.
+        let own = std::env::current_exe().unwrap();
+        assert!(signer(&own).is_none());
+        assert!(!same_publisher(&system.join("cmd.exe")).unwrap());
+    }
+
+    #[test]
     fn only_the_system_account_can_make_the_pipe_its_own() {
         let name = name("owner");
         let made = pipe(&name, Some(&pipe_security("WD")));

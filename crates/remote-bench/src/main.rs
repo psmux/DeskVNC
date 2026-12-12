@@ -22,6 +22,13 @@
 //! # Windows, as SYSTEM: start a program as SYSTEM in a session.
 //! remote-bench system-spawn --session 1 --args "host --follow" [--exe path]
 //!
+//! # A host's input path alone, as a helper's events reach it: through the
+//! # service's SYSTEM copy where the host routes them there. Each step is
+//! # move:X,Y  click:X,Y (fractions of the primary display)  text:WORDS
+//! # key:Enter|Tab|Escape|Delete|Control|Alt  up:KEY  wait:MS
+//! # moves:N  keys:N (timed rates)
+//! remote-bench input-probe [--no-elevated] [--no-secure] click:0.5,0.5 text:hi
+//!
 //! # Someone else's client, full screen on DISPLAY, read off that display.
 //! DISPLAY=:20 remote-bench run --proto local --as rdp --client "FreeRDP 3.15"
 //! ```
@@ -164,6 +171,7 @@ async fn main() -> Result<()> {
             tokio::time::sleep(Duration::from_secs(secs)).await;
             Ok(())
         }
+        Some("input-probe") => input_probe(&args),
         Some("watch") => watch::watch(&args).await,
         Some("genvideo") => watch::genvideo(&args),
         Some("run") => {
@@ -202,4 +210,108 @@ async fn main() -> Result<()> {
         }
         _ => bail!("usage: remote-bench loopback | host | run (see the top of main.rs)"),
     }
+}
+
+/// Drive this computer's input as a host does for a helper, step by step,
+/// and time each event: see the usage at the top.
+fn input_probe(args: &[String]) -> Result<()> {
+    use boundary_session::{Button, Input, Key};
+    let mut desktop = boundary_platform::open_primary()?;
+    desktop.limit(!flag(args, "--no-secure"), !flag(args, "--no-elevated"));
+    let key = |name: &str| -> Result<Key> {
+        Ok(match name {
+            "Enter" => Key::Enter,
+            "Tab" => Key::Tab,
+            "Escape" => Key::Escape,
+            "Delete" => Key::Delete,
+            "Control" => Key::Control,
+            "Alt" => Key::Alt,
+            "Shift" => Key::Shift,
+            "Left" => Key::Left,
+            "Right" => Key::Right,
+            other if other.len() == 1 => Key::Letter(other.chars().next().unwrap_or('a')),
+            other => bail!("unknown key {other}"),
+        })
+    };
+    let point = |text: &str| -> Result<(f32, f32)> {
+        let (x, y) = text.split_once(',').context("X,Y")?;
+        Ok((x.parse()?, y.parse()?))
+    };
+    let mut send = |input: Input| -> Result<Duration> {
+        let start = std::time::Instant::now();
+        let done = desktop.input(input.clone());
+        let took = start.elapsed();
+        if let Err(error) = done {
+            println!("REFUSED {input:?}: {error:#}");
+        }
+        Ok(took)
+    };
+    for step in args.iter().skip(1).filter(|a| a.contains(':')) {
+        let (what, rest) = step.split_once(':').context("step")?;
+        match what {
+            "move" => {
+                let (x, y) = point(rest)?;
+                send(Input::Move { x, y })?;
+            }
+            "click" => {
+                let (x, y) = point(rest)?;
+                let mut took = send(Input::Move { x, y })?;
+                took += send(Input::Button {
+                    button: Button::Left,
+                    down: true,
+                })?;
+                took += send(Input::Button {
+                    button: Button::Left,
+                    down: false,
+                })?;
+                println!("click {rest} in {} us", took.as_micros());
+            }
+            "text" => {
+                let took = send(Input::Text(rest.into()))?;
+                println!("text {rest:?} in {} us", took.as_micros());
+            }
+            "key" => {
+                let key = key(rest)?;
+                send(Input::Key { key, down: true })?;
+                if !matches!(key, Key::Control | Key::Alt | Key::Shift) {
+                    send(Input::Key { key, down: false })?;
+                }
+            }
+            "up" => {
+                send(Input::Key {
+                    key: key(rest)?,
+                    down: false,
+                })?;
+            }
+            "wait" => std::thread::sleep(Duration::from_millis(rest.parse()?)),
+            "moves" | "keys" => {
+                let n: u32 = rest.parse()?;
+                let mut all = Vec::with_capacity(n as usize);
+                for i in 0..n {
+                    let input = if what == "moves" {
+                        let f = 0.3 + 0.4 * (i % 100) as f32 / 100.0;
+                        Input::Move { x: f, y: 0.5 }
+                    } else {
+                        Input::Key {
+                            key: Key::Shift,
+                            down: i % 2 == 0,
+                        }
+                    };
+                    all.push(send(input)?);
+                }
+                all.sort();
+                let total: Duration = all.iter().sum();
+                println!(
+                    "{what}: {n} events, {:.0} per second, median {} us, p95 {} us, max {} us",
+                    n as f64 / total.as_secs_f64().max(1e-9),
+                    all[all.len() / 2].as_micros(),
+                    all[all.len() * 95 / 100].as_micros(),
+                    all[all.len() - 1].as_micros(),
+                );
+            }
+            other => bail!("unknown step {other}"),
+        }
+    }
+    send(Input::Release)?;
+    Ok(())
 }
