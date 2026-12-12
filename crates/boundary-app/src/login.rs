@@ -485,6 +485,9 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    // Windows takes Ctrl+Alt+Del from a service only: the SYSTEM copy asks
+    // here for a helper who sends it.
+    boundary_platform::secure::answer_ctrl_alt_del();
     let mut child: Option<(u32, system::Child)> = None;
     let mut secure: Option<(u32, system::Child)> = None;
     // The session the app in the tray was last started in, for this sign in.

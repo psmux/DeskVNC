@@ -753,10 +753,86 @@ impl Screen {
     }
 }
 
-/// Ctrl+Alt+Del, as the system makes it: `SendSAS` from sas.dll, which
-/// Windows honours from the system account when the SoftwareSASGeneration
-/// policy lets services make it (setting up the service sets that).
+/// The event the service waits on to send Ctrl+Alt+Del. Only the system
+/// account may open it.
+fn sas_event_name() -> Vec<u16> {
+    wide(&format!(r"Global\{}.ctrl-alt-del", system::SERVICE))
+}
+
+/// Ctrl+Alt+Del for a helper. Windows takes `SendSAS` only from a service,
+/// and the SYSTEM copy is a program the service started, not the service,
+/// so it asks the service through an event only the system account can
+/// open. With no service waiting it tries itself, which a policy may allow.
 fn send_sas() -> Result<()> {
+    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    let name = sas_event_name();
+    // SAFETY: a NUL terminated name; the handle is closed below.
+    let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if !event.is_null() {
+        let event = Owned(event);
+        // SAFETY: an open event.
+        ensure!(
+            unsafe { SetEvent(event.0) } != 0,
+            "Cannot ask the service for Ctrl+Alt+Del: {}",
+            std::io::Error::last_os_error()
+        );
+        eprintln!("Asked the service for Ctrl+Alt+Del");
+        return Ok(());
+    }
+    sas_here()
+}
+
+/// Answer [`send_sas`] for as long as this process runs: what the service
+/// does, on a thread of its own.
+pub fn answer_ctrl_alt_del() {
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    std::thread::spawn(|| {
+        let sddl = wide("D:P(A;;GA;;;SY)");
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: a NUL terminated string; the descriptor lives as long as
+        // this thread, which is as long as the event.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return;
+        }
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let name = sas_event_name();
+        // SAFETY: the name and attributes outlive the call; auto reset.
+        let event = unsafe { CreateEventW(&attributes, 0, 0, name.as_ptr()) };
+        if event.is_null() {
+            eprintln!(
+                "Cannot wait for Ctrl+Alt+Del: {}",
+                std::io::Error::last_os_error()
+            );
+            return;
+        }
+        loop {
+            // SAFETY: an open event, kept for the life of the process.
+            if unsafe { WaitForSingleObject(event, INFINITE) } != 0 {
+                return;
+            }
+            if let Err(error) = sas_here() {
+                eprintln!("{error:#}");
+            }
+        }
+    });
+}
+
+/// Ctrl+Alt+Del, as the system makes it: `SendSAS` from sas.dll, which
+/// Windows honours from a service when the SoftwareSASGeneration policy lets
+/// services make it (setting up the service sets that).
+fn sas_here() -> Result<()> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     static SAS: std::sync::OnceLock<Option<unsafe extern "system" fn(i32)>> =
         std::sync::OnceLock::new();
