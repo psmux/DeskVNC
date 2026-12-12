@@ -642,6 +642,7 @@ function PermissionsPanel({ view, run }: { view: SupportView; run: Run }): React
           </button>
         </div>
       ) : null}
+      <SyncLine view={view} run={run} />
       <section className="flex flex-col gap-2">
         <h3 className="font-semibold">Unattended access</h3>
         {u.enabled ? (
@@ -667,6 +668,38 @@ function PermissionsPanel({ view, run }: { view: SupportView; run: Run }): React
       <HelperPermissions view={view} run={run} />
       <PasswordPermissions view={view} run={run} />
       {u.message ? <p className={u.error ? "text-danger" : "text-success"}>{u.message}</p> : null}
+    </div>
+  );
+}
+
+/**
+ * DeskVNC carries DeskVNC Support and keeps the installed copies at its
+ * version. Says so, or what is left, with the way to finish it: Set up for a
+ * copy that needs an administrator once, Try again for anything else.
+ */
+function SyncLine({ view, run }: { view: SupportView; run: Run }): ReactNode {
+  const u = view.unattended;
+  const sync = u.supportSync;
+  if (!sync) return null;
+  if (sync.state === "working") {
+    return <p className="text-xs text-secondary">{sync.summary}…</p>;
+  }
+  if (!sync.failed && !sync.needsAdmin) {
+    return <p className="text-xs text-secondary">{sync.summary}</p>;
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-subtle p-3">
+      <p className={sync.failed ? "text-danger" : undefined}>{sync.summary}</p>
+      <div className="flex flex-wrap gap-2">
+        {sync.needsAdmin ? (
+          <button type="button" className="btn-primary" disabled={u.setupBusy} onClick={() => run(() => support.setUp())}>
+            Update it
+          </button>
+        ) : null}
+        <button type="button" className="btn-secondary" onClick={() => run(() => support.syncInstalled())}>
+          Try again
+        </button>
+      </div>
     </div>
   );
 }

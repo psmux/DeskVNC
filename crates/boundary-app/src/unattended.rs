@@ -1028,6 +1028,57 @@ impl Unattended {
         }
     }
 
+    /// What DeskVNC did when it last brought the installed copies up to the
+    /// DeskVNC Support it carries, when it did: "updated with DeskVNC", or
+    /// what is left, with a way to try again. Never a dead end: a copy that
+    /// needs an administrator is what the button above sets up.
+    fn with_deskvnc(&mut self, ui: &mut egui::Ui) {
+        use boundary_provision::sync;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        let Some(report) = boundary_provision::platform::data_dir()
+            .ok()
+            .and_then(|dir| sync::recorded(&dir))
+        else {
+            return;
+        };
+        // Only about this version: a newer copy installed since knows better.
+        if boundary_provision::instance::version_key(&report.version)
+            < boundary_provision::instance::version_key(env!("CARGO_PKG_VERSION"))
+        {
+            return;
+        }
+        // Set up may have done since what was left for an administrator.
+        let left = report.failed() || (report.needs_admin() && self.refresh.is_some());
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if BUSY.load(Ordering::Relaxed) {
+                theme::small(ui, "Updating DeskVNC Support from DeskVNC…");
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+                return;
+            }
+            if left {
+                ui.colored_label(theme::pal(ui.ctx()).danger, report.summary());
+                if report.from.is_file() && ui.small_button("Try again").clicked() {
+                    BUSY.store(true, Ordering::Relaxed);
+                    let from = report.from.clone();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = sync::command(&from, &["--update-installed"]).output();
+                        BUSY.store(false, Ordering::Relaxed);
+                        ctx.request_repaint();
+                    });
+                }
+            } else {
+                theme::small(
+                    ui,
+                    format!("DeskVNC Support {}, updated with DeskVNC", report.version),
+                );
+            }
+        });
+    }
+
     /// What is in place for unattended access, with the one button that
     /// sets up everything missing with one administrator prompt on top.
     fn setup_rows(&mut self, ui: &mut egui::Ui) {
@@ -1048,6 +1099,7 @@ impl Unattended {
                 self.login = crate::login::enabled();
             }
         });
+        self.with_deskvnc(ui);
         ui.add_space(4.0);
         if crate::login::SUPPORTED {
             let label = if cfg!(target_os = "macos") {

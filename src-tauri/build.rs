@@ -216,6 +216,7 @@ fn main() {
             "support_setup_status",
             "support_set_up",
             "support_open_support",
+            "support_sync_installed",
             "support_set_clipboard",
             "support_set_sound",
             "support_share_again",

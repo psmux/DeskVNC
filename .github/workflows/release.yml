@@ -57,11 +57,16 @@ jobs:
 
           **Android**: the phone app is attached as `DeskVNC-Android-<version>.apk`. Download it on the phone and open it to install (Android asks once to allow installs from your browser). The iPhone and iPad app is coming to the App Store.
 
-          **DeskVNC Support** is also attached, for macOS, Windows and Linux,
-          for people who need to receive help. Download it on the computer being
-          supported, press Get a code, and share the code or invitation. On
-          Linux, run `./deskvnc-support --install` once after unpacking to add
-          it to the app menu with its icon.
+          **DeskVNC Support comes inside DeskVNC.** Installing or updating
+          DeskVNC brings it along and keeps any DeskVNC Support already on the
+          computer, its service included, at the same version. There is nothing
+          extra to download if you use DeskVNC.
+
+          **DeskVNC Support** is also attached on its own, for macOS, Windows and
+          Linux, for a computer that only needs to receive help. Download it on
+          the computer being supported, press Get a code, and share the code or
+          invitation. On Linux, run `./deskvnc-support --install` once after
+          unpacking to add it to the app menu with its icon.
 
           Full changes in [CHANGELOG.md](https://github.com/psmux/DeskVNC/blob/main/CHANGELOG.md).
           NOTES
@@ -321,92 +326,10 @@ jobs:
           & $env:SIGNTOOL @signArgs 'src-tauri/binaries/dvv-x86_64-pc-windows-msvc.exe'
           if ($LASTEXITCODE -ne 0) { throw "signtool could not sign dvv.exe" }
 
-      # Tauri notarizes whenever these are set, even to an empty string, so
-      # they reach the bundler only when notarizing: every tag build, and a
-      # hand run unless its notarize input is off.
-      - name: Hand the notary credentials to the bundler
-        if: runner.os == 'macOS' && (github.event_name != 'workflow_dispatch' || inputs.notarize)
-        shell: bash
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          [ -n "${APPLE_ID:-}" ] || exit 0
-          {
-            echo "APPLE_ID=$APPLE_ID"
-            echo "APPLE_PASSWORD=$APPLE_PASSWORD"
-            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
-          } >> "$GITHUB_ENV"
-
-      # tauri-action runs the frontend build via beforeBuildCommand, bundles
-      # for the host platform, and on a tag creates a draft release.
-      #
-      # macOS signing: when APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD
-      # are present, the Tauri bundler imports the .p12 into a throwaway
-      # keychain, signs with hardened runtime and the entitlements named in
-      # tauri.conf.json, then notarizes and staples the .app. Stapling the app
-      # (not just the disk image) is what lets it launch offline after being
-      # dragged to /Applications.
-      #
-      # Secrets are absent on pull requests from forks, which GitHub enforces.
-      # The bundler falls back to an ad-hoc signature there instead of failing,
-      # so contributor PRs still build.
-      #
-      # Windows is signed by the two steps above when the Certum secrets are
-      # set, and Linux is unsigned. The macOS secrets come from
-      # scripts/setup-github-signing-secrets.sh.
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
-        env:
-          # The repository holds two Tauri apps since the phone app arrived.
-          # Name the desktop one, or the CLI may pick mobile/src-tauri.
-          TAURI_APP_PATH: src-tauri
-          TAURI_FRONTEND_PATH: ui
-          DESKVNC_REQUIRE_CLEAN: "1"
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        with:
-          args: --target ${{ matrix.bundle-target }} --config src-tauri/tauri.release.conf.json ${{ env.WINDOWS_SIGN_CONFIG }} -- --locked
-          releaseId: ${{ needs.draft.outputs.id }}
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-          releaseName: DeskVNCViewer ${{ github.ref_name }}
-          releaseBody: |
-            Download the file for your platform below. Checksums and full
-            install notes are in the sections that follow once this draft is
-            edited; see docs/INSTALL.md for the current guidance.
-
-            **macOS** is signed and notarized, so it opens normally.
-            ${{ env.CERTUM_CONFIGURED == 'true' && '**Windows** is signed by Open Source Developer Godwin Josh (Certum). A new certificate may still get one SmartScreen prompt until it builds reputation: choose **More info** then **Run anyway**.' || '**Windows** is unsigned: SmartScreen will say "Windows protected your PC", and you continue with **More info** then **Run anyway**.' }}
-            **Linux** packages are unsigned. There are x64 and ARM64 (Raspberry Pi 4 or 5, 64-bit OS) builds.
-
-            **DeskVNC Support** is also attached, for macOS, Windows and
-            Linux, for people who need to receive help. Download it on the computer being
-            supported, press Get a code, and share the code or invitation.
-
-            Full changes in [CHANGELOG.md](https://github.com/psmux/DeskVNC/blob/main/CHANGELOG.md).
-          releaseDraft: true
-          prerelease: false
-
-      # Resolve every symbol now, the way the dynamic loader does at start,
-      # against this runner's 22.04 libraries. Anything that only a newer
-      # PipeWire or glibc has fails here instead of on someone's desktop.
-      - name: Check the Linux app loads with 22.04 libraries
-        if: runner.os == 'Linux'
-        run: |
-          app=target/${{ matrix.bundle-target }}/release/deskvncviewer
-          if ldd -r "$app" 2>&1 | grep -E "undefined symbol|not found"; then
-            echo "::error::$app needs a library or symbol Ubuntu 22.04 does not have"
-            exit 1
-          fi
-          ldd "$app" | grep -E "pipewire|libc\.so"
-
-      # The bundler signs the viewer from a keychain it creates and destroys
-      # within its own step, so nothing it set up survives to here. The support
-      # app needs the certificate in a keychain of its own, and this runs after
-      # tauri-action precisely so the two never share a search list.
+      # DeskVNC carries DeskVNC Support, so it is built and signed before the
+      # bundler packs the viewer. It needs the certificate in a keychain of its
+      # own, which is removed again before the bundler makes its keychain, so
+      # the two never share a search list.
       - name: Import the Developer ID certificate for the support app
         if: runner.os == 'macOS'
         shell: bash
@@ -461,6 +384,165 @@ jobs:
           BOUNDARY_REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/') && secrets.APPLE_CERTIFICATE != '') && '1' || '0' }}
         run: scripts/build-boundary-macos.sh
 
+      - name: Remove the support app's keychain
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/boundary-signing.keychain-db"
+          [ -e "$KEYCHAIN" ] || exit 0
+          security delete-keychain "$KEYCHAIN"
+          security list-keychains -d user
+
+      # The same app for Windows, signed with the viewer's certificate when
+      # signing is configured, before the bundler packs it into the installers.
+      - name: Build the DeskVNC Support recipient app for Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cargo build --locked --release -p boundary --target x86_64-pc-windows-msvc
+
+      - name: Sign the DeskVNC Support recipient app for Windows
+        if: runner.os == 'Windows' && steps.certum.outcome == 'success'
+        shell: pwsh
+        run: |
+          & $env:SIGNTOOL sign /sha1 $env:CERTUM_THUMBPRINT /tr http://time.certum.pl `
+            /td SHA256 /fd SHA256 /d "DeskVNC Support" `
+            target/x86_64-pc-windows-msvc/release/boundary.exe
+          if ($LASTEXITCODE -ne 0) { throw "signtool could not sign DeskVNC Support" }
+
+      # Every DeskVNC package carries the DeskVNC Support built above, so
+      # installing or updating DeskVNC brings Support along. DeskVNC brings the
+      # installed copies up to it when it starts (crates/boundary-app/src/
+      # update.rs); nothing is downloaded. On Windows it sits beside the app,
+      # in macOS inside the app's Contents/Library, on Linux in the package's
+      # lib folder. The deb also updates the sign in screen service's copy as
+      # it installs, since it runs as root anyway.
+      - name: Build DeskVNC Support for the Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=${{ matrix.bundle-target }}
+          cargo build --locked --release -p boundary --target "$target"
+          mkdir -p src-tauri/binaries
+          cp "target/$target/release/boundary" src-tauri/binaries/deskvnc-support
+
+      - name: Carry DeskVNC Support in the DeskVNC packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          conf="$RUNNER_TEMP/support-bundle.conf.json"
+          case "$RUNNER_OS" in
+            Windows)
+              cp target/x86_64-pc-windows-msvc/release/boundary.exe "src-tauri/binaries/DeskVNC Support.exe"
+              printf '%s' '{"bundle":{"resources":{"binaries/DeskVNC Support.exe":"DeskVNC Support.exe"}}}' > "$conf"
+              ;;
+            Linux)
+              printf '%s' '{"bundle":{"resources":{"binaries/deskvnc-support":"deskvnc-support"},"linux":{"deb":{"postInstallScript":"linux/postinstall.sh"},"rpm":{"postInstallScript":"linux/postinstall.sh"}}}}' > "$conf"
+              ;;
+            macOS)
+              [ -d "dist/DeskVNC Support.app" ] || { echo "::error::DeskVNC Support.app was not built"; exit 1; }
+              printf '%s' '{"bundle":{"macOS":{"files":{"Library/DeskVNC Support.app":"../dist/DeskVNC Support.app"}}}}' > "$conf"
+              ;;
+          esac
+          cat "$conf"
+          echo "SUPPORT_BUNDLE_CONFIG=--config $conf" >> "$GITHUB_ENV"
+
+      # Tauri notarizes whenever these are set, even to an empty string, so
+      # they reach the bundler only when notarizing: every tag build, and a
+      # hand run unless its notarize input is off.
+      - name: Hand the notary credentials to the bundler
+        if: runner.os == 'macOS' && (github.event_name != 'workflow_dispatch' || inputs.notarize)
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          [ -n "${APPLE_ID:-}" ] || exit 0
+          {
+            echo "APPLE_ID=$APPLE_ID"
+            echo "APPLE_PASSWORD=$APPLE_PASSWORD"
+            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+          } >> "$GITHUB_ENV"
+
+      # tauri-action runs the frontend build via beforeBuildCommand, bundles
+      # for the host platform, and on a tag creates a draft release.
+      #
+      # macOS signing: when APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD
+      # are present, the Tauri bundler imports the .p12 into a throwaway
+      # keychain, signs with hardened runtime and the entitlements named in
+      # tauri.conf.json, then notarizes and staples the .app. Stapling the app
+      # (not just the disk image) is what lets it launch offline after being
+      # dragged to /Applications.
+      #
+      # Secrets are absent on pull requests from forks, which GitHub enforces.
+      # The bundler falls back to an ad-hoc signature there instead of failing,
+      # so contributor PRs still build.
+      #
+      # Windows is signed by the two steps above when the Certum secrets are
+      # set, and Linux is unsigned. The macOS secrets come from
+      # scripts/setup-github-signing-secrets.sh.
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        env:
+          # The repository holds two Tauri apps since the phone app arrived.
+          # Name the desktop one, or the CLI may pick mobile/src-tauri.
+          TAURI_APP_PATH: src-tauri
+          TAURI_FRONTEND_PATH: ui
+          DESKVNC_REQUIRE_CLEAN: "1"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        with:
+          args: --target ${{ matrix.bundle-target }} --config src-tauri/tauri.release.conf.json ${{ env.WINDOWS_SIGN_CONFIG }} ${{ env.SUPPORT_BUNDLE_CONFIG }} -- --locked
+          releaseId: ${{ needs.draft.outputs.id }}
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: DeskVNCViewer ${{ github.ref_name }}
+          releaseBody: |
+            Download the file for your platform below. Checksums and full
+            install notes are in the sections that follow once this draft is
+            edited; see docs/INSTALL.md for the current guidance.
+
+            **macOS** is signed and notarized, so it opens normally.
+            ${{ env.CERTUM_CONFIGURED == 'true' && '**Windows** is signed by Open Source Developer Godwin Josh (Certum). A new certificate may still get one SmartScreen prompt until it builds reputation: choose **More info** then **Run anyway**.' || '**Windows** is unsigned: SmartScreen will say "Windows protected your PC", and you continue with **More info** then **Run anyway**.' }}
+            **Linux** packages are unsigned. There are x64 and ARM64 (Raspberry Pi 4 or 5, 64-bit OS) builds.
+
+            **DeskVNC Support comes inside DeskVNC.** Installing or updating
+            DeskVNC brings it along and keeps any DeskVNC Support already on the
+            computer, its service included, at the same version. There is
+            nothing extra to download if you use DeskVNC.
+
+            **DeskVNC Support** is also attached on its own, for macOS, Windows
+            and Linux, for a computer that only needs to receive help. Download
+            it on the computer being supported, press Get a code, and share the
+            code or invitation.
+
+            Full changes in [CHANGELOG.md](https://github.com/psmux/DeskVNC/blob/main/CHANGELOG.md).
+          releaseDraft: true
+          prerelease: false
+
+      # Resolve every symbol now, the way the dynamic loader does at start,
+      # against this runner's 22.04 libraries. Anything that only a newer
+      # PipeWire or glibc has fails here instead of on someone's desktop.
+      - name: Check the Linux app loads with 22.04 libraries
+        if: runner.os == 'Linux'
+        run: |
+          app=target/${{ matrix.bundle-target }}/release/deskvncviewer
+          if ldd -r "$app" 2>&1 | grep -E "undefined symbol|not found"; then
+            echo "::error::$app needs a library or symbol Ubuntu 22.04 does not have"
+            exit 1
+          fi
+          ldd "$app" | grep -E "pipewire|libc\.so"
+          # The deb carries DeskVNC Support and the script that updates the
+          # sign in screen service's copy.
+          deb=$(ls target/${{ matrix.bundle-target }}/release/bundle/deb/*.deb | head -1)
+          dpkg-deb -c "$deb" | grep -E 'usr/lib/[^/]+/deskvnc-support$' \
+            || { echo "::error::the deb does not carry DeskVNC Support"; exit 1; }
+          dpkg-deb -I "$deb" postinst | grep -q deskvnc-support-login \
+            || { echo "::error::the deb has no script to update the service"; exit 1; }
+          ls -la target/${{ matrix.bundle-target }}/release/bundle/deb/*.deb target/${{ matrix.bundle-target }}/release/bundle/appimage/*.AppImage
+
       - name: Package the DeskVNC Support recipient app
         if: runner.os == 'macOS'
         shell: bash
@@ -490,22 +572,6 @@ jobs:
           path: |
             DeskVNC-Support-macOS.zip
             SHA256SUMS-DeskVNC-Support-macOS.txt
-
-      # The same app for Windows, signed with the viewer's certificate when
-      # signing is configured. The zip carries the checksum beside it.
-      - name: Build the DeskVNC Support recipient app for Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        run: cargo build --locked --release -p boundary --target x86_64-pc-windows-msvc
-
-      - name: Sign the DeskVNC Support recipient app for Windows
-        if: runner.os == 'Windows' && steps.certum.outcome == 'success'
-        shell: pwsh
-        run: |
-          & $env:SIGNTOOL sign /sha1 $env:CERTUM_THUMBPRINT /tr http://time.certum.pl `
-            /td SHA256 /fd SHA256 /d "DeskVNC Support" `
-            target/x86_64-pc-windows-msvc/release/boundary.exe
-          if ($LASTEXITCODE -ne 0) { throw "signtool could not sign DeskVNC Support" }
 
       - name: Package the DeskVNC Support recipient app for Windows
         if: runner.os == 'Windows'
@@ -548,6 +614,15 @@ jobs:
           lipo "$APP/Contents/MacOS/dvv" -verify_arch arm64
           lipo "$APP/Contents/MacOS/dvv" -verify_arch x86_64
           codesign --verify --strict "$APP/Contents/MacOS/dvv"
+          # The DeskVNC Support it carries keeps its own signature and
+          # entitlements, so macOS treats it as DeskVNC Support.
+          SUPPORT="$APP/Contents/Library/DeskVNC Support.app"
+          [ -x "$SUPPORT/Contents/MacOS/boundary" ] || { echo "DeskVNC Support missing from the release app"; exit 1; }
+          "$SUPPORT/Contents/MacOS/boundary" --version
+          codesign --verify --strict "$SUPPORT"
+          codesign -dv "$SUPPORT" 2>&1 | grep -E '^Identifier|^TeamIdentifier|^Authority' || true
+          codesign -d --entitlements - "$SUPPORT" 2>/dev/null | head -30 || true
+          du -sh "$SUPPORT" "$APP"
           echo "== signature =="
           codesign -dvv "$APP" 2>&1 | grep -E '^Authority|^TeamIdentifier' || true
 
@@ -663,7 +738,11 @@ jobs:
           }
           $apps = @(Get-ChildItem -Recurse $inside -Filter deskvncviewer.exe)
           if ($apps.Count -lt 2) { Write-Host "::error::the app exe was not found inside both installers"; exit 1 }
-          $files = @(Get-ChildItem dist/*.exe, dist/*.msi) + $apps +
+          # The DeskVNC Support each installer carries: the service only takes
+          # an update signed by the publisher that signed it.
+          $carried = @(Get-ChildItem -Recurse $inside -Filter 'DeskVNC Support.exe')
+          if ($carried.Count -lt 2) { Write-Host "::error::DeskVNC Support was not found inside both installers"; exit 1 }
+          $files = @(Get-ChildItem dist/*.exe, dist/*.msi) + $apps + $carried +
                    @(Get-Item src-tauri/binaries/dvv-x86_64-pc-windows-msvc.exe,
                               target/x86_64-pc-windows-msvc/release/boundary.exe)
           $bad = 0

@@ -10,8 +10,40 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* DeskVNC Support now comes inside DeskVNC. Every DeskVNC package carries the
+  matching DeskVNC Support (beside the app on Windows, inside the app on
+  macOS, in the package's lib folder on Linux), so nobody has to find,
+  download and update it on their own. When DeskVNC starts, the first time
+  after its installer too, it brings every DeskVNC Support already on the
+  computer up to that version: the person's own copies directly, and the
+  copy that runs now is replaced by the updated one, so there is still only
+  one. Nothing is downloaded: the newer program is the one inside DeskVNC,
+  and no copy is ever taken back to an older version.
+* Windows: the DeskVNC Support service updates itself when DeskVNC asks, with
+  no UAC prompt. It copies the new program next to itself under Program
+  Files, checks there that Windows trusts its signature, that the same
+  publisher signed it and the service, and that it is newer, then puts it in
+  place and restarts. An unsigned build, or a service from before this, is
+  updated with one administrator prompt instead, from Get help's Update it
+  button.
+* Linux: installing or updating the DeskVNC deb or rpm also updates the sign in
+  screen service's copy of DeskVNC Support, since the package installs as
+  root anyway.
+* Get help and DeskVNC Support's Permissions page say "DeskVNC Support X,
+  updated with DeskVNC", or what is left with a button to finish it. With no
+  DeskVNC Support installed, Get help uses the copy DeskVNC carries for
+  everything Support does, and offers the one click Set up for the service.
+
 ### Changed
 
+* The release notes no longer ask DeskVNC users to download DeskVNC Support
+  separately. It is still attached on its own for computers that only need
+  to receive help.
+* macOS: the login window copy and, on Linux from the AppImage, the sign in
+  screen service still need an administrator password once per update,
+  asked for by Get help's Update it button. Those copies are owned by root.
 * Windows: a helper allowed every window now reaches every window on that
   computer, as the person there does. With DeskVNC Support's service set up,
   all of the helper's clicks and keys go through the service's copy that

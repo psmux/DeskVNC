@@ -494,6 +494,11 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
     let mut tray: Option<u32> = None;
     // The person's data folder, where `boundary_provision` keeps it.
     let dir = std::path::PathBuf::from(&owner).join("Boundary");
+    // Update requests answered already, so each is acted on once.
+    let mut handled: Vec<String> = Vec::new();
+    // When this service started, taken now: a request made before it was
+    // the service before it to answer.
+    crate::update::started();
     while !stop.load(Ordering::Relaxed) {
         let console = system::console();
         let seen = console.as_ref().map(|c| (c.session, c.signed_in, c.locked));
@@ -560,6 +565,18 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
         keep(&mut secure, wanted, || {
             system::spawn_in_session(wanted?, &exe, "--secure-desktop", &[]).ok()
         });
+        // DeskVNC carries a newer DeskVNC Support and asks this service to
+        // take it (update.rs). Once it is in place, a process of its own
+        // restarts the service, which stops this loop.
+        if crate::update::serve(&dir, &mut handled)
+            && let Err(error) = crate::update::spawn_restart()
+        {
+            crate::journal::note(
+                &dir,
+                "sign-in-screen.log",
+                &format!("could not restart the service after updating it: {error:#}"),
+            );
+        }
         // A sign in, a sign out, a lock or an unlock wakes this at once.
         system::wait_for_change(Duration::from_secs(1));
     }
@@ -686,7 +703,29 @@ pub fn refresh() -> Option<Refresh> {
         (std::fs::read(&this).ok() != std::fs::read(&installed).ok())
             .then_some(Refresh::Update { running })
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    // The service runs its own copy under /usr/local, which only root can
+    // replace: an older one is updated with one administrator password.
+    #[cfg(target_os = "linux")]
+    {
+        let installed = std::path::Path::new(crate::service::PROGRAM);
+        if !enabled() || !installed.is_file() {
+            return None;
+        }
+        let this = std::env::current_exe().ok()?;
+        if this.canonicalize().ok() == installed.canonicalize().ok() {
+            return None;
+        }
+        let running = boundary_provision::instance::support_version(installed);
+        let key = boundary_provision::instance::version_key;
+        if running
+            .as_deref()
+            .is_some_and(|v| key(v) >= key(env!("CARGO_PKG_VERSION")))
+        {
+            return None;
+        }
+        Some(Refresh::Update { running })
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     return None;
 }
 
@@ -1282,6 +1321,45 @@ mod imp {
             }
         }
     }
+    /// Put `staged`, a program in the same folder, in the place of the
+    /// copy the service runs. The running copy is moved aside, as Windows
+    /// lets a running program be renamed, and put back if the new one cannot
+    /// take its place.
+    pub fn replace_installed(staged: &std::path::Path) -> Result<()> {
+        let target = installed()?;
+        ensure!(
+            staged.parent() == target.parent(),
+            "The new copy must be beside the old one"
+        );
+        remove_set_aside(&target);
+        let aside = set_aside_name(&target, std::process::id());
+        let _ = std::fs::remove_file(&aside);
+        std::fs::rename(&target, &aside).context("Cannot move the running copy aside")?;
+        if let Err(error) = std::fs::rename(staged, &target) {
+            let _ = std::fs::rename(&aside, &target);
+            return Err(error).context("Cannot put the new copy in place");
+        }
+        Ok(())
+    }
+    /// Stop the service and start it again, from a process of its own
+    /// that the service started, so the new program runs.
+    pub fn restart_service() -> Result<()> {
+        let _ = sc(&format!("stop {SERVICE}"));
+        let stopped =
+            boundary_provision::instance::wait_for(std::time::Duration::from_secs(40), || {
+                Command::new("sc.exe")
+                    .args(["query", SERVICE])
+                    .creation_flags(NO_WINDOW)
+                    .output()
+                    .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("STOPPED"))
+            });
+        ensure!(stopped, "The service did not stop");
+        ensure!(
+            sc(&format!("start {SERVICE}"))?,
+            "The service did not start again"
+        );
+        Ok(())
+    }
     pub fn uninstall() -> Result<()> {
         let _ = sc(&format!("stop {SERVICE}"));
         ensure!(
@@ -1298,6 +1376,8 @@ mod imp {
             );
             let _ = std::fs::remove_file(&target);
             remove_set_aside(&target);
+            // Where the service checks a new copy before it takes it.
+            let _ = std::fs::remove_dir_all(target.with_file_name("update"));
             let _ = target.parent().map(std::fs::remove_dir);
         }
         Ok(())
@@ -1305,7 +1385,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{install, setup as elevated_setup, uninstall};
+pub use imp::{install, replace_installed, restart_service, setup as elevated_setup, uninstall};
 
 /// Where the service runs from: the copy under Program Files.
 #[cfg(windows)]

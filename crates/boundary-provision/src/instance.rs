@@ -172,10 +172,31 @@ pub fn alive(copy: &Copy) -> bool {
     };
     sys.process(sysinfo::Pid::from_u32(copy.pid))
         .is_some_and(|p| match p.exe() {
-            Some(exe) => crate::autostart::same_path(exe, &copy.exe),
+            Some(exe) => crate::autostart::same_path(exe, &copy.exe) || replaced(exe, &copy.exe),
             // Not readable: the name is the best there is.
             None => copy.exe.file_name().is_some_and(|name| p.name() == name),
         })
+}
+
+/// Whether a process running `now` runs the program that was at `was`
+/// before an update put a new one there: on Windows the running program is
+/// moved aside to `<name>.old-<pid>.exe` beside it, and on Linux it was
+/// renamed over, so the kernel names it `<path> (deleted)`. Without this
+/// the copy still running the old program looked gone, and the new one
+/// waited for it instead of taking over.
+pub fn replaced(now: &Path, was: &Path) -> bool {
+    let now_text = now.to_string_lossy();
+    if let Some(path) = now_text.strip_suffix(" (deleted)") {
+        return crate::autostart::same_path(Path::new(path), was);
+    }
+    let (Some(stem), Some(name), true) = (
+        was.file_stem().map(|s| s.to_string_lossy().to_lowercase()),
+        now.file_name().map(|s| s.to_string_lossy().to_lowercase()),
+        now.parent().zip(was.parent()).is_some_and(|(a, b)| a == b),
+    ) else {
+        return false;
+    };
+    name.starts_with(&format!("{stem}.old-")) && name.ends_with(".exe")
 }
 
 /// End the process `pid` at once. `false` when it could not be.
@@ -480,6 +501,29 @@ mod tests {
             .map(|b| if *b == b'D' { b'X' } else { *b })
             .collect();
         assert_eq!(version_in(&other), None);
+    }
+
+    #[test]
+    fn a_copy_still_running_the_program_an_update_replaced_is_known() {
+        let was = Path::new(r"C:\Program Files\DeskVNC Support\DeskVNC Support.exe");
+        assert!(replaced(
+            Path::new(r"C:\Program Files\DeskVNC Support\DeskVNC Support.old-4896.exe"),
+            was
+        ));
+        assert!(!replaced(
+            Path::new(r"C:\Users\someone\Downloads\DeskVNC Support.old-4896.exe"),
+            was
+        ));
+        assert!(!replaced(
+            Path::new(r"C:\Program Files\DeskVNC Support\other.exe"),
+            was
+        ));
+        let linux = Path::new("/home/someone/.local/share/deskvnc-support/deskvnc-support");
+        assert!(replaced(
+            Path::new("/home/someone/.local/share/deskvnc-support/deskvnc-support (deleted)"),
+            linux
+        ));
+        assert!(!replaced(linux, linux));
     }
 
     #[test]

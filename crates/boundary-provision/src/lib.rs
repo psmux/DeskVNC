@@ -7,6 +7,7 @@ pub mod instance;
 pub mod network;
 pub mod platform;
 mod process;
+pub mod sync;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
