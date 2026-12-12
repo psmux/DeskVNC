@@ -237,7 +237,7 @@ fn input_probe(args: &[String]) -> Result<()> {
         let (x, y) = text.split_once(',').context("X,Y")?;
         Ok((x.parse()?, y.parse()?))
     };
-    let mut send = |input: Input| -> Result<Duration> {
+    let send = |desktop: &mut Box<dyn boundary_session::Desktop>, input: Input| -> Result<Duration> {
         let start = std::time::Instant::now();
         let done = desktop.input(input.clone());
         let took = start.elapsed();
@@ -251,39 +251,53 @@ fn input_probe(args: &[String]) -> Result<()> {
         match what {
             "move" => {
                 let (x, y) = point(rest)?;
-                send(Input::Move { x, y })?;
+                send(&mut desktop, Input::Move { x, y })?;
             }
             "click" => {
                 let (x, y) = point(rest)?;
-                let mut took = send(Input::Move { x, y })?;
-                took += send(Input::Button {
+                let mut took = send(&mut desktop, Input::Move { x, y })?;
+                took += send(&mut desktop, Input::Button {
                     button: Button::Left,
                     down: true,
                 })?;
-                took += send(Input::Button {
+                took += send(&mut desktop, Input::Button {
                     button: Button::Left,
                     down: false,
                 })?;
                 println!("click {rest} in {} us", took.as_micros());
             }
             "text" => {
-                let took = send(Input::Text(rest.into()))?;
+                let took = send(&mut desktop, Input::Text(rest.into()))?;
                 println!("text {rest:?} in {} us", took.as_micros());
             }
             "key" => {
                 let key = key(rest)?;
-                send(Input::Key { key, down: true })?;
+                send(&mut desktop, Input::Key { key, down: true })?;
                 if !matches!(key, Key::Control | Key::Alt | Key::Shift) {
-                    send(Input::Key { key, down: false })?;
+                    send(&mut desktop, Input::Key { key, down: false })?;
                 }
             }
             "up" => {
-                send(Input::Key {
+                send(&mut desktop, Input::Key {
                     key: key(rest)?,
                     down: false,
                 })?;
             }
             "wait" => std::thread::sleep(Duration::from_millis(rest.parse()?)),
+            // What a helper would see now, as a PNG.
+            "shot" => {
+                let mut frame = desktop.capture()?;
+                for _ in 0..20 {
+                    match desktop.capture_changed()? {
+                        Some(f) => frame = f,
+                        None => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                }
+                image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
+                    .context("picture size")?
+                    .save(rest)?;
+                println!("shot {rest} {}x{}", frame.width, frame.height);
+            }
             "moves" | "keys" => {
                 let n: u32 = rest.parse()?;
                 let mut all = Vec::with_capacity(n as usize);
@@ -297,7 +311,7 @@ fn input_probe(args: &[String]) -> Result<()> {
                             down: i % 2 == 0,
                         }
                     };
-                    all.push(send(input)?);
+                    all.push(send(&mut desktop, input)?);
                 }
                 all.sort();
                 let total: Duration = all.iter().sum();
@@ -312,6 +326,6 @@ fn input_probe(args: &[String]) -> Result<()> {
             other => bail!("unknown step {other}"),
         }
     }
-    send(Input::Release)?;
+    send(&mut desktop, Input::Release)?;
     Ok(())
 }
