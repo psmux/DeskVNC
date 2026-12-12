@@ -22,6 +22,7 @@ mod setup;
 mod theme;
 mod tray;
 mod unattended;
+mod update;
 mod wake;
 
 use boundary_session::{
@@ -299,6 +300,18 @@ fn other_mode(args: &[String]) -> Option<i32> {
             .map_err(Into::into)
     } else if args.iter().any(|a| a == "--set-up") {
         cli::set_up()
+    } else if args.iter().any(|a| a == "--update-installed") {
+        // DeskVNC runs the copy it carries with this when it starts.
+        update::update_installed()
+            .and_then(|report| Ok(serde_json::to_string(&report)?))
+            .map(|json| println!("{json}"))
+    } else if cfg!(windows) && args.iter().any(|a| a == "--restart-service") {
+        // Started by the service once it put a newer copy in place.
+        #[cfg(windows)]
+        let result = login::restart_service();
+        #[cfg(not(windows))]
+        let result = Ok(());
+        result
     } else if args.iter().any(|a| a == "--uninstall-service") {
         #[cfg(windows)]
         let result = login::uninstall();

@@ -425,6 +425,13 @@ fn signer(program: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
     names
 }
 
+/// Who signed `program`, as [`signer`] reads it: the subject and issuer of
+/// the certificate of a signature Windows trusts, or `None`. The service
+/// takes an update of itself only from a program signed by the same.
+pub fn signer_of(program: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    signer(program)
+}
+
 /// Programs found to be signed by whoever signed this one.
 static SIGNED: std::sync::Mutex<Vec<(PathBuf, u64, std::time::SystemTime)>> =
     std::sync::Mutex::new(Vec::new());

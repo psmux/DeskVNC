@@ -31,6 +31,8 @@ pub const ROLES: &[&str] = &[
     "--login-screen-status",
     "--status-json",
     "--set-up",
+    "--update-installed",
+    "--restart-service",
 ];
 /// How long a copy asked to quit gets before it is ended.
 const QUIT_GRACE: Duration = Duration::from_secs(6);

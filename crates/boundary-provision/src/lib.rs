@@ -6,6 +6,7 @@ pub mod handover;
 pub mod instance;
 pub mod network;
 pub mod platform;
+pub mod sync;
 mod process;
 
 use anyhow::{Context, Result, bail, ensure};
