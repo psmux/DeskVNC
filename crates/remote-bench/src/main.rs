@@ -286,17 +286,26 @@ fn input_probe(args: &[String]) -> Result<()> {
             "wait" => std::thread::sleep(Duration::from_millis(rest.parse()?)),
             // What a helper would see now, as a PNG.
             "shot" => {
-                let mut frame = desktop.capture()?;
+                // Captures for a second, which is also how a host learns
+                // that the secure desktop has the input.
+                let mut frame = None;
                 for _ in 0..20 {
-                    match desktop.capture_changed()? {
-                        Some(f) => frame = f,
-                        None => std::thread::sleep(Duration::from_millis(50)),
+                    match desktop.capture_changed() {
+                        Ok(Some(f)) => frame = Some(f),
+                        Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                        Err(error) => println!("capture: {error:#}"),
                     }
                 }
-                image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
-                    .context("picture size")?
-                    .save(rest)?;
-                println!("shot {rest} {}x{}", frame.width, frame.height);
+                println!("desktop kind {:?}", desktop.desktop_kind());
+                match frame {
+                    Some(frame) if !rest.is_empty() => {
+                        image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
+                            .context("picture size")?
+                            .save(rest)?;
+                        println!("shot {rest} {}x{}", frame.width, frame.height);
+                    }
+                    _ => println!("no new picture"),
+                }
             }
             "moves" | "keys" => {
                 let n: u32 = rest.parse()?;

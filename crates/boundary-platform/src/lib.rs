@@ -716,6 +716,10 @@ impl Capturer {
                 .map_or(route::Link::Absent, |l| l.state()),
         };
         let way = route::route(facts, secure::input_blocked);
+        // Letting go of what this process holds down is never refused.
+        if matches!(way, route::Way::Refused(_)) && matches!(input, Input::Release) {
+            return None;
+        }
         self.deliver(way, input)
     }
     #[cfg(windows)]
