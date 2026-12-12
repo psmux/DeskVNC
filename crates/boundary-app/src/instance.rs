@@ -260,6 +260,10 @@ pub fn is_support(exe: &Path) -> bool {
         name.as_str(),
         "deskvnc support.exe" | "deskvnc-support" | "deskvnc-support.appimage"
     ) || (name == "boundary" && path.contains("DeskVNC Support.app/Contents/MacOS/"))
+        // A copy still running the program an update moved aside (Windows)
+        // or renamed over (Linux).
+        || (name.starts_with("deskvnc support.old-") && name.ends_with(".exe"))
+        || name == "deskvnc-support (deleted)"
 }
 
 #[cfg(test)]
@@ -278,6 +282,10 @@ mod tests {
             "/home/someone/.local/share/deskvnc-support/deskvnc-support"
         )));
         assert!(!is_support(Path::new("/usr/local/bin/boundary")));
+        // Still running after an update moved its program aside.
+        assert!(is_support(Path::new(
+            r"C:\Program Files\DeskVNC Support\DeskVNC Support.old-4896.exe"
+        )));
         assert!(!is_support(Path::new(
             r"C:\Program Files\DeskVNCViewer\deskvncviewer.exe"
         )));
