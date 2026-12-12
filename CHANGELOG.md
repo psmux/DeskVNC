@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.3] (2026-12-12)
+
 ### Fixed
 
 * Windows: updating DeskVNC Support with Set up failed with "Windows did
