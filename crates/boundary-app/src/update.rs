@@ -494,11 +494,17 @@ fn take(from: &Path) -> Result<String> {
 /// whoever signed this service, and newer.
 #[cfg(windows)]
 pub fn check(staged: &Path) -> Result<String> {
+    check_against(&std::env::current_exe()?, staged)
+}
+
+/// [`check`] for the service program `own`.
+#[cfg(windows)]
+fn check_against(own: &Path, staged: &Path) -> Result<String> {
     use boundary_platform::secure::signer_of;
-    let own = std::env::current_exe()?;
-    let own = signer_of(&own).context("This service is not signed, so it does not update itself")?;
-    let theirs = signer_of(staged)
-        .context("The new DeskVNC Support has no signature Windows trusts, so the service refused it")?;
+    let own = signer_of(own).context("This service is not signed, so it does not update itself")?;
+    let theirs = signer_of(staged).context(
+        "The new DeskVNC Support has no signature Windows trusts, so the service refused it",
+    )?;
     anyhow::ensure!(
         own == theirs,
         "The new DeskVNC Support is signed by another publisher than the service, so the service refused it"
@@ -542,6 +548,52 @@ mod tests {
         assert!(compare(Some("0.0.1")).is_lt());
         assert!(compare(Some(VERSION)).is_eq());
         assert!(compare(Some("999.0.0")).is_gt());
+    }
+
+    /// The service's rule, with Windows' own signed programs standing in:
+    /// no signature, or another publisher's, is refused, and a program
+    /// signed by the same publisher still has to be a newer DeskVNC Support.
+    #[cfg(windows)]
+    #[test]
+    fn the_service_takes_only_a_newer_copy_from_its_own_publisher() {
+        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let microsoft: Vec<PathBuf> = ["explorer.exe", r"System32\notepad.exe", r"System32\ntoskrnl.exe"]
+            .iter()
+            .map(|p| Path::new(&windows).join(p))
+            .filter(|p| boundary_platform::secure::signer_of(p).is_some())
+            .collect();
+        let unsigned = std::env::current_exe().unwrap();
+        // A service that is not signed takes nothing.
+        let error = check_against(&unsigned, &unsigned).unwrap_err().to_string();
+        assert!(error.contains("not signed"), "{error}");
+        let Some(own) = microsoft.first() else {
+            eprintln!("no program signed in its file here; skipping the rest");
+            return;
+        };
+        // An unsigned candidate is refused.
+        let error = check_against(own, &unsigned).unwrap_err().to_string();
+        assert!(error.contains("no signature"), "{error}");
+        // A released DeskVNC Support, signed by its publisher, when one is
+        // given: itself is the same publisher but not newer, and Windows'
+        // own programs are another publisher.
+        if let Some(released) = std::env::var_os("DESKVNC_SIGNED_SUPPORT") {
+            let released = PathBuf::from(released);
+            assert!(boundary_platform::secure::signer_of(&released).is_some());
+            let error = check_against(&released, &released).unwrap_err().to_string();
+            assert!(error.contains("not newer"), "{error}");
+            let error = check_against(&released, own).unwrap_err().to_string();
+            assert!(error.contains("another publisher"), "{error}");
+            eprintln!("checked against {}", released.display());
+        }
+        // The same publisher, but not DeskVNC Support: no version.
+        if let Some(other) = microsoft.get(1) {
+            let error = check_against(own, other).unwrap_err().to_string();
+            assert!(
+                error.contains("does not say which version")
+                    || error.contains("another publisher"),
+                "{error}"
+            );
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
