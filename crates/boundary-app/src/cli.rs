@@ -147,8 +147,7 @@ fn take_over_from_older() {
         return;
     };
     if instance::version_key(&new) > instance::version_key(&running.version) {
-        let _ = std::process::Command::new(&installed)
-            .arg("--background")
-            .spawn();
+        // Without this run's pipes: DeskVNC waits for them to close.
+        let _ = boundary_provision::sync::launch(&installed, &["--background"], true);
     }
 }

@@ -261,7 +261,7 @@ pub fn launch(exe: &Path, args: &[&str], quiet: bool) -> std::io::Result<()> {
         if !args.is_empty() {
             open.arg("--args").args(args);
         }
-        return open.spawn().map(|_| ());
+        return detached(&mut open).spawn().map(|_| ());
     }
     let _ = quiet;
     let mut command = std::process::Command::new(exe);
@@ -269,7 +269,19 @@ pub fn launch(exe: &Path, args: &[&str], quiet: bool) -> std::io::Result<()> {
     for var in APPIMAGE_VARS {
         command.env_remove(var);
     }
-    command.spawn().map(|_| ())
+    detached(&mut command).spawn().map(|_| ())
+}
+
+/// `command` with none of this process's input and output. An app started
+/// from `--update-installed` runs on long after it; holding the pipes
+/// DeskVNC reads that run's answer from, it kept DeskVNC waiting for as long
+/// as the app ran.
+pub fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
 }
 
 #[cfg(test)]

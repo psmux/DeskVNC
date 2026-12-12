@@ -531,10 +531,9 @@ pub fn spawn_restart() -> Result<()> {
     const BREAKAWAY: u32 = 0x0100_0000;
     let exe = crate::login::installed_path()?;
     let start = |flags| {
-        std::process::Command::new(&exe)
-            .arg("--restart-service")
-            .creation_flags(flags)
-            .spawn()
+        let mut command = std::process::Command::new(&exe);
+        command.arg("--restart-service").creation_flags(flags);
+        sync::detached(&mut command).spawn()
     };
     start(NO_WINDOW | NEW_GROUP | BREAKAWAY)
         .or_else(|_| start(NO_WINDOW | NEW_GROUP))
