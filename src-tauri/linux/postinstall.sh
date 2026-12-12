@@ -15,6 +15,12 @@ unit=deskvnc-support-login.service
 
 [ -x "$bundled" ] || exit 0
 [ -f "$service" ] || exit 0
+# Root runs and replaces these, so only root's own plain files: never a link,
+# never one anybody else owns or could have put there.
+for f in "$bundled" "$service" "$(dirname "$service")"; do
+    [ -L "$f" ] && exit 0
+    [ "$(stat -c %u "$f" 2>/dev/null)" = 0 ] || exit 0
+done
 
 # "DeskVNC Support 0.38.0" -> "0.38.0"
 new=$("$bundled" --version 2>/dev/null | awk '{print $NF}')

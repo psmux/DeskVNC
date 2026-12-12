@@ -1376,6 +1376,8 @@ mod imp {
             );
             let _ = std::fs::remove_file(&target);
             remove_set_aside(&target);
+            // Where the service checks a new copy before it takes it.
+            let _ = std::fs::remove_dir_all(target.with_file_name("update"));
             let _ = target.parent().map(std::fs::remove_dir);
         }
         Ok(())

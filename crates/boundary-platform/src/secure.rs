@@ -432,6 +432,72 @@ pub fn signer_of(program: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
     signer(program)
 }
 
+/// Make `dir` a plain folder that only SYSTEM and the Administrators group
+/// can open, with nothing left in it. The service copies a program a person
+/// pointed it at here before checking it: anywhere a person could read, a
+/// copy of a file only SYSTEM may read would be theirs to read until the
+/// check refused it. The permissions are set again every time, and a link,
+/// junction or mount point in its place is refused.
+pub fn admin_only_folder(dir: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => ensure!(
+            meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "{} is not a plain folder",
+            dir.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(dir).with_context(|| format!("Cannot make {}", dir.display()))?
+        }
+        Err(error) => return Err(error.into()),
+    }
+    // Full control for SYSTEM and Administrators, inherited by what is made
+    // inside, and nothing inherited from Program Files.
+    let sddl = wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: a NUL terminated string and a valid out pointer; the
+    // descriptor is freed below.
+    ensure!(
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        } != 0,
+        "Cannot make the folder's permissions: {}",
+        std::io::Error::last_os_error()
+    );
+    let path = wide(&dir.to_string_lossy());
+    // SAFETY: both pointers are valid for the call.
+    let set = unsafe {
+        SetFileSecurityW(
+            path.as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor,
+        )
+    } != 0;
+    let error = std::io::Error::last_os_error();
+    // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+    unsafe {
+        LocalFree(descriptor);
+    }
+    ensure!(
+        set,
+        "Cannot keep {} to administrators: {error}",
+        dir.display()
+    );
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let _ = std::fs::remove_file(entry.path());
+    }
+    Ok(())
+}
+
 /// Programs found to be signed by whoever signed this one.
 static SIGNED: std::sync::Mutex<Vec<(PathBuf, u64, std::time::SystemTime)>> =
     std::sync::Mutex::new(Vec::new());

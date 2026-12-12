@@ -477,24 +477,48 @@ const LARGEST: u64 = 512 * 1024 * 1024;
 /// Copy `from` beside the service, check it, and put it in place.
 #[cfg(windows)]
 fn take(from: &Path) -> Result<String> {
+    use boundary_platform::secure::{admin_only_folder, signer_of};
     anyhow::ensure!(from.is_absolute(), "Not a full path");
-    let meta = std::fs::metadata(from).context("No program there")?;
+    // A cheap refusal first: nothing is read from a program that is not
+    // signed by whoever signed this service.
+    let own = signer_of(&std::env::current_exe()?)
+        .context("This service is not signed, so it does not update itself")?;
     anyhow::ensure!(
-        meta.is_file() && meta.len() <= LARGEST,
-        "Not a program DeskVNC Support would take"
+        signer_of(from).as_ref() == Some(&own),
+        "The new DeskVNC Support is not signed by the publisher that signed the service, so the service refused it"
     );
+    // Read as the person could not trick SYSTEM into: from the root of the
+    // drive, never through a link, a junction or a mount point, and only a
+    // plain file with one name.
+    let bytes = boundary_session::owned::read_strictly(from, LARGEST).with_context(|| {
+        format!(
+            "The service did not take {}: it reads only a plain file, never through a link",
+            from.display()
+        )
+    })?;
     let target = crate::login::installed_path()?;
-    let staged =
-        target.with_file_name(format!("DeskVNC Support.update-{}.exe", std::process::id()));
+    // Checked where only SYSTEM and administrators can read, so no copy of
+    // anything is ever readable by a person before it passes.
+    let folder = target.with_file_name("update");
+    admin_only_folder(&folder)?;
+    let staged = folder.join(format!("DeskVNC Support.{}.exe", std::process::id()));
+    let result = std::fs::write(&staged, &bytes)
+        .context("Cannot copy the new program for the service")
+        .and_then(|()| check(&staged))
+        .and_then(|version| {
+            // Written again beside the service, where it takes the folder's
+            // permissions, so people can read and run it as before. The same
+            // bytes that passed: nobody else can change them in between.
+            let beside = target
+                .with_file_name(format!("DeskVNC Support.update-{}.exe", std::process::id()));
+            let _ = std::fs::remove_file(&beside);
+            std::fs::write(&beside, &bytes).context("Cannot put the new program beside the service")?;
+            crate::login::replace_installed(&beside).inspect_err(|_| {
+                let _ = std::fs::remove_file(&beside);
+            })?;
+            Ok(version)
+        });
     let _ = std::fs::remove_file(&staged);
-    std::fs::copy(from, &staged).context("Cannot copy the new program beside the service")?;
-    let result = check(&staged).and_then(|version| {
-        crate::login::replace_installed(&staged)?;
-        Ok(version)
-    });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&staged);
-    }
     result
 }
 

@@ -65,6 +65,17 @@ pub fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Folder::open(dir)?.read(name, limit)
 }
 
+/// Read `path` as SYSTEM reads a person's file, whoever runs this: reached
+/// from the root of its drive without following a link, a junction or a
+/// mount point, and only a plain file with one name that belongs to the
+/// owner of its folder, to SYSTEM or to the Administrators group. For a
+/// path a person names to a process with more rights than theirs.
+#[cfg(windows)]
+pub fn read_strictly(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let (dir, name) = split(path)?;
+    Folder::from_root(dir)?.read(name, limit)
+}
+
 fn split(path: &Path) -> io::Result<(&Path, &str)> {
     let name = path.file_name().and_then(|n| n.to_str());
     match (path.parent(), name) {
@@ -782,6 +793,38 @@ mod windows_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         dir
+    }
+
+    /// What the DeskVNC Support service reads when a person names a program
+    /// for it to take: never through a junction, never a file with a second
+    /// name, which could stand for one only SYSTEM may read.
+    #[test]
+    fn a_strict_read_refuses_a_junction_and_a_second_name() {
+        let dir = scratch("strict");
+        let real = dir.join("data");
+        std::fs::write(real.join("program.exe"), b"plain").unwrap();
+        assert_eq!(
+            read_strictly(&real.join("program.exe"), 64).unwrap(),
+            b"plain"
+        );
+        // A junction needs no special right.
+        let junction = dir.join("junction");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&real)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J did not make a junction");
+        assert!(junction.join("program.exe").exists());
+        let error = read_strictly(&junction.join("program.exe"), 64).unwrap_err();
+        assert!(error.to_string().contains("link"), "{error}");
+        // A second name for the same file.
+        std::fs::hard_link(real.join("program.exe"), real.join("other.exe")).unwrap();
+        let error = read_strictly(&real.join("program.exe"), 64).unwrap_err();
+        assert!(error.to_string().contains("another name"), "{error}");
+        let _ = std::fs::remove_dir(&junction);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A symbolic link to a file. Making one needs a right an administrator
