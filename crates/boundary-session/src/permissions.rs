@@ -31,7 +31,8 @@ pub enum Permission {
     Control,
     /// Work at the lock screen, the sign in screen and UAC prompts.
     SecureDesktop,
-    /// Control windows that run as an administrator.
+    /// Control every window: ones that run as an administrator, and
+    /// Windows' own error messages, through the service's SYSTEM copy.
     Elevated,
     /// Let helper tools run commands and copy files, as the signed in person.
     Tools,
@@ -62,7 +63,9 @@ impl Permission {
             Permission::SecureDesktop => {
                 "Work at the lock screen, the sign in screen and permission (UAC) prompts"
             }
-            Permission::Elevated => "Control windows that run as administrator",
+            Permission::Elevated => {
+                "Control every window, including ones that run as administrator"
+            }
             Permission::Tools => "Let helper tools run commands and copy files",
             Permission::Clipboard => "See and set the clipboard (what you copy)",
             Permission::Sound => "Hear this computer's sound",
@@ -79,7 +82,7 @@ impl Permission {
                 "So a helper is not cut off when the screen locks or Windows asks for permission."
             }
             Permission::Elevated => {
-                "Windows keeps other programs away from a window opened with Run as administrator. Allowing this lets a helper type there too."
+                "Windows keeps other programs away from windows opened with Run as administrator and from its own error messages. With this and the service set up, a helper clicks and types everywhere you could."
             }
             Permission::Tools => {
                 "For helper tools, such as DeskVNC's agents, that work outside what the screen shows. Commands run as you."
@@ -245,7 +248,7 @@ impl Permission {
         match self {
             Permission::Control => "control",
             Permission::SecureDesktop => "lock and sign in screens, UAC",
-            Permission::Elevated => "administrator windows",
+            Permission::Elevated => "every window",
             Permission::Tools => "commands and files",
             Permission::Clipboard => "clipboard",
             Permission::Sound => "sound",

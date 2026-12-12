@@ -70,6 +70,8 @@ mod sck;
 #[cfg(windows)]
 pub mod secure;
 #[cfg(any(windows, test))]
+mod route;
+#[cfg(any(windows, test))]
 mod secure_wire;
 #[cfg(windows)]
 pub mod system;
@@ -694,12 +696,30 @@ impl Capturer {
         #[cfg(not(windows))]
         false
     }
-    /// Deliver input through the SYSTEM copy where this process's own would
-    /// be dropped: on the secure desktop, and on the person's own desktop
-    /// while an elevated window has the foreground, which blocks input from
-    /// below for every window. `None` to deliver it here.
+    /// Deliver input through the SYSTEM copy, or say why it cannot be
+    /// delivered at all. `None` to deliver it here. See `route.rs`: with
+    /// every window allowed and the service there, every event goes through
+    /// the SYSTEM copy; otherwise only what this process's own would lose.
     #[cfg(windows)]
     fn secure_input(&mut self, input: &Input) -> Option<Result<()>> {
+        // The SYSTEM copies the service starts type everything themselves.
+        if system::following() {
+            return None;
+        }
+        let facts = route::Facts {
+            away: self.away,
+            secure_allowed: self.secure_allowed,
+            elevated_allowed: self.elevated_allowed,
+            link: self
+                .link
+                .as_ref()
+                .map_or(route::Link::Absent, |l| l.state()),
+        };
+        let way = route::route(facts, secure::input_blocked);
+        self.deliver(way, input)
+    }
+    #[cfg(windows)]
+    fn deliver(&mut self, way: route::Way, input: &Input) -> Option<Result<()>> {
         let refused = |reason: &str| {
             Some(Err(InputUnavailable {
                 trouble: InputTrouble::Other,
@@ -707,53 +727,58 @@ impl Capturer {
             }
             .into()))
         };
-        if self.away && !self.secure_allowed {
-            return refused(
-                "That computer is showing its lock screen or a permission prompt, and its owner has not allowed you to work there",
-            );
-        }
-        if !self.away {
-            // Windows drops input from a program for every window while one
-            // that runs above it, such as one opened with Run as
-            // administrator, has the foreground. Silently, so a helper saw
-            // nothing happen at all. The helper is told why instead, and how
-            // the person there can change it, whenever the input cannot go
-            // through the service's SYSTEM copy.
-            if !secure::input_blocked() {
-                return None;
-            }
-            if !self.elevated_allowed {
-                return refused(ELEVATED_NOT_ALLOWED);
-            }
-            let Some(link) = self.link.as_mut() else {
-                return refused(ELEVATED_NO_SERVICE);
-            };
-            return Some(link.input(input.clone()).map_err(|error| {
-                // The reason is for the helper to act on; the system's own
-                // words go to the log only.
-                eprintln!("input past an elevated window failed: {error:#}");
-                InputUnavailable {
-                    trouble: InputTrouble::Other,
-                    reason: ELEVATED_OLD_SERVICE.into(),
+        match way {
+            route::Way::Direct => None,
+            route::Way::Refused(why) => refused(match why {
+                route::Refusal::SecureNotAllowed => SECURE_NOT_ALLOWED,
+                route::Refusal::SecureNoService => SECURE_NO_SERVICE,
+                route::Refusal::ElevatedNotAllowed => ELEVATED_NOT_ALLOWED,
+                route::Refusal::ElevatedNoService => ELEVATED_NO_SERVICE,
+            }),
+            route::Way::Always => {
+                let display = self.monitor.id().unwrap_or(0);
+                let away = self.away;
+                let link = self.link.as_mut()?;
+                match link.input_always(display, self.secure_allowed, input.clone()) {
+                    Ok(()) => Some(Ok(())),
+                    Err(_) if link.state() == route::Link::Older => {
+                        // An earlier service: as before it.
+                        let facts = route::Facts {
+                            away,
+                            secure_allowed: self.secure_allowed,
+                            elevated_allowed: self.elevated_allowed,
+                            link: route::Link::Older,
+                        };
+                        let way = route::route(facts, secure::input_blocked);
+                        self.deliver(way, input)
+                    }
+                    // The service is not there, or stopped: this process
+                    // types where it can, and says why where it cannot.
+                    Err(_) => match route::after_failure(away, secure::input_blocked) {
+                        Some(_) => None,
+                        None if away => refused(SECURE_OLD_SERVICE),
+                        None => refused(ELEVATED_OLD_SERVICE),
+                    },
                 }
-                .into()
-            }));
-        }
-        let reason = match self.link.as_mut() {
-            Some(link) => match link.input(input.clone()) {
-                Ok(()) => return Some(Ok(())),
-                Err(error) => {
-                    eprintln!("input on the secure desktop failed: {error:#}");
-                    SECURE_OLD_SERVICE.into()
+            }
+            route::Way::Lent => {
+                let away = self.away;
+                let link = self.link.as_mut()?;
+                match link.input(input.clone()) {
+                    Ok(()) => Some(Ok(())),
+                    Err(error) => {
+                        // The reason is for the helper to act on; the
+                        // system's own words go to the log only.
+                        eprintln!("input through the service failed: {error:#}");
+                        refused(if away {
+                            SECURE_OLD_SERVICE
+                        } else {
+                            ELEVATED_OLD_SERVICE
+                        })
+                    }
                 }
-            },
-            None => "Windows is showing its secure desktop, such as a UAC prompt or the lock screen, which only DeskVNC Support's service can type on".into(),
-        };
-        Some(Err(InputUnavailable {
-            trouble: InputTrouble::Other,
-            reason,
+            }
         }
-        .into()))
     }
     /// Hold this capturer to what one helper may do on the secure desktop
     /// and in elevated windows.
@@ -1477,12 +1502,16 @@ mod permissions {
         unsafe { AXIsProcessTrusted() }
     }
 }
-/// Told to a helper whose input meets a window that runs as administrator
-/// it is not allowed to control.
-pub const ELEVATED_NOT_ALLOWED: &str = "A window that runs as administrator is in front on that computer, and its owner has not allowed you to control those. They can allow it in DeskVNC Support, Permissions: Control windows that run as administrator";
+/// Told to a helper whose input meets a window that runs as administrator,
+/// or a system error box, it is not allowed to control.
+pub const ELEVATED_NOT_ALLOWED: &str = "A window that runs as administrator, or a Windows error message, is in front on that computer, and its owner has not allowed you to control those. They can allow it in DeskVNC Support, Permissions: Control every window, including ones that run as administrator";
 /// Told to a helper whose input meets a window that runs as administrator
 /// with no service to type past it.
-pub const ELEVATED_NO_SERVICE: &str = "A window that runs as administrator is in front on that computer, and Windows keeps DeskVNC Support's typing and clicks away from it. The person there can close or answer that window, or allow Control windows that run as administrator on DeskVNC Support's Permissions page, which sets up its service once";
+pub const ELEVATED_NO_SERVICE: &str = "A window that runs as administrator, or a Windows error message, is in front on that computer, and Windows keeps DeskVNC Support's typing and clicks away from it. The person there can close or answer that window, or click Set up everything that is missing on DeskVNC Support's Permissions page, which sets up its service once";
+/// Told to a helper on the secure desktop it may not work on.
+pub const SECURE_NOT_ALLOWED: &str = "That computer is showing its lock screen or a permission prompt, and its owner has not allowed you to work there";
+/// Told to a helper on the secure desktop with no service to type there.
+pub const SECURE_NO_SERVICE: &str = "Windows is showing its secure desktop, such as a UAC prompt or the lock screen, which only DeskVNC Support's service can type on";
 /// Told to a helper whose input meets a window that runs as administrator
 /// while the service there cannot type past it: it is older than the app,
 /// or was never set up.

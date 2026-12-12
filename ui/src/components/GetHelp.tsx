@@ -817,8 +817,8 @@ function SetupRows({ view, run }: { view: SupportView; run: Run }): ReactNode {
             ) : null}
             {windows ? (
               <StateRow
-                ok={setup.startsElevated || !setup.elevatedWanted}
-                label="Starts as administrator at every sign in, without asking, for windows that run as administrator"
+                ok={setup.everyWindow === true}
+                label="Helpers allowed every window can click and type in all of them: administrator windows, UAC prompts, the lock screen and Windows error messages"
               />
             ) : null}
           </ul>

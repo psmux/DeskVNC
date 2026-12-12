@@ -1094,11 +1094,12 @@ impl Unattended {
             }
         }
         if cfg!(windows) {
-            let elevated = self.status.admin.start_elevated;
+            // One row for every window a helper can reach: the service's
+            // SYSTEM copy types all of their input when it answers here.
             if crate::access_ui::state_row(
                 ui,
-                "Starts as administrator at every sign in, without asking, for windows that run as administrator",
-                elevated || !self.access.computer.elevated,
+                "Helpers allowed every window can click and type in all of them: administrator windows, UAC prompts, the lock screen and Windows error messages",
+                self.status.every_window || !self.access.computer.elevated,
                 "Set up",
             ) {
                 self.set_up(None);
@@ -1108,10 +1109,12 @@ impl Unattended {
                 format!(
                     "{}. {}",
                     crate::setup::integrity_words(self.status.integrity),
-                    if self.status.admin.start_elevated && self.status.integrity < 0x3000 {
-                        "It starts as administrator from the next sign in"
+                    if self.status.every_window {
+                        "Helpers' input goes through the service, which runs as the system account"
+                    } else if !self.access.computer.elevated {
+                        "Every window is not allowed for helpers, so they cannot use windows that run as administrator or Windows error messages"
                     } else {
-                        "Without administrator rights a helper cannot type into a window opened with Run as administrator unless the service is set up"
+                        "Until the service is set up, a helper cannot use windows that run as administrator, UAC prompts or Windows error messages"
                     }
                 ),
             );

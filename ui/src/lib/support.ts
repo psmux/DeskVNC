@@ -42,6 +42,8 @@ export interface SetupStatus {
   firewall: boolean;
   startsElevated: boolean;
   elevatedWanted: boolean;
+  /** The service's SYSTEM copy answers, so a helper allowed every window reaches all of them. Absent from Support before 0.38. */
+  everyWindow?: boolean;
   autostart: "off" | "current" | "stale";
   autostartProgram: string | null;
   systemToolsPassword: boolean;

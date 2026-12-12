@@ -148,6 +148,9 @@ pub fn apply(owner: &str, plan: &Plan) -> Result<()> {
     {
         failed.push(format!("{error:#}"));
     }
+    if plan.service {
+        allow_ctrl_alt_del();
+    }
     let installed = crate::login::installed_path()?;
     if plan.firewall {
         for (program, label) in [
@@ -171,6 +174,57 @@ pub fn apply(owner: &str, plan: &Plan) -> Result<()> {
         .with_context(|| format!("Cannot write {}", file.display()))?;
     ensure!(failed.is_empty(), "{}", failed.join(". "));
     Ok(())
+}
+
+/// Where Windows keeps who may send Ctrl+Alt+Del from software.
+#[cfg_attr(not(windows), allow(dead_code))]
+const SAS_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+
+/// The SoftwareSASGeneration value that lets services send Ctrl+Alt+Del,
+/// given the one there now, or `None` when it already does. 1 is services,
+/// 2 Ease of Access programs, 3 both; nothing or 0 is neither.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn sas_policy(now: Option<u32>) -> Option<u32> {
+    match now {
+        None | Some(0) => Some(1),
+        Some(2) => Some(3),
+        _ => None,
+    }
+}
+
+/// Let the service's SYSTEM copy send Ctrl+Alt+Del for a helper, as the
+/// key itself cannot be typed by any program. Run as administrator; a
+/// failure only leaves Ctrl+Alt+Del out.
+#[cfg(windows)]
+fn allow_ctrl_alt_del() {
+    use std::os::windows::process::CommandExt;
+    let now = std::process::Command::new("reg.exe")
+        .args(["query", SAS_KEY, "/v", "SoftwareSASGeneration"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()))
+        });
+    if let Some(value) = sas_policy(now) {
+        let _ = std::process::Command::new("reg.exe")
+            .args([
+                "add",
+                SAS_KEY,
+                "/v",
+                "SoftwareSASGeneration",
+                "/t",
+                "REG_DWORD",
+                "/d",
+                &value.to_string(),
+                "/f",
+            ])
+            .creation_flags(0x0800_0000)
+            .output();
+    }
 }
 
 #[cfg(windows)]
@@ -206,6 +260,9 @@ pub struct Status {
     pub admin: SystemTools,
     /// This process's integrity level, as [`integrity_words`] reads it.
     pub integrity: u32,
+    /// Windows: the service's SYSTEM copy answers in this session, so a
+    /// helper allowed every window clicks and types in all of them.
+    pub every_window: bool,
 }
 
 /// Look at what is in place. Cheap enough to do when the screen opens, not
@@ -238,6 +295,7 @@ pub fn status() -> Status {
                 .map(|p| SystemTools::load(&p.with_file_name(SystemTools::FILE)))
                 .unwrap_or_default(),
             integrity: boundary_platform::secure::own_integrity(),
+            every_window: boundary_platform::secure::served(),
         }
     }
     #[cfg(target_os = "macos")]
@@ -390,6 +448,15 @@ mod tests {
         assert!(!macos_firewall_permits(
             "The application is not part of the firewall"
         ));
+    }
+
+    #[test]
+    fn ctrl_alt_del_is_allowed_for_services_keeping_what_was_there() {
+        assert_eq!(sas_policy(None), Some(1));
+        assert_eq!(sas_policy(Some(0)), Some(1));
+        assert_eq!(sas_policy(Some(1)), None);
+        assert_eq!(sas_policy(Some(2)), Some(3));
+        assert_eq!(sas_policy(Some(3)), None);
     }
 
     #[test]

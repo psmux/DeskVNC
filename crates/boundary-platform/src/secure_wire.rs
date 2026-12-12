@@ -4,9 +4,10 @@
 //! at a time. Kept apart from the pipe so it can be tested anywhere.
 //!
 //! Request: a kind byte, then for [`Request::Input`] a length and the event
-//! as JSON. Reply: a kind byte, then for a picture its size, the number of
-//! rectangles and each rectangle followed by its RGBA rows; for a failure a
-//! length and the words.
+//! as JSON, and for [`Request::InputAlways`] the display and whether the
+//! secure desktop may be typed on before them. Reply: a kind byte, then for
+//! a picture its size, the number of rectangles and each rectangle followed
+//! by its RGBA rows; for a failure a length and the words.
 use anyhow::{Result, bail, ensure};
 use boundary_session::{Frame, Input, Rect};
 use std::io::{Read, Write};
@@ -22,6 +23,10 @@ const CAPTURE: u8 = 1;
 const CAPTURE_WHOLE: u8 = 2;
 const INPUT: u8 = 3;
 const RELEASE: u8 = 4;
+/// Added in 0.38: input typed wherever the input desktop and the foreground
+/// are. A SYSTEM copy from before it does not know the kind and drops the
+/// pipe, which the app in the tray takes as "use [`Request::Input`]".
+const INPUT_ALWAYS: u8 = 5;
 
 const NOTHING: u8 = 0;
 const PICTURE: u8 = 1;
@@ -36,7 +41,21 @@ pub enum Request {
     Capture {
         whole: bool,
     },
+    /// Type this only where the asker's own input would be dropped: on the
+    /// secure desktop, or while a window above the asker has the foreground.
+    /// Otherwise [`Reply::Normal`].
     Input(Input),
+    /// Type this on whatever desktop has the input, whatever window is in
+    /// front. What a helper allowed every window gets: nothing on the
+    /// computer is out of its reach, and nothing races a foreground check.
+    /// A pointer position is across `display`, the one the helper sees.
+    /// With `secure` false nothing is typed while the secure desktop has
+    /// the input, even if it took it a moment ago.
+    InputAlways {
+        display: u32,
+        secure: bool,
+        input: Input,
+    },
     /// Let go of every key and button held down.
     Release,
 }
@@ -93,6 +112,19 @@ impl Request {
                 put_u32(&mut out, json.len() as u32);
                 out.extend_from_slice(&json);
             }
+            Request::InputAlways {
+                display,
+                secure,
+                input,
+            } => {
+                let json = serde_json::to_vec(input)?;
+                ensure!(json.len() as u32 <= MAX_TEXT, "Too long");
+                out.push(INPUT_ALWAYS);
+                put_u32(&mut out, *display);
+                out.push(u8::from(*secure));
+                put_u32(&mut out, json.len() as u32);
+                out.extend_from_slice(&json);
+            }
             Request::Release => out.push(RELEASE),
         }
         w.write_all(&out)?;
@@ -107,6 +139,17 @@ impl Request {
                 let input: Input = serde_json::from_slice(&get_text(r)?)?;
                 input.validate()?;
                 Request::Input(input)
+            }
+            INPUT_ALWAYS => {
+                let display = get_u32(r)?;
+                let secure = get_u8(r)? != 0;
+                let input: Input = serde_json::from_slice(&get_text(r)?)?;
+                input.validate()?;
+                Request::InputAlways {
+                    display,
+                    secure,
+                    input,
+                }
             }
             RELEASE => Request::Release,
             other => bail!("Unknown request {other}"),
@@ -348,6 +391,14 @@ mod tests {
                 key: Key::Escape,
                 down: true,
             }),
+            Request::InputAlways {
+                display: 65537,
+                secure: true,
+                input: Input::Key {
+                    key: Key::Delete,
+                    down: true,
+                },
+            },
         ] {
             let mut bytes = Vec::new();
             request.write(&mut bytes).unwrap();
@@ -358,11 +409,17 @@ mod tests {
 
     #[test]
     fn refuses_input_the_session_would_refuse() {
-        let mut bytes = vec![INPUT];
-        let json = br#"{"Move":{"x":2.0,"y":0.5}}"#;
-        bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(json);
-        assert!(Request::read(&mut bytes.as_slice()).is_err());
+        for kind in [INPUT, INPUT_ALWAYS] {
+            let mut bytes = vec![kind];
+            if kind == INPUT_ALWAYS {
+                bytes.extend_from_slice(&1u32.to_le_bytes());
+                bytes.push(1);
+            }
+            let json = br#"{"Move":{"x":2.0,"y":0.5}}"#;
+            bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(json);
+            assert!(Request::read(&mut bytes.as_slice()).is_err());
+        }
     }
 
     #[test]

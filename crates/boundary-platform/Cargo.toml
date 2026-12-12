@@ -49,6 +49,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     # The pipe to the SYSTEM copy that shows the secure desktop.
     "Win32_Security_Authorization",
+    # Whether a program connecting to it is signed by the same publisher,
+    # as DeskVNC's viewer is.
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
+    # SendSAS, for Ctrl+Alt+Del.
+    "Win32_System_LibraryLoader",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Pipes",
