@@ -242,6 +242,11 @@ fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
 /// know `--status-json` and `--set-up`. A copy is never run to find out:
 /// one from before 0.37.1 opens as a second app when given a flag it does
 /// not know.
+///
+/// The copy this DeskVNC carries is one of them, so every Support feature is
+/// here with no Support installed. The newest goes first, and at the same
+/// version the installed one: setting up with a newer copy than the
+/// installed one updates the installed one, with its single prompt.
 fn support_candidates() -> Vec<PathBuf> {
     use boundary_provision::instance;
     let mut copies: Vec<PathBuf> = instance::installed_support().into_iter().collect();
@@ -250,8 +255,51 @@ fn support_candidates() -> Vec<PathBuf> {
             copies.push(running.exe);
         }
     }
-    copies.retain(|exe| instance::support_version(exe).is_some());
-    copies
+    if let Some(bundled) = boundary_provision::sync::bundled_support() {
+        if !copies.contains(&bundled) {
+            copies.push(bundled);
+        }
+    }
+    let mut known: Vec<(Vec<u64>, PathBuf)> = copies
+        .into_iter()
+        .filter_map(|exe| {
+            let version = instance::support_version(&exe)?;
+            Some((instance::version_key(&version), exe))
+        })
+        .collect();
+    // Stable, so the installed copy stays ahead at the same version.
+    known.sort_by(|a, b| b.0.cmp(&a.0));
+    known.into_iter().map(|(_, exe)| exe).collect()
+}
+
+/// The copy of DeskVNC Support to start when none runs: an installed copy
+/// at the version this DeskVNC carries (DeskVNC brought them up to it when
+/// it started), else any installed copy, else the one DeskVNC carries. Only
+/// ever one runs: a copy started while another runs leaves the newer (or
+/// at the same version the installed) one running (instance.rs).
+fn support_to_start() -> Option<PathBuf> {
+    use boundary_provision::instance;
+    let bundled = boundary_provision::sync::bundled_support();
+    let wanted = bundled
+        .as_deref()
+        .and_then(instance::support_version)
+        .map(|v| instance::version_key(&v));
+    let installed: Vec<PathBuf> = instance::support_copies()
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
+    installed
+        .iter()
+        .find(|p| {
+            instance::support_version(p).map(|v| instance::version_key(&v)) >= wanted
+        })
+        .or(if bundled.is_some() {
+            None
+        } else {
+            installed.first()
+        })
+        .cloned()
+        .or(bundled)
 }
 
 /// An installed DeskVNC Support too old to be asked anything, and no newer
@@ -279,14 +327,7 @@ fn status_of(exe: &std::path::Path) -> Option<serde_json::Value> {
 
 /// Run DeskVNC Support with `args` and wait for it.
 fn run_support(exe: &std::path::Path, args: &[&str]) -> std::io::Result<std::process::Output> {
-    let mut command = std::process::Command::new(exe);
-    command.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command.output()
+    boundary_provision::sync::command(exe, args).output()
 }
 
 /// What DeskVNC Support says is set up, or `None` without a copy.
@@ -377,6 +418,9 @@ struct UnattendedView {
     /// The installed copy predates what Get help needs, and no newer copy
     /// runs: "Update DeskVNC Support".
     support_too_old: bool,
+    /// DeskVNC brought the installed DeskVNC Support up to the copy it
+    /// carries, or is doing so, or could not.
+    support_sync: Option<SyncView>,
     setup: Option<serde_json::Value>,
     setup_busy: bool,
     message: String,
@@ -1128,8 +1172,12 @@ impl Model {
                     })
                     .collect(),
                 support_answers: self.support_answers,
-                support_installed: boundary_provision::instance::installed_support().is_some(),
+                // DeskVNC carries a copy, so Support is always there to set
+                // up with, installed or not.
+                support_installed: boundary_provision::instance::installed_support().is_some()
+                    || boundary_provision::sync::bundled_support().is_some(),
                 support_too_old: self.support_too_old,
+                support_sync: sync_view(),
                 setup: self.setup.clone(),
                 setup_busy: self.setup_busy,
 
@@ -1235,6 +1283,10 @@ pub fn install(app: &AppHandle) {
         sent: Mutex::new(serde_json::Value::Null),
     });
     app.manage(support.clone());
+    // Installing or updating DeskVNC brings DeskVNC Support along: the
+    // installed copies are brought up to the one DeskVNC carries as it
+    // starts, the first start after its installer too.
+    std::thread::spawn(sync_support);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {
@@ -1668,6 +1720,11 @@ pub async fn support_set_up(app: AppHandle, support: Shared<'_>) -> Result<(), S
     })?;
     let (result, setup) = tokio::task::spawn_blocking(move || {
         let result = run_support(&exe, &["--set-up"]);
+        // Setting up with the copy DeskVNC carries updated what needed an
+        // administrator: say so in the line about it.
+        if sync_view().is_some_and(|s| s.needs_admin || s.failed) {
+            sync_support();
+        }
         (result, read_setup())
     })
     .await
@@ -1707,12 +1764,96 @@ pub async fn support_open_support() -> Result<(), String> {
         return instance::send(&dir, "support", instance::Request::Permissions)
             .map_err(|e| e.to_string());
     }
-    let exe =
-        instance::installed_support().ok_or("DeskVNC Support is not installed on this computer")?;
-    std::process::Command::new(exe)
-        .arg("--permissions")
-        .spawn()
-        .map(|_| ())
+    let exe = support_to_start().ok_or("DeskVNC Support is not on this computer")?;
+    boundary_provision::sync::launch(&exe, &["--permissions"], false).map_err(|e| e.to_string())
+}
+
+/// What DeskVNC did with the DeskVNC Support it carries, for Get help.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncView {
+    /// "working" while it runs, then "done".
+    state: &'static str,
+    /// The version DeskVNC carries.
+    version: Option<String>,
+    /// One line: "DeskVNC Support X, updated with DeskVNC", or what is left.
+    summary: String,
+    /// A copy needs an administrator: Set up does it, with one prompt.
+    needs_admin: bool,
+    /// Something did not work: Try again.
+    failed: bool,
+}
+
+static SYNC: std::sync::Mutex<Option<SyncView>> = std::sync::Mutex::new(None);
+
+fn set_sync(view: Option<SyncView>) {
+    *SYNC.lock().unwrap_or_else(|e| e.into_inner()) = view;
+}
+fn sync_view() -> Option<SyncView> {
+    SYNC.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Bring every installed DeskVNC Support up to the one this DeskVNC
+/// carries, by running that copy with `--update-installed`. Nothing comes
+/// from the internet. A build of DeskVNC that carries none (one from a
+/// checkout) leaves everything as it is.
+fn sync_support() {
+    use boundary_provision::{instance, sync};
+    let Some(bundled) = sync::bundled_support() else {
+        set_sync(None);
+        return;
+    };
+    let version = instance::support_version(&bundled);
+    set_sync(Some(SyncView {
+        state: "working",
+        version: version.clone(),
+        summary: "Bringing DeskVNC Support up to the version that came with DeskVNC".into(),
+        needs_admin: false,
+        failed: false,
+    }));
+    let output = sync::command(&bundled, &["--update-installed"]).output();
+    let view = match output {
+        Ok(output) if output.status.success() => {
+            match serde_json::from_slice::<sync::Report>(&output.stdout) {
+                Ok(report) => SyncView {
+                    state: "done",
+                    version: Some(report.version.clone()),
+                    summary: report.summary(),
+                    needs_admin: report.needs_admin(),
+                    failed: report.failed(),
+                },
+                Err(error) => failed(version, format!("it answered something unexpected ({error})")),
+            }
+        }
+        Ok(output) => failed(
+            version,
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ),
+        Err(error) => failed(version, error.to_string()),
+    };
+    set_sync(Some(view));
+}
+
+fn failed(version: Option<String>, why: String) -> SyncView {
+    SyncView {
+        state: "done",
+        summary: format!(
+            "DeskVNC could not update DeskVNC Support{}: {}",
+            version.as_deref().map(|v| format!(" to {v}")).unwrap_or_default(),
+            if why.is_empty() { "no reason given" } else { &why }
+        ),
+        version,
+        needs_admin: false,
+        failed: true,
+    }
+}
+
+/// Bring the installed DeskVNC Support up to the one DeskVNC carries again,
+/// after something did not work the first time.
+#[tauri::command]
+pub async fn support_sync_installed() -> Result<(), String> {
+    tokio::task::spawn_blocking(sync_support)
+        .await
         .map_err(|e| e.to_string())
 }
 /// End one unattended helper's session.

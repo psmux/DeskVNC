@@ -348,6 +348,7 @@ pub fn run() {
             commands::support::support_setup_status,
             commands::support::support_set_up,
             commands::support::support_open_support,
+            commands::support::support_sync_installed,
             commands::support::support_set_clipboard,
             commands::support::support_set_sound,
             commands::support::support_share_again,

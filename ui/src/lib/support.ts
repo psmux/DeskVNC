@@ -53,6 +53,18 @@ export interface SetupStatus {
   program: string;
 }
 
+/** What DeskVNC did with the DeskVNC Support it carries. */
+export interface SupportSync {
+  state: "working" | "done";
+  version: string | null;
+  /** "DeskVNC Support X, updated with DeskVNC", or what is left to do. */
+  summary: string;
+  /** A copy needs an administrator once: Set up does it. */
+  needsAdmin: boolean;
+  /** Something did not work: try again. */
+  failed: boolean;
+}
+
 export interface SupportView {
   displays: { id: number; name: string }[];
   display: number | null;
@@ -109,6 +121,8 @@ export interface SupportView {
     supportInstalled: boolean;
     /** The installed DeskVNC Support is too old to be asked, and no newer copy runs. */
     supportTooOld: boolean;
+    /** DeskVNC bringing the installed DeskVNC Support up to the copy it carries. */
+    supportSync: SupportSync | null;
 
     setup: SetupStatus | null;
     setupBusy: boolean;
@@ -218,6 +232,8 @@ export const support = {
   setUp: () => mustInvoke("support_set_up"),
   /** Bring DeskVNC Support forward on its Permissions page. */
   openSupport: () => mustInvoke("support_open_support"),
+  /** Bring the installed DeskVNC Support up to the copy DeskVNC carries, again. */
+  syncInstalled: () => mustInvoke("support_sync_installed"),
 
   endUnattended: (id: number) => mustInvoke("support_end_unattended", { id }),
   stopUnattendedTools: (id: number) => mustInvoke("support_stop_unattended_tools", { id }),
