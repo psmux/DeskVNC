@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-boundary-sound"
+description = "Enables the boundary_sound command without any pre-configured scope."
+commands.allow = ["boundary_sound"]
+
+[[permission]]
+identifier = "deny-boundary-sound"
+description = "Denies the boundary_sound command without any pre-configured scope."
+commands.deny = ["boundary_sound"]

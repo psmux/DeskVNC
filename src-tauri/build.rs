@@ -187,6 +187,7 @@ fn main() {
             "connect_session",
             "connect_boundary",
             "boundary_permission",
+            "boundary_sound",
             "boundary_provider_start",
             "boundary_provider_status",
             "boundary_provider_cancel",

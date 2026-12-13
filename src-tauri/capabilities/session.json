@@ -58,6 +58,7 @@
     "allow-provide-credentials",
     "allow-pending-credential-request",
     "allow-boundary-permission",
+    "allow-boundary-sound",
     "allow-cancel-credentials",
     "allow-choose-mac-session",
     "allow-fullscreen-session",
