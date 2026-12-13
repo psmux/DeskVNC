@@ -365,7 +365,14 @@ fn tool_call(args: &Args) -> Result<(String, Value), ToolError> {
             let keys = args.at(1).ok_or_else(|| {
                 ToolError::bad_request("dvv key needs a connectionId and a key name or chord")
             })?;
-            ("dvv_key".to_string(), with_limb(json!({ "keys": keys }), 0))
+            let mut object = json!({ "keys": keys });
+            if let Some(repeat) = args.flag("repeat") {
+                let repeat = repeat.parse::<u64>().map_err(|_| {
+                    ToolError::bad_request("dvv key --repeat takes a whole number from 1 to 50")
+                })?;
+                object["repeat"] = json!(repeat);
+            }
+            ("dvv_key".to_string(), with_limb(object, 0))
         }
         "screen" => {
             let mut object = json!({});
@@ -1227,7 +1234,7 @@ dvv, the agent plane for DeskVNCViewer.
 
   dvv click <id> <x> <y> [--action move|click|double|right|middle|drag|scroll]
   dvv type <id> \"<text>\" [--wpm 3000]
-  dvv key <id> ctrl+alt+Delete
+  dvv key <id> ctrl+alt+Delete [--repeat 3]   press it up to 50 times
   dvv screen <id> [--form full|region|damage-crop] [--scale 0.5] [--out file.png]
                                    saves the picture to a file and prints the path
   dvv wait <id> --until screen-stable [--quiet 750] [--timeout 8000]

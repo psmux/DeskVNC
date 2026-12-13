@@ -236,6 +236,7 @@ pub fn tools() -> Vec<Value> {
                 merge(selector(), look()),
                 json!({
                     "keys": { "type": "string", "description": "One name, or a chord joined with '+'." },
+                    "repeat": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Optional, default 1. Press the key or chord this many times, each press fenced and leased like a single one. Above 50 is refused. If a press is refused or interrupted the rest are not sent, and the result says how many of the requested presses went (repeat.requested, repeat.completed)." },
                     "reason": { "type": "string", "description": "Optional. What this is for, shown to a person who is using the machine when this action has to ask them for it." },
                 }),
             ),
