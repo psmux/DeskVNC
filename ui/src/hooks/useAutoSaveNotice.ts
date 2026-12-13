@@ -60,7 +60,7 @@ export function useAutoSaveNotice(
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   useEffect(() => {
-    if (!eligible || sessionId === null) return;
+    if (sessionId === null) return;
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     void safeListen<HostAutoSavedPayload>(HOST_AUTOSAVED_EVENT, (ev) => {
@@ -74,5 +74,5 @@ export function useAutoSaveNotice(
       cancelled = true;
       unlisten?.();
     };
-  }, [eligible, sessionId]);
+  }, [sessionId]);
 }

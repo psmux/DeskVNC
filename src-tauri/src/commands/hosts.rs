@@ -42,6 +42,18 @@ pub async fn save_host(
 }
 
 #[tauri::command]
+pub async fn ensure_auto_host(
+    state: State<'_, AppState>,
+    profile: HostProfile,
+) -> Result<(HostProfile, bool), String> {
+    if !matches!(profile.protocol.as_str(), "vnc" | "rdp" | "ssh") {
+        return Err("Automatic saving requires a VNC, RDP, or SSH host.".into());
+    }
+    let store = state.store.clone();
+    super::blocking(move || store.ensure_auto_host(&profile, true)).await
+}
+
+#[tauri::command]
 pub async fn delete_host(state: State<'_, AppState>, host_id: String) -> Result<(), String> {
     let store = state.store.clone();
     super::blocking(move || store.delete_host(&host_id)).await

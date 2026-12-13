@@ -36,6 +36,7 @@ import {
   inTauri,
   pickRdpFile,
   openSessionWindow,
+  mustInvoke,
   safeInvoke,
   safeListen,
   forgetCertificate,
@@ -69,8 +70,7 @@ import {
   autoSaveProfile,
   canAutoSave,
   discoveredFor,
-  findSavedHost,
-  renameAdopted,
+  saveConnectedHost,
   type HostAutoSavedPayload,
   type SessionConnectedPayload,
 } from "../lib/autoSave";
@@ -292,8 +292,8 @@ export function Library({
    * and connect first, but cheap to cover.
    */
   const autoSaveEarly = useRef(new Map<string, string>());
-  const autoSaveRef = useRef({ enabled: settings.autoSaveHosts, discovered, saveHost, refresh });
-  autoSaveRef.current = { enabled: settings.autoSaveHosts, discovered, saveHost, refresh };
+  const autoSaveRef = useRef({ enabled: settings.autoSaveHosts, discovered, refresh });
+  autoSaveRef.current = { enabled: settings.autoSaveHosts, discovered, refresh };
 
   const autoSaveSession = useCallback(async (sessionId: string, desktopName: string): Promise<void> => {
     const pending = autoSavePending.current.get(sessionId);
@@ -308,31 +308,29 @@ export function Library({
       return;
     }
     autoSavePending.current.delete(sessionId);
-    const { enabled, discovered: found, saveHost: save } = autoSaveRef.current;
+    const { enabled, discovered: found } = autoSaveRef.current;
     if (!enabled) return;
-    // Read the store, not the list on screen: remembering a password while
-    // connecting already makes the shell save a host for this endpoint, and
-    // that one may not have reached this window yet.
-    const current = await safeInvoke<HostProfile[]>("list_hosts", undefined, []);
     const profile = autoSaveProfile({
       ...pending,
       desktopName,
       discovered: discoveredFor(found, pending.protocol, pending.address, pending.port),
     });
-    const existing = findSavedHost(Array.isArray(current) ? current : [], pending);
-    let saved: HostProfile | null;
-    if (existing) {
-      const renamed = renameAdopted(existing, profile);
-      if (!renamed) return;
-      saved = await save(renamed);
-    } else {
-      saved = await save(profile);
+    let result: Awaited<ReturnType<typeof saveConnectedHost>>;
+    try {
+      result = await saveConnectedHost(profile, (candidate) =>
+        mustInvoke<[HostProfile, boolean]>("ensure_auto_host", { profile: candidate }), async (host) => {
+        await mustInvoke("bind_session_to_host", {
+          sessionId,
+          hostId: host.id,
+          saveCredentials: false,
+        });
+      });
+    } catch (error) {
+      console.warn("Could not bind the automatically saved host to its session", error);
+      return;
     }
-    if (!saved) return;
-    // The connection this host was born from is live, so the tile should
-    // not claim it has never been connected to, and Recents should list it.
-    await safeInvoke("touch_connected", { hostId: saved.id }, null);
-    const payload: HostAutoSavedPayload = { sessionId, name: saved.friendlyName };
+    if (!result.changed) return;
+    const payload: HostAutoSavedPayload = { sessionId, name: result.host.friendlyName };
     void emit(HOST_AUTOSAVED_EVENT, payload).catch(() => {});
   }, []);
 

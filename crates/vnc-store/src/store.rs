@@ -332,8 +332,14 @@ impl Store {
                 ssh_tunnel=excluded.ssh_tunnel, wol_mac=excluded.wol_mac,
                 wol_broadcast=excluded.wol_broadcast, network_id=excluded.network_id,
                 cert_pin=excluded.cert_pin, has_password=excluded.has_password,
-                thumbnail_at=excluded.thumbnail_at, last_connected=excluded.last_connected,
-                connect_count=excluded.connect_count, updated_at=excluded.updated_at,
+                thumbnail_at=excluded.thumbnail_at,
+                last_connected=CASE
+                    WHEN hosts.last_connected IS NULL THEN excluded.last_connected
+                    WHEN excluded.last_connected IS NULL THEN hosts.last_connected
+                    ELSE MAX(hosts.last_connected, excluded.last_connected)
+                END,
+                connect_count=MAX(COALESCE(hosts.connect_count, 0), COALESCE(excluded.connect_count, 0)),
+                updated_at=excluded.updated_at,
                 protocol=excluded.protocol, rdp_settings=excluded.rdp_settings,
                 ssh_settings=excluded.ssh_settings, mac_session=excluded.mac_session,
                 credential_id=excluded.credential_id",
@@ -509,9 +515,6 @@ impl Store {
         address: &str,
         port: u16,
     ) -> Result<HostProfile> {
-        if let Some(existing) = self.find_host_by_address(protocol, address, port)? {
-            return Ok(existing);
-        }
         let profile = HostProfile {
             friendly_name: address.trim().to_string(),
             address: address.trim().to_string(),
@@ -519,8 +522,69 @@ impl Store {
             protocol: protocol.as_str().to_string(),
             ..Default::default()
         };
-        self.save_host(&profile)?;
-        Ok(profile)
+        self.ensure_auto_host(&profile, false).map(|(host, _)| host)
+    }
+
+    /// Atomically find or create an automatically saved endpoint. Manual
+    /// saves still allow multiple profiles for the same endpoint.
+    pub fn ensure_auto_host(
+        &self,
+        profile: &HostProfile,
+        enrich: bool,
+    ) -> Result<(HostProfile, bool)> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM hosts WHERE lower(rtrim(trim(address), '.')) = ?1
+             AND port = ?2 AND protocol = ?3 ORDER BY created_at, id LIMIT 1",
+                params![
+                    normalize_address(&profile.address),
+                    profile.port,
+                    profile.protocol
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let (id, changed) = if let Some(id) = existing {
+            let current: HostProfile =
+                tx.query_row("SELECT * FROM hosts WHERE id = ?1", [&id], host_from_row)?;
+            let should_rename = enrich
+                && current.friendly_name.trim() == current.address.trim()
+                && !profile.friendly_name.trim().is_empty()
+                && profile.friendly_name != current.friendly_name;
+            if should_rename {
+                tx.execute(
+                    "UPDATE hosts SET friendly_name = ?1,
+                     os_hint = CASE WHEN os_hint IS NULL OR os_hint = 'unknown' THEN ?2 ELSE os_hint END,
+                     server_hint = COALESCE(server_hint, ?3), wol_mac = COALESCE(wol_mac, ?4),
+                     updated_at = ?5 WHERE id = ?6",
+                    params![profile.friendly_name, profile.os_hint, profile.server_hint, profile.wol_mac, now_ts(), id],
+                )?;
+            }
+            (id, should_rename)
+        } else {
+            let now = now_ts();
+            let id = if profile.id.is_empty() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                profile.id.clone()
+            };
+            tx.execute(
+                "INSERT INTO hosts (id, friendly_name, address, port, protocol, os_hint, server_hint, wol_mac, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                params![id, profile.friendly_name, profile.address.trim(), profile.port, profile.protocol,
+                    profile.os_hint, profile.server_hint, profile.wol_mac, now],
+            )?;
+            (id, true)
+        };
+
+        let mut host: HostProfile =
+            tx.query_row("SELECT * FROM hosts WHERE id = ?1", [&id], host_from_row)?;
+        host.tags = host_tag_ids(&tx, &id)?;
+        tx.commit()?;
+        Ok((host, changed))
     }
 
     /// [`Store::adopt_endpoint_for`] under [`ProtocolKind::Vnc`].
@@ -538,11 +602,30 @@ impl Store {
     pub fn touch_connected(&self, id: &str) -> Result<()> {
         let now = now_ts();
         let conn = self.conn.lock();
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE hosts SET last_connected = ?1, connect_count = connect_count + 1,
                               updated_at = ?1
              WHERE id = ?2",
             params![now, id],
+        )?;
+        if changed == 0 {
+            return Err(Error::InvalidData("host no longer exists".into()));
+        }
+        Ok(())
+    }
+
+    /// Mark a typed credential as saved without overwriting concurrent host edits.
+    pub fn mark_typed_credential_saved(
+        &self,
+        id: &str,
+        unlink_credential: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE hosts SET has_password = 1,
+             credential_id = CASE WHEN credential_id = ?1 THEN NULL ELSE credential_id END,
+             updated_at = ?2 WHERE id = ?3",
+            params![unlink_credential, now_ts(), id],
         )?;
         Ok(())
     }
@@ -1326,6 +1409,135 @@ mod tests {
         (dir, store)
     }
 
+    #[test]
+    fn concurrent_auto_save_and_credential_adoption_share_one_host() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let auto = Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let credential = Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let other = barrier.clone();
+        let first = std::thread::spawn(move || {
+            let proposed = HostProfile {
+                address: "BOX.example.".into(),
+                friendly_name: "Studio".into(),
+                os_hint: Some("linux".into()),
+                ..Default::default()
+            };
+            other.wait();
+            auto.ensure_auto_host(&proposed, true).unwrap().0
+        });
+        let second = std::thread::spawn(move || {
+            barrier.wait();
+            credential
+                .adopt_endpoint_for(ProtocolKind::Vnc, "box.example", 5900)
+                .unwrap()
+        });
+
+        let one = first.join().unwrap();
+        let two = second.join().unwrap();
+        assert_eq!(one.id, two.id);
+        let store = Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let hosts = store.list_hosts().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].friendly_name, "Studio");
+        assert_eq!(hosts[0].os_hint.as_deref(), Some("linux"));
+
+        let manual = HostProfile {
+            address: "box.example".into(),
+            ..Default::default()
+        };
+        store.save_host(&manual).unwrap();
+        assert_eq!(store.list_hosts().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn auto_save_and_credential_adoption_agree_in_both_orders() {
+        for credential_first in [true, false] {
+            let (_dir, store) = temp_store();
+            let proposed = HostProfile {
+                address: "box.example".into(),
+                friendly_name: "Studio".into(),
+                ..Default::default()
+            };
+            let adopt = || {
+                store
+                    .adopt_endpoint_for(ProtocolKind::Vnc, "box.example", 5900)
+                    .unwrap()
+            };
+            let ensure = || store.ensure_auto_host(&proposed, true).unwrap().0;
+            let (one, two) = if credential_first {
+                (adopt(), ensure())
+            } else {
+                (ensure(), adopt())
+            };
+
+            assert_eq!(one.id, two.id);
+            let hosts = store.list_hosts().unwrap();
+            assert_eq!(hosts.len(), 1);
+            assert_eq!(hosts[0].friendly_name, "Studio");
+        }
+    }
+
+    #[test]
+    fn auto_save_keeps_an_existing_custom_name_and_credential_flag() {
+        let (_dir, store) = temp_store();
+        let host = HostProfile {
+            address: "box.example".into(),
+            friendly_name: "Kitchen".into(),
+            has_password: true,
+            ..Default::default()
+        };
+        store.save_host(&host).unwrap();
+        let proposal = HostProfile {
+            friendly_name: "GNOME".into(),
+            ..host.clone()
+        };
+        let (saved, changed) = store.ensure_auto_host(&proposal, true).unwrap();
+
+        assert!(!changed);
+        assert_eq!(saved.id, host.id);
+        assert_eq!(saved.friendly_name, "Kitchen");
+        assert!(saved.has_password);
+    }
+
+    #[test]
+    fn typed_credential_mark_preserves_newer_host_edits() {
+        let (_dir, store) = temp_store();
+        let mut host = sample_host("Before", "10.0.0.5");
+        store.save_host(&host).unwrap();
+        host.friendly_name = "After".into();
+        store.save_host(&host).unwrap();
+        store.mark_typed_credential_saved(&host.id, None).unwrap();
+
+        let saved = store.get_host(&host.id).unwrap().unwrap();
+        assert_eq!(saved.friendly_name, "After");
+        assert!(saved.has_password);
+
+        host.credential_id = Some("new-link".into());
+        store.save_host(&host).unwrap();
+        store
+            .mark_typed_credential_saved(&host.id, Some("old-link"))
+            .unwrap();
+        assert_eq!(
+            store
+                .get_host(&host.id)
+                .unwrap()
+                .unwrap()
+                .credential_id
+                .as_deref(),
+            Some("new-link")
+        );
+        store
+            .mark_typed_credential_saved(&host.id, Some("new-link"))
+            .unwrap();
+        assert_eq!(
+            store.get_host(&host.id).unwrap().unwrap().credential_id,
+            None
+        );
+    }
+
     fn sample_host(name: &str, address: &str) -> HostProfile {
         HostProfile {
             friendly_name: name.to_string(),
@@ -1473,6 +1685,11 @@ mod tests {
         store.touch_connected(&host.id).unwrap();
         let touched = store.get_host(&host.id).unwrap().unwrap();
         assert_eq!(touched.connect_count, 2);
+        // An editor may save an older snapshot after the connection was recorded.
+        store.save_host(&renamed).unwrap();
+        let after_stale_save = store.get_host(&host.id).unwrap().unwrap();
+        assert_eq!(after_stale_save.connect_count, 2);
+        assert_eq!(after_stale_save.last_connected, touched.last_connected);
         assert!(touched.last_connected.is_some());
 
         // Delete

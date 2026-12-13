@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { blankHostProfile, type DiscoveredHost, type HostProfile, type ProtocolKind } from "./types";
 import {
   autoSaveName,
@@ -6,7 +6,7 @@ import {
   canAutoSave,
   discoveredFor,
   findSavedHost,
-  renameAdopted,
+  saveConnectedHost,
   sameAddress,
 } from "./autoSave";
 
@@ -38,6 +38,38 @@ describe("sameAddress", () => {
 
   it("tells two machines apart", () => {
     expect(sameAddress("10.0.0.5", "10.0.0.50")).toBe(false);
+  });
+});
+
+describe("saving a connected host", () => {
+  it("binds the live session to the newly saved host", async () => {
+    const profile = host("vnc", "10.0.0.5", 5900, "Studio");
+    const saved = { ...profile, id: "saved-host" };
+    const save = vi.fn().mockResolvedValue([saved, true]);
+    const bind = vi.fn().mockResolvedValue(undefined);
+
+    expect(await saveConnectedHost(profile, save, bind)).toEqual({ host: saved, changed: true });
+    expect(save).toHaveBeenCalledWith(profile);
+    expect(bind).toHaveBeenCalledWith(saved);
+    expect(save.mock.invocationCallOrder[0]).toBeLessThan(bind.mock.invocationCallOrder[0]);
+  });
+
+  it("binds an existing named host without replacing its name", async () => {
+    const existing = host("vnc", "10.0.0.5", 5900, "Kitchen");
+    const profile = host("vnc", "10.0.0.5", 5900, "GNOME");
+    const save = vi.fn().mockResolvedValue([existing, false]);
+    const bind = vi.fn().mockResolvedValue(undefined);
+
+    expect(await saveConnectedHost(profile, save, bind)).toEqual({ host: existing, changed: false });
+    expect(save).toHaveBeenCalledWith(profile);
+    expect(bind).toHaveBeenCalledWith(existing);
+  });
+
+  it("does not bind when the host could not be saved", async () => {
+    const bind = vi.fn();
+    const ensure = vi.fn().mockRejectedValue(new Error("save failed"));
+    await expect(saveConnectedHost(host("vnc", "10.0.0.5", 5900), ensure, bind)).rejects.toThrow("save failed");
+    expect(bind).not.toHaveBeenCalled();
   });
 });
 
@@ -162,25 +194,5 @@ describe("autoSaveProfile", () => {
     expect(p.serverHint).toBeNull();
     expect(p.wolMac).toBeNull();
     expect(p.protocol).toBe("ssh");
-  });
-});
-
-describe("renameAdopted", () => {
-  const better = { ...host("vnc", "10.0.0.5", 5900, "Studio Box"), osHint: "linux" as const };
-
-  it("gives a host saved under its bare address the better name and hints", () => {
-    const adopted = host("vnc", "10.0.0.5", 5900);
-    const out = renameAdopted(adopted, better);
-    expect(out?.friendlyName).toBe("Studio Box");
-    expect(out?.osHint).toBe("linux");
-    expect(out?.id).toBe(adopted.id);
-  });
-
-  it("leaves a host someone named alone", () => {
-    expect(renameAdopted(host("vnc", "10.0.0.5", 5900, "Kitchen PC"), better)).toBeNull();
-  });
-
-  it("does nothing when there is no better name", () => {
-    expect(renameAdopted(host("vnc", "10.0.0.5", 5900), host("vnc", "10.0.0.5", 5900))).toBeNull();
   });
 });

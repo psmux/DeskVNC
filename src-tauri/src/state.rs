@@ -310,6 +310,8 @@ pub struct SessionEntry {
 /// that ends takes its facts with it.
 #[derive(Debug, Clone)]
 pub struct SessionFacts {
+    /// Whether a newly saved session has already claimed its connection count.
+    pub saved_connection_counted: bool,
     /// The last lifecycle state this session reported.
     pub state: SessionState,
     /// Framebuffer pixels for a desktop session. `None` until the first
@@ -392,6 +394,7 @@ impl Default for SessionFacts {
         // a caller that never reports a state must get every intent refused
         // rather than have the plane assume a machine is there.
         SessionFacts {
+            saved_connection_counted: false,
             state: SessionState::Idle,
             size: None,
             tools: false,
