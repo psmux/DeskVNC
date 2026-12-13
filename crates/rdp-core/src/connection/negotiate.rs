@@ -109,8 +109,10 @@ pub fn requested_protocols(opts: &ResolvedOptions) -> u32 {
 /// # Errors
 ///
 /// [`RdpError::NegotiationFailed`] when the server answered with
-/// `RDP_NEG_FAILURE`, [`RdpError::NegotiationInconsistent`] when it selected
-/// something we did not offer or something we refuse, and
+/// `RDP_NEG_FAILURE`, [`RdpError::StandardSecurityOnly`] when it selected
+/// standard RDP security or did not negotiate at all,
+/// [`RdpError::NegotiationInconsistent`] when it selected something we did not
+/// offer, and
 /// [`RdpError::Timeout`] against [`ConnectStage::AwaitConnectionConfirm`].
 pub async fn negotiate<S: AsyncRead + AsyncWrite + Unpin>(
     framer: &mut Framer<S>,
@@ -186,9 +188,15 @@ pub fn select_protocol(
             security_protocol::RDSTLS if requested & security_protocol::RDSTLS != 0 => {
                 Ok(SecurityProtocol::Rdstls)
             }
-            // Includes `PROTOCOL_RDP` (0), which is standard RDP security
-            // with RC4 (D6), `RDSAAD`, which we never offer, and `RDSTLS`
-            // when we did not offer it. MS-RDPBCGR 2.2.1.2.1 lets a server select only from what
+            // `PROTOCOL_RDP` (0) is standard RDP security with RC4 (D6). It
+            // is not the server being wrong, it is the server being set up
+            // without a certificate, so the error names the remedy.
+            security_protocol::RDP => {
+                tracing::warn!("the server selected standard RDP security");
+                Err(RdpError::StandardSecurityOnly)
+            }
+            // `RDSAAD`, which we never offer, and `RDSTLS` when we did not
+            // offer it. MS-RDPBCGR 2.2.1.2.1 lets a server select only from what
             // the request asked for, so anything else is the server being
             // wrong about the session and not something to carry on through.
             other => {
@@ -209,7 +217,7 @@ pub fn select_protocol(
         // this is a real case rather than a theoretical one). D6 refuses it.
         None => {
             tracing::warn!("the server answered without a negotiation structure");
-            Err(RdpError::NegotiationInconsistent)
+            Err(RdpError::StandardSecurityOnly)
         }
     }
 }
@@ -287,7 +295,7 @@ mod tests {
     fn standard_rdp_security_is_refused() {
         assert!(matches!(
             select_protocol(&response(security_protocol::RDP), REQUESTED_PROTOCOLS),
-            Err(RdpError::NegotiationInconsistent)
+            Err(RdpError::StandardSecurityOnly)
         ));
     }
 
@@ -323,7 +331,7 @@ mod tests {
     fn a_confirm_without_a_negotiation_structure_is_refused() {
         assert!(matches!(
             select_protocol(&confirm(None), REQUESTED_PROTOCOLS),
-            Err(RdpError::NegotiationInconsistent)
+            Err(RdpError::StandardSecurityOnly)
         ));
     }
 

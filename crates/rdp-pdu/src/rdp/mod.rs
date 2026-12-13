@@ -714,6 +714,47 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_font_map_from_a_virtualbox_server_decodes() {
+        // The Font Map VirtualBox VRDE sends: a Share Control header and a
+        // Share Data header with pduType2 0x28, and no body at all.
+        let bytes = [
+            0x12, 0x00, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x12, 0x00,
+            0x28, 0x00, 0x00, 0x00,
+        ];
+        let mut r = Reader::new(&bytes);
+        let pdu = SharePdu::decode(&mut r).unwrap();
+        let SharePdu::Data { pdu, .. } = pdu else {
+            panic!("not a Share Data PDU: {pdu:?}");
+        };
+        assert_eq!(pdu, ShareDataPdu::FontMap(FontMapPdu::default()));
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn an_empty_server_synchronize_or_control_decodes_as_defaults() {
+        for (pdu_type2, expected) in [
+            (
+                share::pdu_type2::SYNCHRONIZE,
+                ShareDataPdu::Synchronize(SynchronizePdu::default()),
+            ),
+            (
+                share::pdu_type2::CONTROL,
+                ShareDataPdu::Control(ControlPdu::default()),
+            ),
+        ] {
+            let bytes = [
+                0x12, 0x00, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x12, 0x00,
+                pdu_type2, 0x00, 0x00, 0x00,
+            ];
+            let SharePdu::Data { pdu, .. } = SharePdu::decode(&mut Reader::new(&bytes)).unwrap()
+            else {
+                panic!("not a Share Data PDU");
+            };
+            assert_eq!(pdu, expected);
+        }
+    }
+
+    #[test]
     fn every_prefix_of_a_share_pdu_errors_rather_than_panicking() {
         let bytes = encode(&SharePdu::data(
             0x03ea,

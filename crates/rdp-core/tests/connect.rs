@@ -280,6 +280,39 @@ async fn a_server_that_skips_licensing_still_reaches_connected() {
     assert_eq!(connected.activation.share_id, SHARE_ID);
 }
 
+/// Issue #148: VirtualBox VRDE sends a Font Map with no body, only the two
+/// headers. Its fields are ignored by every client (MS-RDPBCGR 2.2.1.22.1),
+/// so its arrival alone has to end the connection sequence.
+#[tokio::test]
+async fn an_empty_font_map_still_ends_the_connection_sequence() {
+    let (_, _, result) = run_sequence(
+        MockConfig {
+            session: SessionBehaviour::ServeEmptyFontMap,
+            ..MockConfig::default()
+        },
+        Credentials::default(),
+    )
+    .await;
+    let connected = result.expect("an empty font map is what VirtualBox sends");
+    assert_eq!(connected.activation.share_id, SHARE_ID);
+}
+
+/// The same leniency for the server's Synchronize, whose fields the client
+/// never reads either.
+#[tokio::test]
+async fn an_empty_server_synchronize_still_reaches_connected() {
+    let (_, _, result) = run_sequence(
+        MockConfig {
+            session: SessionBehaviour::ServeEmptySynchronize,
+            ..MockConfig::default()
+        },
+        Credentials::default(),
+    )
+    .await;
+    let connected = result.expect("an empty synchronize carries nothing the client reads");
+    assert_eq!(connected.activation.share_id, SHARE_ID);
+}
+
 /// Issue #59: gnome-remote-desktop runs connect time detection after the
 /// Client Info PDU and waits, with no timeout, for the Bandwidth Measure
 /// Results and then for the RTT Measure Response. A client that advertises
@@ -692,10 +725,19 @@ async fn a_server_that_does_not_understand_negotiation_is_refused() {
         Credentials::default(),
     )
     .await;
-    assert!(
-        matches!(result, Err(RdpError::NegotiationInconsistent)),
-        "{result:?}"
-    );
+    match &result {
+        Err(e @ RdpError::StandardSecurityOnly) => {
+            assert_eq!(
+                e.to_string(),
+                "the server offers only standard RDP security, which this client does not \
+                 support; configure the server for TLS (give it a certificate) or network \
+                 level authentication"
+            );
+            assert!(e.needs_user_action(), "a server setting is not retried");
+            assert!(!e.is_transient());
+        }
+        other => panic!("expected standard security only, got {other:?}"),
+    }
 }
 
 /// A server that selects `PROTOCOL_RDP` is refused for the same reason, and
@@ -710,10 +752,19 @@ async fn a_server_selecting_standard_rdp_security_is_refused() {
         Credentials::user_pass("user", "secret"),
     )
     .await;
-    assert!(
-        matches!(result, Err(RdpError::NegotiationInconsistent)),
-        "{result:?}"
-    );
+    match &result {
+        Err(e @ RdpError::StandardSecurityOnly) => {
+            assert_eq!(
+                e.to_string(),
+                "the server offers only standard RDP security, which this client does not \
+                 support; configure the server for TLS (give it a certificate) or network \
+                 level authentication"
+            );
+            assert!(e.needs_user_action(), "a server setting is not retried");
+            assert!(!e.is_transient());
+        }
+        other => panic!("expected standard security only, got {other:?}"),
+    }
     assert!(
         server.recorded().client_blocks.is_none(),
         "nothing after the Connection Request may reach a server we refused"

@@ -8022,6 +8022,7 @@ dependencies = [
  "hex",
  "hmac",
  "image",
+ "limb-core",
  "md-5",
  "num-bigint-dig",
  "parking_lot 0.13.0",

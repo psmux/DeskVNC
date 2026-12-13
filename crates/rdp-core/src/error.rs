@@ -271,6 +271,18 @@ pub enum RdpError {
     #[error("the server selected a security protocol we did not offer")]
     NegotiationInconsistent,
 
+    /// The Connection Confirm selected `PROTOCOL_RDP`, or carried no
+    /// negotiation structure at all, which means the same thing
+    /// (MS-RDPBCGR 2.2.1.2). Standard RDP security is RC4 with a server
+    /// chosen key and this client never speaks it (D6), so the remedy is on
+    /// the server: a VirtualBox VRDE with no certificate configured, or an
+    /// xrdp with `security_layer=rdp`, is what produces it.
+    #[error(
+        "the server offers only standard RDP security, which this client does not support; \
+         configure the server for TLS (give it a certificate) or network level authentication"
+    )]
+    StandardSecurityOnly,
+
     // ---- tls -------------------------------------------------------------
     /// The TLS handshake failed.
     #[error("tls error: {0}")]
@@ -577,6 +589,7 @@ impl RdpError {
                 | RdpError::LegacyTlsUnavailable(_)
                 | RdpError::NegotiationFailed { .. }
                 | RdpError::NegotiationInconsistent
+                | RdpError::StandardSecurityOnly
         )
     }
 
