@@ -37,6 +37,7 @@ import {
 } from "react";
 import type { SessionParams } from "../hooks/useSession";
 import type { SessionState } from "../lib/types";
+import { useHosts } from "./HostsContext";
 import { safeInvoke, safeListen } from "../lib/tauri";
 import { serializeLayout } from "../lib/groupLayout";
 import { frontAfterClose } from "../lib/tabClose";
@@ -209,6 +210,7 @@ const TabsContext = createContext<TabsContextValue | null>(null);
 const CONNECTING: SessionState = { state: "connecting" };
 
 export function TabsProvider({ children }: { children: ReactNode }): ReactNode {
+  const { hosts } = useHosts();
   const [tabs, setTabs] = useState<readonly WorkspaceTab[]>([]);
   const [sessions, setSessions] = useState<Readonly<Record<string, LiveSession>>>({});
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -718,7 +720,7 @@ export function TabsProvider({ children }: { children: ReactNode }): ReactNode {
       // thumbnail, the per host settings, the next connect) sees it. The
       // viewer is keyed by the session id, so it stays mounted, and its
       // connect effect does not restart on a profile id alone.
-      const params = { ...current.params, profileId, name: name?.trim() || current.params.name };
+      const params = { ...current.params, profileId, name: name?.trim() || current.title };
       return { ...prev, [id]: { ...current, params, title } };
     });
   }, []);
@@ -759,18 +761,23 @@ export function TabsProvider({ children }: { children: ReactNode }): ReactNode {
         const list = panes(tab.root);
         const focused = list.find((p) => p.id === tab.focusedPaneId) ?? list[0];
         const session = focused?.sessionId ? sessions[focused.sessionId] : undefined;
+        const displayName = (s: LiveSession | undefined): string | undefined => {
+          if (!s) return undefined;
+          const savedName = hosts.find((host) => host.id === s.params.profileId)?.friendlyName.trim();
+          return savedName || (s.params.profileId && s.params.name.trim() ? s.params.name : s.title);
+        };
         const named = list
-          .map((p) => (p.sessionId ? sessions[p.sessionId]?.title : null))
+          .map((p) => (p.sessionId ? displayName(sessions[p.sessionId]) : null))
           .filter((t): t is string => Boolean(t));
         return {
           id: tab.id,
-          title: session?.title ?? named[0] ?? "New pane",
+          title: displayName(session) ?? named[0] ?? "New pane",
           state: session?.state ?? CONNECTING,
           paneCount: list.length,
           sessionId: focused?.sessionId ?? null,
         };
       }),
-    [tabs, sessions],
+    [tabs, sessions, hosts],
   );
 
   const activeTab = useMemo(
