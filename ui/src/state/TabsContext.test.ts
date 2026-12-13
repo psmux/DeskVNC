@@ -1,7 +1,10 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabsProvider, useTabs } from "./TabsContext";
+
+const hostLibrary = vi.hoisted(() => ({ hosts: [] as { id: string; friendlyName: string }[] }));
+vi.mock("./HostsContext", () => ({ useHosts: () => hostLibrary }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,6 +18,7 @@ function Probe(): ReactNode {
 }
 
 beforeEach(() => {
+  hostLibrary.hosts = [];
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -27,6 +31,41 @@ afterEach(() => {
 });
 
 describe("saving a tab's session as a host", () => {
+  it("prefers a saved host's name over the server's desktop name", () => {
+    act(() => tabs.open("saved", {
+      sessionId: "saved", profileId: "h1", address: "192.0.2.10",
+      port: 5900, name: "nano", protocol: "vnc",
+    }));
+    act(() => tabs.setTitle("saved", "GNOME"));
+    expect(tabs.summaries[0].title).toBe("nano");
+  });
+
+  it("uses the server name for an unsaved connection", () => {
+    act(() => tabs.open("unsaved", {
+      sessionId: "unsaved", profileId: null, address: "192.0.2.10",
+      port: 5900, name: "192.0.2.10", protocol: "vnc",
+    }));
+    act(() => tabs.setTitle("unsaved", "GNOME"));
+    expect(tabs.summaries[0].title).toBe("GNOME");
+  });
+
+  it("uses the library name after adoption and reflects a later rename", () => {
+    act(() => tabs.open("s3", {
+      sessionId: "s3", profileId: null, address: "192.0.2.12",
+      port: 5900, name: "192.0.2.12", protocol: "vnc",
+    }));
+    act(() => tabs.setTitle("s3", "GNOME"));
+    act(() => tabs.bindHost("s3", "h3"));
+
+    hostLibrary.hosts = [{ id: "h3", friendlyName: "nano" }];
+    act(() => root.render(createElement(TabsProvider, null, createElement(Probe))));
+    expect(tabs.summaries[0].title).toBe("nano");
+
+    hostLibrary.hosts = [{ id: "h3", friendlyName: "Jetson" }];
+    act(() => root.render(createElement(TabsProvider, null, createElement(Probe))));
+    expect(tabs.summaries[0].title).toBe("Jetson");
+  });
+
   it("makes the session the saved host's and names the tab after it", () => {
     act(() =>
       tabs.open("s1", {
