@@ -259,6 +259,13 @@ pub enum SessionBehaviour {
     /// servers, and the one that catches a client which assumes a security
     /// header is there.
     ServeWithoutLicensing,
+    /// [`SessionBehaviour::Serve`], except that the server's Font Map has no
+    /// body at all: only the Share Control and Share Data headers, with
+    /// `pduType2` 0x28. What VirtualBox VRDE sends (issue #148).
+    ServeEmptyFontMap,
+    /// [`SessionBehaviour::Serve`], except that the server's Synchronize has
+    /// no body at all, the same shape as the VirtualBox Font Map.
+    ServeEmptySynchronize,
     /// Answer licensing with `ERR_NO_LICENSE_SERVER`, which is a refusal the
     /// client must report as a sentence rather than carry on through.
     RefuseLicence,
@@ -1283,6 +1290,24 @@ async fn serve(
         }),
         ShareDataPdu::FontMap(FontMapPdu::server()),
     ] {
+        let empty = matches!(
+            (&pdu, config.session),
+            (
+                ShareDataPdu::FontMap(_),
+                SessionBehaviour::ServeEmptyFontMap
+            ) | (
+                ShareDataPdu::Synchronize(_),
+                SessionBehaviour::ServeEmptySynchronize
+            )
+        );
+        let pdu = if empty {
+            ShareDataPdu::Other {
+                pdu_type2: pdu.pdu_type2(),
+                body: Payload::new(&[]),
+            }
+        } else {
+            pdu
+        };
         let share = SharePdu::data(SERVER_PDU_SOURCE, SHARE_ID, pdu);
         stream.write_all(&io_frame(&encoded(&share))).await?;
     }

@@ -57,6 +57,24 @@ pub mod persistent_list_flags {
     pub const LAST: u8 = 0x02;
 }
 
+/// Whether a Synchronize, Control or Font Map body is shorter than its fixed
+/// size, in which case what is left of it is consumed and the caller decodes
+/// the default value.
+///
+/// MS-RDPBCGR says the client ignores the fields of all three server PDUs
+/// (2.2.1.19.1, 2.2.1.20.1, 2.2.1.21.1, 2.2.1.22.1): their arrival is the
+/// event. VirtualBox VRDE sends its Font Map as the two headers and nothing
+/// else (issue #148), and refusing it would end a session the server
+/// considers up. The client's own Font List and Persistent Key List carry
+/// fields the server reads, and stay strict.
+fn lenient_short_body(r: &mut Reader<'_>, full: usize) -> bool {
+    if r.remaining() >= full {
+        return false;
+    }
+    let _ = r.rest();
+    true
+}
+
 /// `TS_SYNCHRONIZE_PDU` (MS-RDPBCGR 2.2.1.14.1, 2.2.1.19.1), four bytes.
 ///
 /// Sent by both sides. `targetUser` is the other end's MCS channel id, and no
@@ -104,6 +122,9 @@ impl Decode<'_> for SynchronizePdu {
     const NAME: &'static str = Self::NAME;
 
     fn decode(r: &mut Reader<'_>) -> PduResult<Self> {
+        if lenient_short_body(r, 4) {
+            return Ok(Self::default());
+        }
         Ok(Self {
             message_type: r.u16(Self::NAME)?,
             target_user: r.u16(Self::NAME)?,
@@ -200,6 +221,9 @@ impl Decode<'_> for ControlPdu {
     const NAME: &'static str = Self::NAME;
 
     fn decode(r: &mut Reader<'_>) -> PduResult<Self> {
+        if lenient_short_body(r, 8) {
+            return Ok(Self::default());
+        }
         Ok(Self {
             action: r.u16(Self::NAME)?,
             grant_id: r.u16(Self::NAME)?,
@@ -331,6 +355,9 @@ impl Decode<'_> for FontMapPdu {
     const NAME: &'static str = Self::NAME;
 
     fn decode(r: &mut Reader<'_>) -> PduResult<Self> {
+        if lenient_short_body(r, 8) {
+            return Ok(Self::default());
+        }
         Ok(Self {
             number_entries: r.u16(Self::NAME)?,
             total_num_entries: r.u16(Self::NAME)?,
@@ -646,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn every_prefix_of_every_body_errors_rather_than_panicking() {
+    fn every_prefix_of_every_body_decodes_or_errors_rather_than_panicking() {
         let cases: [Vec<u8>; 5] = [
             encode(&SynchronizePdu::client(1)),
             encode(&ControlPdu::cooperate()),
@@ -657,10 +684,25 @@ mod tests {
         for bytes in &cases {
             for cut in 0..bytes.len() {
                 let prefix = &bytes[..cut];
-                assert!(SynchronizePdu::decode(&mut Reader::new(prefix)).is_err() || cut >= 4);
-                assert!(ControlPdu::decode(&mut Reader::new(prefix)).is_err() || cut >= 8);
+                // The three whose fields the client ignores read a short body
+                // as the default value; the client's own two stay strict.
+                if cut < 4 {
+                    assert_eq!(
+                        SynchronizePdu::decode(&mut Reader::new(prefix)).unwrap(),
+                        SynchronizePdu::default()
+                    );
+                }
+                if cut < 8 {
+                    assert_eq!(
+                        ControlPdu::decode(&mut Reader::new(prefix)).unwrap(),
+                        ControlPdu::default()
+                    );
+                    assert_eq!(
+                        FontMapPdu::decode(&mut Reader::new(prefix)).unwrap(),
+                        FontMapPdu::default()
+                    );
+                }
                 assert!(FontListPdu::decode(&mut Reader::new(prefix)).is_err() || cut >= 8);
-                assert!(FontMapPdu::decode(&mut Reader::new(prefix)).is_err() || cut >= 8);
                 assert!(
                     PersistentKeyListPdu::decode(&mut Reader::new(prefix)).is_err() || cut >= 24
                 );
