@@ -178,7 +178,10 @@ impl Input {
         if self.view_only {
             return Vec::new();
         }
-        let Some(kc) = keycode.filter(|kc| *kc != 0) else {
+        let Some(kc) = keycode
+            .filter(|kc| *kc != 0)
+            .or_else(|| layout_free_scancode(keysym))
+        else {
             // No XT mapping: a composed character, a dead key result, an IME
             // commit or dictation. The unicode event carries what the user
             // meant even though no physical key describes it (PRDRDP/05 §2.6).
@@ -454,6 +457,26 @@ fn button_event(button: ButtonKind, down: bool, x: u16, y: u16) -> FastPathInput
         },
         x,
         y,
+    }
+}
+
+/// The XT scancode of a named key that has no character but sits in the same
+/// place on every layout: Return, Tab, BackSpace and Escape.
+///
+/// `dvv_type` sends every character as a keysym with no key code, so a line
+/// feed arrives as `XK_Return` and nothing else. The unicode event cannot
+/// carry it because it has no character, and without this it was dropped
+/// (issue #144). These four scancodes mean the same key on every keyboard
+/// layout, so sending them does not bring back the layout problem the
+/// unicode path exists to avoid.
+#[must_use]
+pub fn layout_free_scancode(keysym: u32) -> Option<u32> {
+    match keysym {
+        0xff0d => Some(0x1c), // XK_Return
+        0xff09 => Some(0x0f), // XK_Tab
+        0xff08 => Some(0x0e), // XK_BackSpace
+        0xff1b => Some(0x01), // XK_Escape
+        _ => None,
     }
 }
 
@@ -871,7 +894,100 @@ mod tests {
 
         // A named key with no scancode and no character produces nothing
         // rather than a wrong keystroke.
-        assert!(i.key(0xff08, None, true).is_empty(), "XK_BackSpace");
+        assert!(i.key(0xffbe, None, true).is_empty(), "XK_F1");
+    }
+
+    /// Feed what `dvv_type` sends through the input layer, the way the run
+    /// loop does, and collect every event.
+    fn typed(text: &str) -> Vec<FastPathInputEvent> {
+        use remote_core::commands::ClientCommand;
+        let mut i = input();
+        let mut events = Vec::new();
+        for command in limb_core::keys::lower_type(text) {
+            let ClientCommand::Key {
+                keysym,
+                keycode,
+                down,
+            } = command
+            else {
+                panic!("lower_type produced {command:?}");
+            };
+            events.extend(i.key(keysym, keycode, down));
+        }
+        assert!(i.held_keys().is_empty(), "typing left a key held");
+        events
+    }
+
+    fn scancode_tap(code: u16) -> Vec<FastPathInputEvent> {
+        vec![
+            FastPathInputEvent::key(code, true, false, false).unwrap(),
+            FastPathInputEvent::key(code, false, false, false).unwrap(),
+        ]
+    }
+
+    /// Issue #144: every printable ASCII character `dvv_type` sends goes out
+    /// as exactly one unicode press and release of that code point, so the
+    /// remote layout cannot change what is typed.
+    #[test]
+    fn every_printable_ascii_character_types_as_one_unicode_pair() {
+        use rdp_pdu::input::fastpath::keyboard_flags as k;
+        for byte in b' '..=b'~' {
+            let c = char::from(byte);
+            assert_eq!(
+                typed(&c.to_string()),
+                vec![
+                    FastPathInputEvent::Unicode {
+                        flags: 0,
+                        code: u16::from(byte)
+                    },
+                    FastPathInputEvent::Unicode {
+                        flags: k::RELEASE,
+                        code: u16::from(byte)
+                    },
+                ],
+                "{c:?}"
+            );
+        }
+    }
+
+    /// Issue #144: Return, Tab, BackSpace and Escape have no character, and
+    /// `dvv_type` sends them with no key code, so they used to vanish. They
+    /// go out as their scancodes, which are the same on every layout.
+    #[test]
+    fn typed_control_characters_become_their_scancodes() {
+        assert_eq!(typed("\n"), scancode_tap(0x1c), "line feed is Enter");
+        assert_eq!(typed("\r"), scancode_tap(0x1c), "carriage return is Enter");
+        assert_eq!(typed("\t"), scancode_tap(0x0f), "Tab");
+        assert_eq!(typed("\u{8}"), scancode_tap(0x0e), "BackSpace");
+        assert_eq!(typed("\u{1b}"), scancode_tap(0x01), "Escape");
+
+        let mut expected = typed("a");
+        expected.extend(scancode_tap(0x1c));
+        expected.extend(typed("b"));
+        assert_eq!(typed("a\nb"), expected);
+
+        // Pinned as it is today: limb-core lowers "\r\n" to two Returns, and
+        // the agent plane tests rely on that.
+        let mut twice = scancode_tap(0x1c);
+        twice.extend(scancode_tap(0x1c));
+        assert_eq!(typed("\r\n"), twice);
+    }
+
+    /// A named key sent with only its keysym, as an agent does, behaves like
+    /// the physical key: held until released, and released by
+    /// `release_all`.
+    #[test]
+    fn a_named_key_without_a_key_code_is_held_until_released() {
+        let mut i = input();
+        assert_eq!(
+            i.key(0xff0d, None, true),
+            vec![FastPathInputEvent::key(0x1c, true, false, false).unwrap()]
+        );
+        assert_eq!(i.held_keys().len(), 1);
+        assert_eq!(
+            i.release_all(),
+            vec![FastPathInputEvent::key(0x1c, false, false, false).unwrap()]
+        );
     }
 
     /// View only suppresses every input PDU, which is the whole of the

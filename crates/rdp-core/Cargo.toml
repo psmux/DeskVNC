@@ -72,6 +72,9 @@ audio = []
 legacy-tls = ["vnc-transport/legacy-tls"]
 
 [dev-dependencies]
+# The typing tests lower text through the same function the agent plane
+# uses, so they test what dvv_type actually sends.
+limb-core = { path = "../limb-core" }
 tokio = { version = "1", features = ["full", "test-util"] }
 hex = { workspace = true }
 # The licensing tests play the licence server, which needs the private half
