@@ -87,7 +87,7 @@ fn look() -> Value {
     json!({
         "look": { "type": "boolean", "description": "After the action, wait for the screen to settle (blinking carets and clocks do not count as movement) and return the picture with the result, in this one call. It also clears the typing fence for the next dvv_type or dvv_key. Use it on almost every action: it replaces a dvv_wait and a dvv_screen." },
         "lookScale": { "type": "number", "description": "Scale of the returned picture, 0.5 by default. Ignored with lookRegion." },
-        "lookRegion": { "type": "object", "description": "Return only this native resolution region instead of the whole screen.", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" } } },
+        "lookRegion": { "type": "object", "description": "Return only this native resolution region instead of the whole screen, and judge settling inside it alone: the result's settledScope is then region, otherwise screen. settled is visual stability only; action.outcome says whether the input was delivered, and neither says the application did what was asked.", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" } } },
         "lookMs": { "type": "number", "description": "Longest to wait for the screen to settle before reading it anyway, 4000 by default." },
     })
 }

@@ -1514,6 +1514,22 @@ impl AttachedLimb {
                         break true;
                     }
                 }
+                // The same blink rule, and then only damage that reaches into
+                // the region counts as the region moving.
+                WaitUntil::RegionStable(region) => {
+                    let damage = self.inner.observatory.damage_now();
+                    if let Some(damage) = &damage {
+                        rects = rects.saturating_add(damage.rects.len() as u32);
+                    }
+                    let moved = damage.as_ref().is_some_and(|d| {
+                        !is_blink(d) && d.rects.iter().any(|r| r.intersect(region).area() > 0)
+                    });
+                    if moved {
+                        last_change = tokio::time::Instant::now();
+                    } else if last_change.elapsed() >= quiet {
+                        break true;
+                    }
+                }
                 // `00 R43` and `02 OQ-3`: text conditions are refused on a
                 // limb with no character grid, with a sentence naming the
                 // terminal sibling, because matching text on a desktop means

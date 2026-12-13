@@ -799,11 +799,19 @@ impl Server {
                 None,
             )
             .await;
+        // A look at one region asks whether that region settled: a clock
+        // elsewhere on the desktop is not an answer to it (issue 147). The
+        // scope is said beside `settled`, because the two answer different
+        // questions.
+        let (until, scope) = match opt_rect(args, "lookRegion") {
+            Some(region) => (WaitUntil::RegionStable(region), "region"),
+            None => (WaitUntil::ScreenStable, "screen"),
+        };
         let wait = plane
             .submit(
                 limb,
                 IntentKind::Wait {
-                    until: WaitUntil::ScreenStable,
+                    until,
                     quiet: Some(Duration::from_millis(LOOK_QUIET_MS)),
                     timeout: Some(Duration::from_millis(
                         opt_u64(args, "lookMs").unwrap_or(4_000).min(WAIT_CLAMP_MS),
@@ -833,7 +841,12 @@ impl Server {
         let mut content = acted["content"].as_array().cloned().unwrap_or_default();
         content.push(json!({
             "type": "text",
-            "text": if settled { "The screen settled; this is it now." } else { "The screen was still moving when the look ran out; this is it now." },
+            "text": match (settled, scope) {
+                (true, "region") => "The looked at region settled; this is it now. Settled says the pixels stopped changing, not that the application did what was asked.",
+                (false, "region") => "The looked at region was still moving when the look ran out; this is it now.",
+                (true, _) => "The screen settled; this is it now.",
+                (false, _) => "The screen was still moving when the look ran out; this is it now.",
+            },
         }));
         if let Some(items) = seen["content"].as_array() {
             content.extend(items.iter().cloned());
@@ -845,6 +858,7 @@ impl Server {
         {
             structured.insert("action".into(), acted["structuredContent"].clone());
             structured.insert("settled".into(), json!(settled));
+            structured.insert("settledScope".into(), json!(scope));
         }
         seen
     }
