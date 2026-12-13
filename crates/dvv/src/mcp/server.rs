@@ -88,6 +88,9 @@ pub struct Server {
     plane: Option<Arc<Plane>>,
     /// The deskvnc-sense programs that have dialled in, for `dvv_plan`.
     senses: Arc<crate::mcp::plan::Senses>,
+    /// Successful results without their JSON trailer, for a client that
+    /// reads `structuredContent`. Off unless `DVV_MCP_COMPACT=1` (issue 143).
+    compact: bool,
 }
 
 impl Server {
@@ -96,6 +99,7 @@ impl Server {
         Server {
             plane: Some(plane),
             senses: Arc::default(),
+            compact: compact_from_env(),
         }
     }
 
@@ -104,7 +108,16 @@ impl Server {
         Server {
             plane: None,
             senses: Arc::default(),
+            compact: compact_from_env(),
         }
+    }
+
+    /// The same server with compact results on or off, whatever the
+    /// environment says.
+    #[must_use]
+    pub fn compact(mut self, on: bool) -> Server {
+        self.compact = on;
+        self
     }
 
     /// Read messages until the input ends, answering each.
@@ -155,7 +168,11 @@ impl Server {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                jsonrpc::reply(id, self.call(name, &arguments).await)
+                let mut result = self.call(name, &arguments).await;
+                if self.compact {
+                    format::compact(&mut result);
+                }
+                jsonrpc::reply(id, result)
             }
             "ping" => jsonrpc::reply(id, json!({})),
             "tasks/list" => jsonrpc::fail(
@@ -2371,4 +2388,9 @@ fn opt_rect(args: &Value, key: &str) -> Option<limb_core::Rect> {
         opt_u16(rect, "w")?,
         opt_u16(rect, "h")?,
     ))
+}
+
+/// Whether this process was started with compact results asked for.
+fn compact_from_env() -> bool {
+    format::compact_requested(std::env::var(format::COMPACT_ENV).ok().as_deref())
 }
