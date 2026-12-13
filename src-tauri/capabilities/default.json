@@ -85,6 +85,7 @@
     "allow-connect-session",
     "allow-connect-boundary",
     "allow-boundary-permission",
+    "allow-boundary-sound",
     "allow-boundary-provider-start",
     "allow-boundary-provider-status",
     "allow-boundary-provider-cancel",
