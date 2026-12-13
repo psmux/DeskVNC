@@ -376,10 +376,9 @@ impl Walk {
                 self.drag_points = self.drag_points.saturating_add(1);
                 self.drag_at = Some(at);
             }
-            StepMark::DragRelease => {
-                self.drag_held = false;
-                self.drag_at = None;
-            }
+            // The button comes up where it last was, so that point stays:
+            // it is what the settlement reports as `released_at`.
+            StepMark::DragRelease => self.drag_held = false,
         }
     }
 

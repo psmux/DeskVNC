@@ -84,6 +84,52 @@ async fn a_drag_arrives_before_it_presses_and_travels_before_it_releases() {
     );
 }
 
+/// A drag that finished reports where the button actually came up, not the
+/// origin of the framebuffer. Issue 142: a completed drag from (10,10) to
+/// (90,90) settled with `released_at` at (0,0).
+#[tokio::test]
+async fn a_completed_drag_reports_the_point_it_released_at() {
+    let grant = operator("att_drag", "desk.example");
+    let (_registry, limb, mut rx) =
+        connected(tight(), &grant, "desk.example", TestLimb::desktop(), 256);
+    let now = LeaseInstant::from_millis(1_000);
+    let party = Party::new(grant.id().clone(), HolderKind::Agent, "the test");
+    let transition = limb.acquire(AcquireRequest::new(party), now).unwrap();
+    limb.honour(&transition, now).await;
+    drain(&mut rx);
+
+    let settlement = limb
+        .dispatch(
+            &grant,
+            fenced(
+                &limb,
+                &grant,
+                IntentKind::Drag {
+                    from: Point::new(10, 10),
+                    to: Point::new(90, 90),
+                    button: Button::Left,
+                },
+            ),
+            now,
+        )
+        .await;
+    match settlement.progress {
+        Progress::Drag {
+            released_at,
+            points_delivered,
+            release_synthesised,
+        } => {
+            assert_eq!(released_at, Point::new(90, 90), "released where it aimed");
+            assert_eq!(
+                points_delivered, 3,
+                "two intermediate points and the target"
+            );
+            assert!(!release_synthesised, "the drag let go by itself");
+        }
+        other => panic!("a drag settles as a drag: {other:?}"),
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_preemption_mid_drag_releases_the_button_and_says_where_it_landed() {
     let grant = operator("att_interrupted", "desk.example");
