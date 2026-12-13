@@ -256,6 +256,7 @@ pub fn run() {
             commands::hosts::list_hosts,
             commands::hosts::get_host,
             commands::hosts::save_host,
+            commands::hosts::ensure_auto_host,
             commands::hosts::delete_host,
             commands::hosts::touch_connected,
             commands::hosts::list_groups,

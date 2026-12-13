@@ -30,7 +30,8 @@ use vnc_core::{
 };
 
 use crate::state::{
-    AppState, ExistingWindow, MachineKey, PendingCredentialSave, SessionEntry, UsedCredential,
+    AppState, ExistingWindow, MachineKey, PendingCredentialSave, SessionEntry, SessionFacts,
+    UsedCredential,
 };
 use crate::windows::validate_session_id;
 use crate::{framing, windows};
@@ -401,7 +402,7 @@ fn write_credentials(
     // Mirror the flag the library uses to draw the key icon. A failure
     // here is cosmetic, the secret itself is already stored.
     match store.get_host(profile_id) {
-        Ok(Some(mut profile)) => {
+        Ok(Some(profile)) => {
             // A host that signed in with a saved credential and was then
             // given something else at the prompt keeps what it was given:
             // it is unlinked, or the saved credential would be written over
@@ -416,11 +417,10 @@ fn write_credentials(
             let unlink = unlink_after_typed_save(&profile, named.as_ref());
             if unlink {
                 tracing::info!(profile = %profile_id, "a typed credential replaces the saved one this host used");
-                profile.credential_id = None;
             }
             if !profile.has_password || unlink {
-                profile.has_password = true;
-                if let Err(e) = store.save_host(&profile) {
+                let unlink_id = unlink.then_some(profile.credential_id.as_deref()).flatten();
+                if let Err(e) = store.mark_typed_credential_saved(profile_id, unlink_id) {
                     tracing::warn!(profile = %profile_id, "failed to set has_password: {e}");
                 }
             }
@@ -486,6 +486,20 @@ fn credential_home(save_requested: bool, session: Option<&SessionEntry>) -> Cred
     }
 }
 
+fn record_saved_connection(
+    facts: &Mutex<SessionFacts>,
+    store: &vnc_store::Store,
+    host_id: &str,
+) -> vnc_store::Result<bool> {
+    let mut facts = facts.lock();
+    if facts.saved_connection_counted {
+        return Ok(false);
+    }
+    store.touch_connected(host_id)?;
+    facts.saved_connection_counted = true;
+    Ok(true)
+}
+
 /// Turn an ad-hoc session into a saved host so its remembered password has
 /// somewhere to live, then store the password against it.
 ///
@@ -498,6 +512,7 @@ fn adopt_session_host(
     app: &AppHandle,
     ctx: &CredentialSaveCtx,
     sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>,
+    facts: Arc<Mutex<SessionFacts>>,
     session_id: &str,
     protocol: ProtocolKind,
     address: String,
@@ -530,7 +545,7 @@ fn adopt_session_host(
         }
         // The connection this host was born from is live, so the tile would
         // otherwise claim the machine has never been connected to.
-        if let Err(e) = store.touch_connected(&profile.id) {
+        if let Err(e) = record_saved_connection(&facts, &store, &profile.id) {
             tracing::warn!(profile = %profile.id, "failed to record the connection: {e}");
         }
         write_credentials(&store, &credentials, &profile.id, &pending);
@@ -665,21 +680,26 @@ fn persist_now(
     // can be saved as a host with it later.
     mark_used_proven(&ctx.used, session_id);
     let pending = ctx.pending.lock().remove(session_id);
-    let (home, protocol) = {
+    let (home, protocol, facts) = {
         let sessions = sessions.lock();
         let entry = sessions.get(session_id);
         (
             credential_home(pending.is_some(), entry),
             entry.map(SessionEntry::protocol).unwrap_or_default(),
+            entry.map(|entry| entry.facts.clone()),
         )
     };
     match (home, pending) {
         (CredentialHome::Profile(profile_id), Some(pending)) => {
             persist_credentials(ctx, profile_id, pending)
         }
-        (CredentialHome::AdoptEndpoint { address, port }, Some(pending)) => adopt_session_host(
-            app, ctx, sessions, session_id, protocol, address, port, pending,
-        ),
+        (CredentialHome::AdoptEndpoint { address, port }, Some(pending)) => {
+            if let Some(facts) = facts {
+                adopt_session_host(
+                    app, ctx, sessions, facts, session_id, protocol, address, port, pending,
+                );
+            }
+        }
         // Nothing asked for, or nothing left to attribute it to.
         _ => {}
     }
@@ -2655,7 +2675,7 @@ pub async fn bind_session_to_host(
         .await?
         .ok_or_else(|| "That saved host no longer exists.".to_string())?;
 
-    let protocol = {
+    let (protocol, facts) = {
         let mut sessions = state.sessions.lock();
         let entry = sessions
             .get_mut(&session_id)
@@ -2663,9 +2683,20 @@ pub async fn bind_session_to_host(
         if !host_matches_session(&profile, &entry.address, entry.port) {
             return Err("That saved host is for a different address.".to_string());
         }
+        let facts = entry.profile_id.is_none().then(|| entry.facts.clone());
         entry.profile_id = Some(profile.id.clone());
-        entry.protocol()
+        (entry.protocol(), facts)
     };
+
+    if let Some(facts) = facts {
+        let store = state.store.clone();
+        let id = profile.id.clone();
+        if let Err(error) =
+            super::blocking(move || record_saved_connection(&facts, &store, &id)).await
+        {
+            tracing::warn!(profile = %profile.id, "failed to record the connection: {error}");
+        }
+    }
 
     let credential = save_credentials
         .then(|| {
@@ -3759,6 +3790,106 @@ mod save_session_as_host_tests {
         let used = typed(Some("alex"), true);
         let printed = format!("{used:?}");
         assert!(!printed.contains(&used.credential.password), "{printed}");
+    }
+
+    #[test]
+    fn concurrent_host_bindings_claim_one_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(vnc_store::Store::open(Some(dir.path().to_path_buf())).unwrap());
+        let host = vnc_store::HostProfile::default();
+        store.save_host(&host).unwrap();
+        let facts = Arc::new(Mutex::new(SessionFacts::default()));
+        let one = facts.clone();
+        let two = facts.clone();
+        let store_one = store.clone();
+        let store_two = store.clone();
+        let id_one = host.id.clone();
+        let id_two = host.id.clone();
+        let first =
+            std::thread::spawn(move || record_saved_connection(&one, &store_one, &id_one).unwrap());
+        let second =
+            std::thread::spawn(move || record_saved_connection(&two, &store_two, &id_two).unwrap());
+
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+        assert!(!record_saved_connection(&facts, &store, &host.id).unwrap());
+        assert_eq!(store.get_host(&host.id).unwrap().unwrap().connect_count, 1);
+    }
+
+    #[test]
+    fn failed_connection_record_can_be_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = vnc_store::Store::open(Some(dir.path().to_path_buf())).unwrap();
+        let facts = Mutex::new(SessionFacts::default());
+        let host = vnc_store::HostProfile::default();
+
+        assert!(record_saved_connection(&facts, &store, &host.id).is_err());
+        assert!(!facts.lock().saved_connection_counted);
+        store.save_host(&host).unwrap();
+        assert!(record_saved_connection(&facts, &store, &host.id).unwrap());
+        assert_eq!(store.get_host(&host.id).unwrap().unwrap().connect_count, 1);
+    }
+
+    #[test]
+    fn concurrent_auto_save_and_credential_adoption_record_same_host_once() {
+        use std::sync::Barrier;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(vnc_store::Store::open(Some(dir.path().to_path_buf())).unwrap());
+        let credentials = Arc::new(vnc_store::CredentialStore::new_with_file_backend(
+            dir.path().to_path_buf(),
+        ));
+        credentials
+            .unlock(&uuid::Uuid::new_v4().to_string())
+            .unwrap();
+        let pending = typed(None, true).credential;
+        let expected_password = pending.password.clone();
+        let facts = Arc::new(Mutex::new(SessionFacts::default()));
+        let barrier = Arc::new(Barrier::new(2));
+        let auto_store = store.clone();
+        let auto_facts = facts.clone();
+        let auto_barrier = barrier.clone();
+        let auto = std::thread::spawn(move || {
+            let profile = vnc_store::HostProfile {
+                address: "box.example".into(),
+                friendly_name: "Studio".into(),
+                ..Default::default()
+            };
+            auto_barrier.wait();
+            let (host, _) = auto_store.ensure_auto_host(&profile, true).unwrap();
+            record_saved_connection(&auto_facts, &auto_store, &host.id).unwrap();
+            host.id
+        });
+        let credential_store = store.clone();
+        let credential_facts = facts.clone();
+        let credentials_to_write = credentials.clone();
+        let credential = std::thread::spawn(move || {
+            barrier.wait();
+            let host = credential_store
+                .adopt_endpoint_for(ProtocolKind::Vnc, "box.example", 5900)
+                .unwrap();
+            record_saved_connection(&credential_facts, &credential_store, &host.id).unwrap();
+            write_credentials(&credential_store, &credentials_to_write, &host.id, &pending);
+            host.id
+        });
+
+        let auto_id = auto.join().unwrap();
+        let credential_id = credential.join().unwrap();
+        assert_eq!(auto_id, credential_id);
+        let hosts = store.list_hosts().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].id, credential_id);
+        assert_eq!(hosts[0].friendly_name, "Studio");
+        assert_eq!(hosts[0].connect_count, 1);
+        assert!(hosts[0].has_password);
+        assert_eq!(
+            credentials
+                .load(&auto_id)
+                .unwrap()
+                .unwrap()
+                .vnc_password
+                .as_deref(),
+            Some(expected_password.as_str())
+        );
     }
 
     #[test]

@@ -26,6 +26,7 @@
     "allow-list-hosts",
     "allow-get-host",
     "allow-save-host",
+    "allow-ensure-auto-host",
     "allow-delete-host",
     "allow-touch-connected",
     "allow-list-groups",

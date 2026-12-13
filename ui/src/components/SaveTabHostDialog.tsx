@@ -119,9 +119,6 @@ export function SaveTabHostDialog({
           hostId: saved.id,
           saveCredentials: creds.used && saveCreds,
         });
-        // The connection this host came from is live, so it should not read
-        // as never connected to, and Recents should list it.
-        if (!existing) await safeInvoke("touch_connected", { hostId: saved.id }, null);
       }
       bindHost(session.id, saved.id, saved.friendlyName);
       void refresh();

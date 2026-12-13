@@ -112,6 +112,7 @@ fn main() {
             "list_hosts",
             "get_host",
             "save_host",
+            "ensure_auto_host",
             "delete_host",
             "touch_connected",
             "list_groups",
