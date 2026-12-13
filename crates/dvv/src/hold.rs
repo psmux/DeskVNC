@@ -235,7 +235,9 @@ pub async fn run(plane: Arc<Plane>, idle: Duration) -> i32 {
         return 1;
     }
 
-    let server = Arc::new(Server::new(plane.clone()));
+    // The holder answers CLI verbs, which print the text and its JSON
+    // trailer, so it is never compact whatever the environment says.
+    let server = Arc::new(Server::new(plane.clone()).compact(false));
     let last_call = Arc::new(tokio::sync::Mutex::new(Instant::now()));
     let held_any = Arc::new(AtomicBool::new(false));
     let (done_tx, mut done_rx) = tokio::sync::mpsc::channel::<()>(1);
@@ -294,7 +296,9 @@ pub async fn run(plane: Arc<Plane>, idle: Duration) -> i32 {
         }
     };
 
-    let server = Arc::new(Server::new(plane.clone()));
+    // The holder answers CLI verbs, which print the text and its JSON
+    // trailer, so it is never compact whatever the environment says.
+    let server = Arc::new(Server::new(plane.clone()).compact(false));
     let last_call = Arc::new(tokio::sync::Mutex::new(Instant::now()));
     let held_any = Arc::new(AtomicBool::new(false));
     let (done_tx, mut done_rx) = tokio::sync::mpsc::channel::<()>(1);

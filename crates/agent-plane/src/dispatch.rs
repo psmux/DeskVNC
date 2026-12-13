@@ -376,10 +376,9 @@ impl Walk {
                 self.drag_points = self.drag_points.saturating_add(1);
                 self.drag_at = Some(at);
             }
-            StepMark::DragRelease => {
-                self.drag_held = false;
-                self.drag_at = None;
-            }
+            // The button comes up where it last was, so that point stays:
+            // it is what the settlement reports as `released_at`.
+            StepMark::DragRelease => self.drag_held = false,
         }
     }
 
@@ -1510,6 +1509,22 @@ impl AttachedLimb {
                         rects = rects.saturating_add(damage.rects.len() as u32);
                     }
                     if damage.as_ref().is_some_and(|d| !is_blink(d)) {
+                        last_change = tokio::time::Instant::now();
+                    } else if last_change.elapsed() >= quiet {
+                        break true;
+                    }
+                }
+                // The same blink rule, and then only damage that reaches into
+                // the region counts as the region moving.
+                WaitUntil::RegionStable(region) => {
+                    let damage = self.inner.observatory.damage_now();
+                    if let Some(damage) = &damage {
+                        rects = rects.saturating_add(damage.rects.len() as u32);
+                    }
+                    let moved = damage.as_ref().is_some_and(|d| {
+                        !is_blink(d) && d.rects.iter().any(|r| r.intersect(region).area() > 0)
+                    });
+                    if moved {
                         last_change = tokio::time::Instant::now();
                     } else if last_change.elapsed() >= quiet {
                         break true;

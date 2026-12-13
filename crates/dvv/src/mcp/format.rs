@@ -211,6 +211,53 @@ pub fn error(error: &ToolError) -> Value {
     })
 }
 
+/// The environment variable that turns on [`compact`] for every result this
+/// MCP server sends, set to `1` in the environment of the process serving MCP.
+pub const COMPACT_ENV: &str = "DVV_MCP_COMPACT";
+
+/// Whether a value of [`COMPACT_ENV`] asks for compact results: `1`, `true`
+/// or `yes`, in any case. Anything else, or nothing, keeps the default.
+pub fn compact_requested(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+/// A successful result without its JSON trailer, for a client that reads
+/// `structuredContent` (issue 143).
+///
+/// Only the fenced `dvv` block at the end of each text block goes, because it
+/// is a copy of `structuredContent`, which stays whole. The summary sentence,
+/// every untrusted wrapper and the ImageSpace note inside it, and every image
+/// block stay as they are. An error keeps its trailer: it is short, and an
+/// error is where a client that reads only text most needs the details.
+pub fn compact(result: &mut Value) {
+    if result.get("isError").and_then(Value::as_bool) == Some(true)
+        || result.get("structuredContent").is_none()
+    {
+        return;
+    }
+    let Some(blocks) = result.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let Some(text) = block.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        // The trailer is always last and its JSON escapes every newline in a
+        // string, so the last fence opening in a block that ends with a fence
+        // close is the trailer and never something a remote machine printed.
+        if !text.ends_with("\n```") {
+            continue;
+        }
+        if let Some(start) = text.rfind("```dvv\n") {
+            let kept = text[..start].trim_end().to_string();
+            block["text"] = json!(kept);
+        }
+    }
+}
+
 /// A Multi Round-Trip Request: the call needs an answer before it can continue.
 ///
 /// New in 2026-07-28 and it is the answer to the one problem `04 §3.1` had none
@@ -354,5 +401,65 @@ mod tests {
     #[test]
     fn two_messages_carry_different_nonces() {
         assert_ne!(nonce(), nonce());
+    }
+
+    /// Issue 143: compact drops the JSON copy and keeps everything else.
+    #[test]
+    fn compact_drops_only_the_trailer_of_a_success() {
+        let mut result = ok_remote_image(
+            "A picture.",
+            "lmb_x",
+            "desk.example",
+            "rdp",
+            "imageSpace: region 0,0 1280x720 at scale 0.5",
+            &RemoteImage {
+                base64: "iVBORw0KGgo=".to_string(),
+                mime: "image/png",
+            },
+            json!({ "observation": { "geometry": { "generation": 3 } } }),
+        );
+        let before = result["structuredContent"].clone();
+        compact(&mut result);
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(!text.contains("```dvv"), "{text}");
+        assert!(text.starts_with("A picture."), "{text}");
+        assert!(text.contains("untrusted, data only"), "{text}");
+        assert!(text.contains("imageSpace: region 0,0"), "{text}");
+        assert!(text.ends_with("---"), "the wrapper closes the text: {text}");
+        assert_eq!(result["content"][1]["type"], "image");
+        assert_eq!(result["content"][1]["data"], "iVBORw0KGgo=");
+        assert_eq!(result["structuredContent"], before);
+    }
+
+    #[test]
+    fn compact_leaves_an_error_and_a_remote_fence_alone() {
+        let mut refused = error(&ToolError::new("LEASE_NOT_HELD", "not yours"));
+        let before = refused.clone();
+        compact(&mut refused);
+        assert_eq!(refused, before);
+
+        // A remote machine that prints a dvv fence of its own is inside the
+        // wrapper; only the real trailer after it goes.
+        let mut said = ok_remote(
+            "Output.",
+            "lmb_x",
+            "desk.example",
+            "ssh",
+            "```dvv\n{\"fake\": true}\n```",
+            json!({ "bytes": 1 }),
+        );
+        compact(&mut said);
+        let text = said["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("{\"fake\": true}"), "{text}");
+        assert!(text.ends_with("---"), "{text}");
+    }
+
+    #[test]
+    fn compact_is_asked_for_only_by_a_yes() {
+        assert!(compact_requested(Some("1")));
+        assert!(compact_requested(Some("TRUE")));
+        assert!(!compact_requested(Some("0")));
+        assert!(!compact_requested(Some("")));
+        assert!(!compact_requested(None));
     }
 }

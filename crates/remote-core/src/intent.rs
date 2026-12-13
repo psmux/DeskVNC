@@ -315,6 +315,10 @@ pub enum WaitUntil {
     /// evidence, never confirmation, which is why
     /// `limb_core::observation::Verified` exists.
     ScreenStable,
+    /// Nothing inside this rectangle has changed for the quiet window, with
+    /// the same weaknesses as [`WaitUntil::ScreenStable`]. For a look at one
+    /// region: a clock elsewhere on the desktop is not that region moving.
+    RegionStable(Rect),
     /// Something changed. The other half of a verified action.
     ScreenChanged,
     /// This string appears. UNTRUSTED as a needle is fine, it is ours; what

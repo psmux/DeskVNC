@@ -55,10 +55,15 @@ pub struct Client {
 impl Client {
     /// Start a server over this plane and connect to it.
     pub fn connect(plane: Arc<Plane>) -> Client {
+        Client::serve(Server::new(plane))
+    }
+
+    /// Connect to this server, for a test that builds the server itself.
+    #[allow(dead_code)]
+    pub fn serve(server: Server) -> Client {
         let (client, server_side) = tokio::io::duplex(256 * 1024);
         let (server_read, server_write) = tokio::io::split(server_side);
         let server = tokio::spawn(async move {
-            let server = Server::new(plane);
             let connection = Connection::new(BufReader::new(server_read), server_write);
             let _ = server.serve(connection).await;
         });

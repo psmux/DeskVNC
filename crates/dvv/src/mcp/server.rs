@@ -88,6 +88,9 @@ pub struct Server {
     plane: Option<Arc<Plane>>,
     /// The deskvnc-sense programs that have dialled in, for `dvv_plan`.
     senses: Arc<crate::mcp::plan::Senses>,
+    /// Successful results without their JSON trailer, for a client that
+    /// reads `structuredContent`. Off unless `DVV_MCP_COMPACT=1` (issue 143).
+    compact: bool,
 }
 
 impl Server {
@@ -96,6 +99,7 @@ impl Server {
         Server {
             plane: Some(plane),
             senses: Arc::default(),
+            compact: compact_from_env(),
         }
     }
 
@@ -104,7 +108,16 @@ impl Server {
         Server {
             plane: None,
             senses: Arc::default(),
+            compact: compact_from_env(),
         }
+    }
+
+    /// The same server with compact results on or off, whatever the
+    /// environment says.
+    #[must_use]
+    pub fn compact(mut self, on: bool) -> Server {
+        self.compact = on;
+        self
     }
 
     /// Read messages until the input ends, answering each.
@@ -155,7 +168,11 @@ impl Server {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                jsonrpc::reply(id, self.call(name, &arguments).await)
+                let mut result = self.call(name, &arguments).await;
+                if self.compact {
+                    format::compact(&mut result);
+                }
+                jsonrpc::reply(id, result)
             }
             "ping" => jsonrpc::reply(id, json!({})),
             "tasks/list" => jsonrpc::fail(
@@ -515,23 +532,53 @@ impl Server {
             "dvv_key" => {
                 let chord = require_str(args, "keys")?;
                 let (keys, resolved) = actions::parse_keys(&[chord])?;
+                let requested = key_repeat(args)?;
                 let limb = plane.resolve(&selector(args))?;
-                let settlement = plane
-                    .submit_for(
-                        &limb,
-                        IntentKind::Press { keys },
-                        None,
-                        opt_str(args, "reason"),
-                    )
-                    .await?;
-                Ok(self
-                    .look_after(
-                        &limb,
-                        &settlement,
-                        args,
-                        self.settled(&limb, &settlement, json!({ "resolved": resolved })),
-                    )
-                    .await)
+                // One intent per press, so every press is fenced and leased
+                // exactly as a single one is, and the first that does not go
+                // stops the rest.
+                let mut completed = 0u64;
+                let settlement = loop {
+                    let pressed = plane
+                        .submit_for(
+                            &limb,
+                            IntentKind::Press { keys: keys.clone() },
+                            None,
+                            opt_str(args, "reason"),
+                        )
+                        .await;
+                    let settlement = match pressed {
+                        Ok(settlement) => settlement,
+                        Err(error) if requested > 1 => {
+                            let mut value = format::error(&error);
+                            note_repeat(&mut value, requested, completed);
+                            return Ok(value);
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let went = matches!(
+                        settlement.outcome,
+                        limb_core::observation::Outcome::Done {
+                            delivered: true,
+                            ..
+                        }
+                    );
+                    if went {
+                        completed += 1;
+                    }
+                    if !went || completed == requested {
+                        break settlement;
+                    }
+                };
+                let mut extra = json!({ "resolved": resolved });
+                if requested > 1 {
+                    extra["repeat"] = repeat_json(requested, completed);
+                }
+                let mut acted = self.settled(&limb, &settlement, extra);
+                if requested > 1 && completed < requested {
+                    note_repeat(&mut acted, requested, completed);
+                }
+                Ok(self.look_after(&limb, &settlement, args, acted).await)
             }
             "dvv_screen" => self.screen(args).await,
             other => Err(ToolError::new(
@@ -769,11 +816,19 @@ impl Server {
                 None,
             )
             .await;
+        // A look at one region asks whether that region settled: a clock
+        // elsewhere on the desktop is not an answer to it (issue 147). The
+        // scope is said beside `settled`, because the two answer different
+        // questions.
+        let (until, scope) = match opt_rect(args, "lookRegion") {
+            Some(region) => (WaitUntil::RegionStable(region), "region"),
+            None => (WaitUntil::ScreenStable, "screen"),
+        };
         let wait = plane
             .submit(
                 limb,
                 IntentKind::Wait {
-                    until: WaitUntil::ScreenStable,
+                    until,
                     quiet: Some(Duration::from_millis(LOOK_QUIET_MS)),
                     timeout: Some(Duration::from_millis(
                         opt_u64(args, "lookMs").unwrap_or(4_000).min(WAIT_CLAMP_MS),
@@ -803,7 +858,12 @@ impl Server {
         let mut content = acted["content"].as_array().cloned().unwrap_or_default();
         content.push(json!({
             "type": "text",
-            "text": if settled { "The screen settled; this is it now." } else { "The screen was still moving when the look ran out; this is it now." },
+            "text": match (settled, scope) {
+                (true, "region") => "The looked at region settled; this is it now. Settled says the pixels stopped changing, not that the application did what was asked.",
+                (false, "region") => "The looked at region was still moving when the look ran out; this is it now.",
+                (true, _) => "The screen settled; this is it now.",
+                (false, _) => "The screen was still moving when the look ran out; this is it now.",
+            },
         }));
         if let Some(items) = seen["content"].as_array() {
             content.extend(items.iter().cloned());
@@ -815,6 +875,7 @@ impl Server {
         {
             structured.insert("action".into(), acted["structuredContent"].clone());
             structured.insert("settled".into(), json!(settled));
+            structured.insert("settledScope".into(), json!(scope));
         }
         seen
     }
@@ -1534,6 +1595,66 @@ fn server_info() -> Value {
         "title": "DeskVNCViewer agent plane",
         "version": crate::DVV_VERSION,
     })
+}
+
+/// The most presses one `dvv_key` call may ask for. A count is a promise
+/// made without looking, so it is kept small; more than this is refused, not
+/// clamped, because a clamped count is a different call than the one made.
+pub const MAX_KEY_REPEAT: u64 = 50;
+
+/// `dvv_key`'s `repeat`: 1 when absent, refused when it is not a whole number
+/// from 1 to [`MAX_KEY_REPEAT`].
+fn key_repeat(args: &Value) -> Result<u64, ToolError> {
+    let Some(raw) = args.get("repeat").filter(|v| !v.is_null()) else {
+        return Ok(1);
+    };
+    match raw.as_u64() {
+        Some(n) if (1..=MAX_KEY_REPEAT).contains(&n) => Ok(n),
+        _ => Err(ToolError::bad_request(format!(
+            "repeat is {raw}, and it must be a whole number from 1 to {MAX_KEY_REPEAT}. Nothing was pressed. For more, read the screen and send another call."
+        ))),
+    }
+}
+
+fn repeat_json(requested: u64, completed: u64) -> Value {
+    json!({ "requested": requested, "completed": completed })
+}
+
+/// Say in a repeated press's result how many of the presses went, in the
+/// structured result and in the sentence a model reads first.
+fn note_repeat(value: &mut Value, requested: u64, completed: u64) {
+    let rest = requested - completed;
+    let sentence = if completed == 0 {
+        format!("Pressed 0 of {requested} times, then stopped.")
+    } else {
+        format!("Pressed {completed} of {requested} times, then stopped: to finish, ask for repeat {rest}, not {requested}.")
+    };
+    let old = value
+        .get("structuredContent")
+        .and_then(|s| s.get("message"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let text = value
+        .get_mut("content")
+        .and_then(|c| c.get_mut(0))
+        .and_then(|block| block.get_mut("text"));
+    match (old, text) {
+        (Some(old), Some(text)) => {
+            let new = format!("{old} {sentence}");
+            *text = json!(text.as_str().unwrap_or_default().replacen(&old, &new, 1));
+            if let Some(object) = value
+                .get_mut("structuredContent")
+                .and_then(Value::as_object_mut)
+            {
+                object.insert("message".to_string(), json!(new));
+            }
+        }
+        (None, Some(text)) => {
+            *text = json!(format!("{sentence} {}", text.as_str().unwrap_or_default()));
+        }
+        _ => {}
+    }
+    attach(value, "repeat", repeat_json(requested, completed));
 }
 
 fn attach(value: &mut Value, key: &str, extra: Value) {
@@ -2267,4 +2388,9 @@ fn opt_rect(args: &Value, key: &str) -> Option<limb_core::Rect> {
         opt_u16(rect, "w")?,
         opt_u16(rect, "h")?,
     ))
+}
+
+/// Whether this process was started with compact results asked for.
+fn compact_from_env() -> bool {
+    format::compact_requested(std::env::var(format::COMPACT_ENV).ok().as_deref())
 }

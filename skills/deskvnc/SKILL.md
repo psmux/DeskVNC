@@ -49,6 +49,7 @@ dvv click <id> <x> <y>               # x and y are REMOTE pixels, see below
 dvv click <id> <x> <y> --action double
 dvv type <id> "text to type"         # then dvv key <id> Enter to submit
 dvv key <id> super+r                 # shortcuts: ctrl+l, alt+F4, Enter, Escape, Tab
+dvv key <id> Down --repeat 5         # the same key up to 50 times; stops at the first refused press
 dvv wait <id> --until screen-stable
 dvv reconnect <id>                   # if the screen stays black or frozen
 dvv close <id>                       # when done

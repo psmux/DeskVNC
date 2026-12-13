@@ -67,6 +67,17 @@ while an agent is connected sees it again only when that agent next asks for a
 machine. Set `DVV_NO_START=1` in the server's environment and `dvv` never
 starts it; the calls that need it then fail saying the app is not running.
 
+Every successful tool result carries its data twice: in `structuredContent`,
+and again as a JSON block at the end of the text. A client that reads
+`structuredContent` can skip the second copy: set `DVV_MCP_COMPACT=1` in the
+environment of `dvv mcp`, the process an MCP client starts or reaches over
+HTTP. The text then keeps only its summary sentence, and everything
+else stays as it was: images, the ImageSpace note that turns a picture
+coordinate into a machine coordinate, the labels around anything a machine
+showed or printed, and the whole `structuredContent`, action results
+included. Errors are never shortened, and `dvv` verbs in a shell print the
+whole result either way. Off by default.
+
 An agent installed after the app last started is picked up on the next launch,
 or straight away with **Connect now** in the AI Agents panel. An agent that was
 already open when it was connected needs a restart to see the new tools. After

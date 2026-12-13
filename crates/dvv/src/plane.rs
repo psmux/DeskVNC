@@ -2994,7 +2994,7 @@ impl limb_core::limb::Limb for RemoteLimb {
                 preference: Preference::Fallback,
                 preference_reason: "Pixels cost more than text and say less: read a machine over SSH where it answers there, and act here.",
                 steer_away: Some(
-                    "If this machine also answers over SSH, read there and act here. Reading changed regions is far cheaper than a full frame: ask for a screen read with no region after an action, not a whole desktop.",
+                    "If this machine also answers over SSH, read there and act here. Reading changed regions is far cheaper than a full frame: after an action call dvv_screen with form \"damage-crop\", which returns only the changed regions, not a whole desktop.",
                 ),
             },
             _ => LimbDescription {
@@ -5276,6 +5276,23 @@ pub fn state_json(state: &SessionState) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 146: the steer away told agents to read "with no region", but a
+    /// dvv_screen with no form is a full frame. The words must name the
+    /// parameter and the value that read only what changed.
+    #[test]
+    fn the_desktop_steer_away_names_the_damage_crop_form() {
+        use limb_core::limb::Limb;
+        let card = RemoteLimb::new(ProtocolKind::Rdp, true).describe();
+        let steer = card
+            .steer_away
+            .expect("a desktop with a mirror steers away");
+        assert!(
+            steer.contains("form \"damage-crop\""),
+            "the guidance names the real parameter: {steer}"
+        );
+        assert!(!steer.contains("no region"), "{steer}");
+    }
 
     /// Refused before anything is spawned: the environment first, then a
     /// person turning AI agents off in the app (issue #72).
