@@ -10,6 +10,16 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* The desktop app can be shown in Japanese (#149). Preferences ▸ General ▸
+  Language lists 日本語, and Follow System picks it on a computer set to
+  Japanese. It covers the same screens and native menus as Simplified
+  Chinese; anything not translated yet appears in English. In Japanese the
+  interface puts Japanese fonts ahead of the Chinese ones, so Windows draws
+  it in Yu Gothic UI rather than Microsoft YaHei UI, and lines break between
+  phrases rather than in the middle of a word.
+
 ## [0.37.4] (2026-12-12)
 
 ### Added

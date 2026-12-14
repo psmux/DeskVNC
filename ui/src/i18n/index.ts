@@ -13,7 +13,7 @@
  *     t("Delete {name}?", { name: host.friendlyName })
  *
  * Counts go through `tn`, which picks the plural form by the language's own
- * rules (`Intl.PluralRules`). Chinese has one form; English has two; Polish
+ * rules (`Intl.PluralRules`). Chinese and Japanese have one form; English has two; Polish
  * or Arabic have more, and the catalog entry for those can be an object of
  * forms keyed `one`, `few`, `many`, `other` and so on.
  *
@@ -22,6 +22,7 @@
  * same place as everything else.
  */
 import { useSyncExternalStore } from "react";
+import ja from "./locales/ja.json";
 import zhCN from "./locales/zh-CN.json";
 
 /** A plural entry: one string per CLDR plural category the language uses. */
@@ -35,6 +36,7 @@ export type Catalog = Record<string, string | PluralForms>;
 export const LANGUAGES = [
   { code: "en", name: "English" },
   { code: "zh-CN", name: "简体中文" },
+  { code: "ja", name: "日本語" },
 ] as const;
 
 export type Language = (typeof LANGUAGES)[number]["code"];
@@ -44,6 +46,7 @@ export type LanguagePreference = Language | "system";
 const CATALOGS: Record<Language, Catalog> = {
   en: {},
   "zh-CN": zhCN as Catalog,
+  ja: ja as Catalog,
 };
 
 export function catalogFor(language: Language): Catalog {
@@ -59,11 +62,15 @@ export function catalogFor(language: Language): Catalog {
  * or English, since showing Simplified to someone who reads Traditional is not
  * a translation they asked for. macOS and Windows write tags with an
  * underscore now and then (`zh_CN`), which is accepted too.
+ *
+ * Japanese has one written form, so `ja`, `ja-JP` and any other `ja-` tag
+ * are all Japanese.
  */
 export function matchLanguage(tag: string): Language | null {
   const parts = tag.trim().replace(/_/g, "-").toLowerCase().split("-");
   const lang = parts[0];
   if (lang === "en") return "en";
+  if (lang === "ja") return "ja";
   if (lang === "zh") {
     const rest = parts.slice(1);
     if (rest.includes("hant")) return null;

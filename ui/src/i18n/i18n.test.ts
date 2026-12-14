@@ -61,6 +61,9 @@ describe("following the system language", () => {
     expect(matchLanguage("zh_CN")).toBe("zh-CN");
     expect(matchLanguage("zh-SG")).toBe("zh-CN");
     expect(matchLanguage("zh")).toBe("zh-CN");
+    expect(matchLanguage("ja")).toBe("ja");
+    expect(matchLanguage("ja-JP")).toBe("ja");
+    expect(matchLanguage("ja_JP")).toBe("ja");
     expect(matchLanguage("en-GB")).toBe("en");
     // Traditional Chinese is not Simplified, and has no catalog yet.
     expect(matchLanguage("zh-TW")).toBeNull();
@@ -73,12 +76,15 @@ describe("following the system language", () => {
     expect(resolveLanguage("system", ["fr-FR", "zh-CN"])).toBe("zh-CN");
     expect(resolveLanguage("system", ["fr-FR", "en-GB", "zh-CN"])).toBe("en");
     expect(resolveLanguage("system", ["zh-TW"])).toBe("en");
+    expect(resolveLanguage("system", ["ja-JP", "en-US"])).toBe("ja");
+    expect(resolveLanguage("system", ["fr-FR", "ja-JP"])).toBe("ja");
     expect(resolveLanguage("system", [])).toBe("en");
   });
 
   it("lets a chosen language win over the system", () => {
     expect(resolveLanguage("en", ["zh-CN"])).toBe("en");
     expect(resolveLanguage("zh-CN", ["en-US"])).toBe("zh-CN");
+    expect(resolveLanguage("ja", ["en-US"])).toBe("ja");
   });
 
   it("reads the system language when nothing has been chosen", async () => {
