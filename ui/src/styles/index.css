@@ -156,6 +156,43 @@
   --text-xl: 24px;
 }
 
+/* In Japanese, the Japanese faces go ahead of the Chinese ones. Segoe UI has
+   no kana or kanji, so on Windows the stacks above would draw Japanese in
+   Microsoft YaHei UI, with Chinese shapes for the shared characters. Hiragino
+   Sans on macOS, Yu Gothic UI and Meiryo on Windows, and Noto Sans CJK JP or
+   Source Han Sans JP on Linux take the text instead. `.font-mono` is set here
+   too because the theme block above inlines its value into the utility. */
+:root:lang(ja) {
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
+    system-ui, "Inter", "Ubuntu", "Cantarell", "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo UI", "Meiryo",
+    "Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP",
+    "Droid Sans Fallback", sans-serif;
+  --font-mono:
+    "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo,
+    Consolas, "Liberation Mono", "Noto Sans Mono CJK JP", "Sarasa Mono J",
+    "BIZ UDGothic", "Hiragino Sans", "Yu Gothic UI", "Meiryo",
+    "Noto Sans CJK JP", monospace;
+}
+
+:root:lang(ja) .font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Japanese line breaking. Japanese has no spaces, so by default a line may
+   break between any two characters, which splits words like "サポート" in
+   the narrow segmented controls. `auto-phrase` breaks between phrases instead
+   (Chromium, so WebView2; WebKit ignores it and keeps the default), and
+   `break-word` still splits a phrase too long for its box rather than letting
+   it overflow. `strict` keeps small kana and the long vowel mark (ー) off the
+   start of a line. */
+:root:lang(ja) {
+  line-break: strict;
+  word-break: auto-phrase;
+  overflow-wrap: break-word;
+}
+
 html,
 body,
 #root {
