@@ -21,13 +21,16 @@ use parking_lot::RwLock;
 pub const SETTING_KEY: &str = "ui_language";
 
 /// The languages there is a catalog for, besides English.
-const CATALOGS: &[(&str, &str)] = &[(
-    "zh-CN",
-    include_str!("../../ui/src/i18n/locales/zh-CN.json"),
-)];
+const CATALOGS: &[(&str, &str)] = &[
+    (
+        "zh-CN",
+        include_str!("../../ui/src/i18n/locales/zh-CN.json"),
+    ),
+    ("ja", include_str!("../../ui/src/i18n/locales/ja.json")),
+];
 
 /// Every language the interface can be shown in.
-pub const LANGUAGES: &[&str] = &["en", "zh-CN"];
+pub const LANGUAGES: &[&str] = &["en", "zh-CN", "ja"];
 
 static CURRENT: RwLock<&'static str> = RwLock::new("en");
 
@@ -69,12 +72,14 @@ fn parse_catalog(text: &str) -> HashMap<String, String> {
 
 /// The supported language a BCP 47 tag means, if any. The same rules as
 /// `matchLanguage` in the webview: Simplified Chinese by script or region,
-/// Traditional left alone so the next preferred language gets its turn.
+/// Traditional left alone so the next preferred language gets its turn, and
+/// any `ja` tag as Japanese.
 pub fn match_language(tag: &str) -> Option<&'static str> {
     let tag = tag.trim().replace('_', "-").to_ascii_lowercase();
     let mut parts = tag.split('-');
     match parts.next()? {
         "en" => Some("en"),
+        "ja" => Some("ja"),
         "zh" => {
             let rest: Vec<&str> = parts.collect();
             if rest.contains(&"hant") {
@@ -165,12 +170,17 @@ mod tests {
         assert_eq!(resolve("system", &langs(&["zh-TW"])), "en");
         assert_eq!(resolve("system", &langs(&["zh-Hant-HK", "zh-CN"])), "zh-CN");
         assert_eq!(resolve("system", &[]), "en");
+        assert_eq!(resolve("system", &langs(&["ja-JP", "en-US"])), "ja");
+        assert_eq!(resolve("system", &langs(&["ja"])), "ja");
+        assert_eq!(resolve("system", &langs(&["ja_JP"])), "ja");
+        assert_eq!(resolve("system", &langs(&["fr-FR", "ja-JP"])), "ja");
     }
 
     #[test]
     fn a_chosen_language_wins_over_the_system() {
         assert_eq!(resolve("en", &langs(&["zh-CN"])), "en");
         assert_eq!(resolve("zh-CN", &langs(&["en-US"])), "zh-CN");
+        assert_eq!(resolve("ja", &langs(&["en-US"])), "ja");
     }
 
     #[test]
@@ -178,6 +188,7 @@ mod tests {
         assert_eq!(normalize_preference(None), "system");
         assert_eq!(normalize_preference(Some("klingon")), "system");
         assert_eq!(normalize_preference(Some("zh-CN")), "zh-CN");
+        assert_eq!(normalize_preference(Some("ja")), "ja");
     }
 
     #[test]
@@ -188,6 +199,7 @@ mod tests {
         );
         assert_eq!(tr_in("en", "Disconnect"), "Disconnect");
         assert_ne!(tr_in("zh-CN", "Disconnect"), "Disconnect");
+        assert_ne!(tr_in("ja", "Disconnect"), "Disconnect");
     }
 
     /// Every label the menus and the tray ask for is in every catalog, so a
