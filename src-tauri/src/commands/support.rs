@@ -17,7 +17,7 @@
 
 use boundary_provision::{autostart, network::Profile};
 use boundary_session::{
-    permissions::{Permission, Permissions},
+    permissions::{Permission, Permissions, RunAs},
     unattended::{self, Access, Listener, Notice, SecretKey, MIN_PASSWORD},
     Approval, Event, Session,
 };
@@ -411,6 +411,13 @@ struct UnattendedView {
     password_summary: String,
     /// The list's lines, so the window shows the same words as Support.
     permission_list: Vec<PermissionRow>,
+    /// The line for running commands as the system account, shown on a
+    /// helper's or the password's list once the service is installed.
+    system_row: PermissionRow,
+    /// Whether the service keeps answering helpers for this computer.
+    keep_answering: bool,
+    /// Which account helpers' commands and files run as.
+    run_as: RunAs,
     support_answers: bool,
     support_installed: bool,
     /// The installed copy predates what Get help needs, and no newer copy
@@ -1169,6 +1176,13 @@ impl Model {
                         detail: p.detail(),
                     })
                     .collect(),
+                system_row: PermissionRow {
+                    key: permission_key(Permission::SystemTools),
+                    label: Permission::SystemTools.label(),
+                    detail: Permission::SystemTools.detail(),
+                },
+                keep_answering: self.access.keep_answering,
+                run_as: self.access.run_as,
                 support_answers: self.support_answers,
                 // DeskVNC carries a copy, so Support is always there to set
                 // up with, installed or not.
@@ -1645,6 +1659,23 @@ pub async fn support_set_computer_permissions(
         Ok(())
     })
 }
+/// Whether the service keeps answering helpers for this computer, and which
+/// account helpers' commands and files run as, as DeskVNC Support's
+/// Unattended access card sets them. Full administrator rights also need
+/// Set up, which DeskVNC Support's `--set-up` reads from these settings.
+#[tauri::command]
+pub async fn support_set_service_choices(
+    app: AppHandle,
+    support: Shared<'_>,
+    keep_answering: bool,
+    run_as: RunAs,
+) -> Result<(), String> {
+    support.act(&app, |m| {
+        m.access.keep_answering = keep_answering;
+        m.access.run_as = run_as;
+        m.save()
+    })
+}
 /// Everything one paired helper may do, within what the computer allows.
 #[tauri::command]
 pub async fn support_set_helper_permissions(
@@ -1702,9 +1733,30 @@ pub async fn support_setup_status(app: AppHandle, support: Shared<'_>) -> Result
     })
 }
 /// Set up everything that is missing, through DeskVNC Support, with one
-/// administrator prompt, by the same rules as its own button.
+/// administrator prompt, by the same rules as its own button. `system`
+/// ("password" or a helper's key) with `on` also changes who may run
+/// commands as the system account, as the question after Select all asks.
 #[tauri::command]
-pub async fn support_set_up(app: AppHandle, support: Shared<'_>) -> Result<(), String> {
+pub async fn support_set_up(
+    app: AppHandle,
+    support: Shared<'_>,
+    system: Option<String>,
+    on: Option<bool>,
+) -> Result<(), String> {
+    let system_args: Vec<String> = match (system, on) {
+        (Some(who), Some(on)) => {
+            // Only "password" or a helper's hex key reaches the command line.
+            if who != "password" && !who.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("That helper is not paired".into());
+            }
+            vec![
+                "--system-commands".into(),
+                who,
+                if on { "on" } else { "off" }.into(),
+            ]
+        }
+        _ => Vec::new(),
+    };
     let exe = support_exe().ok_or(if support_too_old() {
         "The DeskVNC Support installed here is older than this DeskVNC. Get the new DeskVNC Support, open it and click Set up everything that is missing"
     } else {
@@ -1717,7 +1769,9 @@ pub async fn support_set_up(app: AppHandle, support: Shared<'_>) -> Result<(), S
         Ok(())
     })?;
     let (result, setup) = tokio::task::spawn_blocking(move || {
-        let result = run_support(&exe, &["--set-up"]);
+        let mut args = vec!["--set-up"];
+        args.extend(system_args.iter().map(String::as_str));
+        let result = run_support(&exe, &args);
         // Setting up with the copy DeskVNC carries updated what needed an
         // administrator: say so in the line about it.
         if sync_view().is_some_and(|s| s.needs_admin || s.failed) {

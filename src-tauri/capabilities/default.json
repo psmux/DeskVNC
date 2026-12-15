@@ -108,6 +108,7 @@
     "allow-support-set-password",
     "allow-support-set-autostart",
     "allow-support-set-computer-permissions",
+    "allow-support-set-service-choices",
     "allow-support-set-helper-permissions",
     "allow-support-set-password-permissions",
     "allow-support-setup-status",

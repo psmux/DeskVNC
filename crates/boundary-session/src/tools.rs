@@ -256,6 +256,7 @@ impl Client {
 pub(crate) async fn serve(
     connection: &Connection,
     allowed: watch::Receiver<bool>,
+    who: Option<Who>,
     told: impl Fn(String) + Send + Sync + 'static,
 ) -> Result<()> {
     let told = Arc::new(told);
@@ -265,6 +266,7 @@ pub(crate) async fn serve(
         let permit = slots.clone().acquire_owned().await?;
         let allowed = allowed.clone();
         let told = told.clone();
+        let who = who.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let Ok(Ok((request, body))) =
@@ -274,11 +276,21 @@ pub(crate) async fn serve(
                 let _ = send.reset(1u8.into());
                 return;
             };
-            let (reply, out) = if *allowed.borrow() {
-                told(request.summary());
-                answer(request, body).await
-            } else {
+            let allowed_now = *allowed.borrow();
+            let (reply, out) = if !allowed_now {
                 (Reply::Refused(REFUSED.into()), Vec::new())
+            } else {
+                match who.as_ref().map(|who| who()) {
+                    None | Some(Ok(None)) => {
+                        told(request.summary());
+                        answer(request, body).await
+                    }
+                    Some(Ok(Some(account))) => {
+                        told(format!("{}, as {}", request.summary(), account.name()));
+                        answer_as(Some(account), request, body).await
+                    }
+                    Some(Err(error)) => (Reply::Failed(format!("{error:#}")), Vec::new()),
+                }
             };
             if write_frame(&mut send, &reply, &out).await.is_ok() {
                 let _ = send.finish();
@@ -289,8 +301,50 @@ pub(crate) async fn serve(
 }
 const REFUSED: &str = "The person at that computer has not allowed commands and files for this session. Ask them to tick Allow commands and files in DeskVNC Support, or, for an unattended computer, to allow it for this helper under Settings, Unattended access";
 
+/// Another account requests run as, rather than the one this process runs
+/// as: on Windows, the person signed in to the computer while the copy the
+/// service starts answers (`boundary_platform::system::PersonAccount`).
+pub trait Account: Send + Sync {
+    /// Who it is, for the person's log.
+    fn name(&self) -> String;
+    /// The account's home folder, where `~` and relative paths start.
+    fn home(&self) -> Result<PathBuf>;
+    /// Start the platform shell with `command` as the account in `dir`,
+    /// with `env` added to the account's own environment, its three
+    /// standard streams on pipes, and no window.
+    fn start(&self, command: &str, dir: &Path, env: &[(String, String)]) -> Result<Started>;
+    /// Do `work` on this thread as the account, so what it opens is checked
+    /// against the account's rights and what it makes is the account's.
+    fn act(&self, work: &mut dyn FnMut()) -> Result<()>;
+}
+
+/// A command [`Account::start`] started.
+pub struct Started {
+    pub stdin: std::fs::File,
+    pub stdout: std::fs::File,
+    pub stderr: std::fs::File,
+    /// Its process ID, for ending it and everything it started.
+    pub pid: u32,
+    /// Blocks until it ends, and gives its exit code.
+    pub wait: Box<dyn FnOnce() -> std::io::Result<i32> + Send>,
+}
+
+/// Which account a request runs as, asked again for each request: `None`
+/// for this process's own, an error when it must not run at all, as when
+/// it was to run as the person and nobody is signed in any more.
+pub type Who = Arc<dyn Fn() -> Result<Option<Arc<dyn Account>>> + Send + Sync>;
+
 /// Do one allowed request.
 pub async fn answer(request: Request, body: Vec<u8>) -> (Reply, Vec<u8>) {
+    answer_as(None, request, body).await
+}
+
+/// Do one allowed request as `account`, or as this process with `None`.
+pub async fn answer_as(
+    account: Option<Arc<dyn Account>>,
+    request: Request,
+    body: Vec<u8>,
+) -> (Reply, Vec<u8>) {
     let result = match request {
         Request::Run {
             command,
@@ -298,10 +352,28 @@ pub async fn answer(request: Request, body: Vec<u8>) -> (Reply, Vec<u8>) {
             env,
             timeout_ms,
             max_output,
-        } => run(command, cwd, env, timeout_ms, max_output, body).await,
-        other => tokio::task::spawn_blocking(move || files(other, body))
-            .await
-            .unwrap_or_else(|e| Err(anyhow!("The file worker failed: {e}"))),
+        } => match account {
+            Some(account) => {
+                run_as(&*account, command, cwd, env, timeout_ms, max_output, body).await
+            }
+            None => run(command, cwd, env, timeout_ms, max_output, body).await,
+        },
+        other => tokio::task::spawn_blocking(move || match account {
+            Some(account) => {
+                let home = account.home()?;
+                let mut work = Some((other, body));
+                let mut result = None;
+                account.act(&mut || {
+                    if let Some((request, body)) = work.take() {
+                        result = Some(files(&home, request, body));
+                    }
+                })?;
+                result.context("The file request did not run")?
+            }
+            None => files(&home()?, other, body),
+        })
+        .await
+        .unwrap_or_else(|e| Err(anyhow!("The file worker failed: {e}"))),
     };
     result.unwrap_or_else(|error| (Reply::Failed(format!("{error:#}")), Vec::new()))
 }
@@ -428,6 +500,97 @@ async fn run(
     let reply = Reply::Ran {
         code,
         signal,
+        timed_out,
+        stdout: stdout.kept.len() as u64,
+        cap,
+        stdout_dropped: stdout.dropped,
+        stdout_dropped_lines: stdout.dropped_lines,
+        stderr_dropped: stderr.dropped,
+        stderr_dropped_lines: stderr.dropped_lines,
+        duration_ms: started.elapsed().as_millis() as u64,
+    };
+    let mut body = stdout.kept;
+    body.extend_from_slice(&stderr.kept);
+    Ok((reply, body))
+}
+
+/// [`run`], with the command started as `account`.
+async fn run_as(
+    account: &dyn Account,
+    command: String,
+    cwd: Option<String>,
+    env: Vec<(String, String)>,
+    timeout_ms: u64,
+    max_output: u64,
+    stdin: Vec<u8>,
+) -> Result<(Reply, Vec<u8>)> {
+    ensure!(!command.trim().is_empty(), "There is no command to run");
+    ensure!(timeout_ms > 0, "A command needs a timeout");
+    let timeout = Duration::from_millis(timeout_ms).min(MAX_TIMEOUT);
+    let cap = if max_output == 0 {
+        MAX_OUTPUT
+    } else {
+        max_output.min(MAX_OUTPUT)
+    };
+    let home = account.home()?;
+    let dir = match cwd.as_deref().filter(|c| !c.trim().is_empty()) {
+        Some(cwd) => resolve(&home, cwd),
+        None => home,
+    };
+    let child = account
+        .start(&command, &dir, &env)
+        .with_context(|| format!("Cannot start the shell in {}", dir.display()))?;
+    let started = Instant::now();
+    let stdout = Arc::new(Mutex::new(Collector::default()));
+    let stderr = Arc::new(Mutex::new(Collector::default()));
+    let out = pump(
+        tokio::fs::File::from_std(child.stdout),
+        stdout.clone(),
+        cap as usize,
+    );
+    let err = pump(
+        tokio::fs::File::from_std(child.stderr),
+        stderr.clone(),
+        cap as usize,
+    );
+    let mut pipe = tokio::fs::File::from_std(child.stdin);
+    tokio::spawn(async move {
+        let _ = pipe.write_all(&stdin).await;
+        let _ = pipe.flush().await;
+        // Dropped here, which closes it: see `run`.
+    });
+    let mut waiting = tokio::task::spawn_blocking(child.wait);
+    let status = tokio::time::timeout(timeout, &mut waiting).await;
+    let timed_out = status.is_err();
+    if timed_out {
+        kill_tree(child.pid).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), &mut waiting).await;
+    }
+    let drain = DRAIN.min(
+        timeout
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_millis(200)),
+    );
+    let _ = tokio::time::timeout(drain, async {
+        let _ = out.await;
+        let _ = err.await;
+    })
+    .await;
+    let code = match status {
+        Ok(Ok(Ok(code))) => Some(code),
+        Ok(Ok(Err(error))) => return Err(anyhow!("Lost track of the command: {error}")),
+        Ok(Err(error)) => return Err(anyhow!("Lost track of the command: {error}")),
+        Err(_) => None,
+    };
+    let take = |c: &Arc<Mutex<Collector>>| {
+        c.lock()
+            .map(|mut c| std::mem::take(&mut *c))
+            .unwrap_or_default()
+    };
+    let (stdout, stderr) = (take(&stdout), take(&stderr));
+    let reply = Reply::Ran {
+        code,
+        signal: None,
         timed_out,
         stdout: stdout.kept.len() as u64,
         cap,
@@ -576,8 +739,8 @@ fn mode_of(_: &std::fs::Metadata) -> u32 {
     0
 }
 
-fn files(request: Request, body: Vec<u8>) -> Result<(Reply, Vec<u8>)> {
-    let home = home()?;
+fn files(home: &Path, request: Request, body: Vec<u8>) -> Result<(Reply, Vec<u8>)> {
+    let home = home.to_path_buf();
     let named = |path: &str| -> Result<PathBuf> {
         ensure!(!path.trim().is_empty(), "A path is needed");
         Ok(resolve(&home, path))
@@ -892,5 +1055,94 @@ mod tests {
             Reply::Path(_)
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another account, played here by this process with another home, that
+    /// counts what it was asked to do.
+    struct Other {
+        home: PathBuf,
+        acted: std::sync::atomic::AtomicUsize,
+    }
+    impl Account for Other {
+        fn name(&self) -> String {
+            "someone".into()
+        }
+        fn home(&self) -> Result<PathBuf> {
+            Ok(self.home.clone())
+        }
+        fn start(&self, command: &str, dir: &Path, env: &[(String, String)]) -> Result<Started> {
+            let mut child = shell(command)
+                .into_std()
+                .current_dir(dir)
+                .envs(env.iter().cloned())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            #[cfg(windows)]
+            let file = |h: std::os::windows::io::OwnedHandle| std::fs::File::from(h);
+            #[cfg(unix)]
+            let file = |h: std::os::fd::OwnedFd| std::fs::File::from(h);
+            Ok(Started {
+                stdin: file(child.stdin.take().unwrap().into()),
+                stdout: file(child.stdout.take().unwrap().into()),
+                stderr: file(child.stderr.take().unwrap().into()),
+                pid: child.id(),
+                wait: Box::new(move || child.wait().map(|s| s.code().unwrap_or(-1))),
+            })
+        }
+        fn act(&self, work: &mut dyn FnMut()) -> Result<()> {
+            self.acted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            work();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_as_another_account_start_in_its_home_and_act_as_it() {
+        let home = scratch("account");
+        let other = Arc::new(Other {
+            home: home.clone(),
+            acted: Default::default(),
+        });
+        let account: Arc<dyn Account> = other.clone();
+        let (reply, _) = answer_as(
+            Some(account.clone()),
+            Request::Put {
+                path: "~/note.txt".into(),
+                offset: 0,
+                mode: None,
+            },
+            b"hello".to_vec(),
+        )
+        .await;
+        assert!(!matches!(reply, Reply::Failed(_)), "{reply:?}");
+        assert_eq!(std::fs::read(home.join("note.txt")).unwrap(), b"hello");
+        assert_eq!(other.acted.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let command = if cfg!(windows) {
+            "type note.txt"
+        } else {
+            "cat note.txt"
+        };
+        let (reply, body) = answer_as(
+            Some(account),
+            Request::Run {
+                command: command.into(),
+                cwd: None,
+                env: Vec::new(),
+                timeout_ms: 20_000,
+                max_output: 0,
+            },
+            Vec::new(),
+        )
+        .await;
+        match reply {
+            Reply::Ran { code, stdout, .. } => {
+                assert_eq!(code, Some(0));
+                assert_eq!(&body[..stdout as usize], b"hello");
+            }
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -303,7 +303,7 @@ fn other_mode(args: &[String]) -> Option<i32> {
             .map(|json| println!("{json}"))
             .map_err(Into::into)
     } else if args.iter().any(|a| a == "--set-up") {
-        cli::set_up()
+        cli::set_up(cli::system_change(args))
     } else if args.iter().any(|a| a == "--update-installed") {
         // DeskVNC runs the copy it carries with this when it starts.
         update::update_installed()

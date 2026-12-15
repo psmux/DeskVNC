@@ -5,6 +5,9 @@
 //! * `--status-json` prints what is set up on this computer, as JSON.
 //! * `--set-up` sets up everything that is missing, with one administrator
 //!   prompt, exactly as the Set up everything that is missing button does.
+//!   `--set-up --system-commands <password or helper key> <on or off>`
+//!   changes who may run commands as the system account on the way, as the
+//!   question after Select all does.
 //!
 //! Neither opens a window, and neither is the app in the tray, so the single
 //! instance rule (instance.rs) leaves them alone.
@@ -37,6 +40,17 @@ pub struct Status {
     /// The administrator's choices about the system account.
     pub system_tools_password: bool,
     pub system_tools_helpers: Vec<String>,
+    /// Whether the service keeps answering helpers for this computer, from
+    /// the person's settings.
+    pub keep_answering: bool,
+    /// Which account helpers' commands and files run as: "person",
+    /// "administrator" or "system".
+    pub run_as: boundary_session::permissions::RunAs,
+    /// Windows only: whether an administrator agreed that helpers' commands
+    /// may run with the person's full administrator rights, and whether the
+    /// person's choice above wants that.
+    pub tools_elevated: bool,
+    pub tools_elevated_wanted: bool,
     /// Why the copy at the sign in screen should be set up again (it runs
     /// from where the person can change it, or is another version), with
     /// the words Support's notice uses. `None` when it is fine.
@@ -64,6 +78,11 @@ fn access() -> Access {
 pub fn admin_wanted(now: &SystemTools, access: &Access) -> SystemTools {
     let mut admin = now.clone();
     admin.start_elevated = cfg!(windows) && access.enabled && access.computer.elevated;
+    // Helpers' commands run with the person's full administrator rights
+    // only once an administrator agreed, here.
+    admin.tools_elevated = cfg!(windows)
+        && access.enabled
+        && access.run_as == boundary_session::permissions::RunAs::Administrator;
     admin
 }
 
@@ -88,6 +107,10 @@ pub fn status() -> Status {
         autostart_program: program,
         system_tools_password: setup.admin.password,
         system_tools_helpers: setup.admin.helpers.clone(),
+        keep_answering: access.keep_answering,
+        run_as: access.run_as,
+        tools_elevated: setup.admin.tools_elevated,
+        tools_elevated_wanted: admin_wanted(&setup.admin, &access).tools_elevated,
         refresh: crate::login::refresh().map(|r| Refresh {
             title: r.title(),
             detail: r.detail(),
@@ -96,17 +119,31 @@ pub fn status() -> Status {
     }
 }
 
-/// Set up everything that is missing, as the button does.
-pub fn set_up() -> Result<()> {
+/// The change to running commands as the system account asked for after
+/// `--set-up`: `--system-commands password on`, or a helper's key and `off`.
+/// Only ever what [`SystemTools::parse_change`] accepts.
+pub fn system_change(args: &[String]) -> Option<(Option<String>, bool)> {
+    let at = args.iter().position(|a| a == "--system-commands")?;
+    SystemTools::parse_change(args.get(at + 1)?, args.get(at + 2)?)
+}
+
+/// Set up everything that is missing, as the button does, changing who may
+/// run commands as the system account on the way when `system` says so, as
+/// the person's answer to Select all or that line in Get help.
+pub fn set_up(system: Option<(Option<String>, bool)>) -> Result<()> {
     let _ = crate::unattended::autostart::set(true);
     let now = crate::setup::status();
     let access = access();
     #[cfg(windows)]
     {
+        let mut admin = admin_wanted(&now.admin, &access);
+        if let Some((who, on)) = &system {
+            admin.set(who.as_deref(), *on);
+        }
         let plan = crate::setup::Plan {
             service: true,
             firewall: true,
-            admin: admin_wanted(&now.admin, &access),
+            admin,
         };
         if now.service
             && now.firewall
@@ -116,11 +153,14 @@ pub fn set_up() -> Result<()> {
             return Ok(());
         }
         crate::login::elevated_setup(&plan)?;
+        if system.is_some() {
+            mirror_system_tools(&crate::setup::status().admin);
+        }
         take_over_from_older();
     }
     #[cfg(not(windows))]
     {
-        let _ = access;
+        let _ = (access, system);
         if now.service && now.firewall && crate::login::refresh().is_none() {
             return Ok(());
         }
@@ -129,6 +169,26 @@ pub fn set_up() -> Result<()> {
     }
     let _ = crate::unattended::autostart::repair();
     Ok(())
+}
+
+/// Show the administrator's file in the person's own settings, which only
+/// ever use it for showing, as Support does after its own Set up.
+#[cfg(windows)]
+fn mirror_system_tools(admin: &SystemTools) {
+    let Ok(path) = boundary_provision::platform::data_dir().map(|dir| dir.join("access.json"))
+    else {
+        return;
+    };
+    let Ok(mut access) = Access::load(&path) else {
+        return;
+    };
+    for helper in &mut access.helpers {
+        helper.system_tools = admin.allows(&helper.id, false);
+    }
+    if let Some(p) = access.password_permissions.as_mut() {
+        p.system_tools = admin.password;
+    }
+    let _ = access.save(&path);
 }
 
 /// After an update, the person's own app may still be the old program,

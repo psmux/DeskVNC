@@ -164,6 +164,17 @@ impl Child {
             TerminateProcess(self.0, 0);
         }
     }
+    /// End it and wait up to `most` for it to be gone, so whatever it held
+    /// (the claim on the ID, its port) is free before anything else starts.
+    /// Whether it is gone.
+    pub fn end(&self, most: std::time::Duration) -> bool {
+        self.kill();
+        // SAFETY: the handle is open for as long as self.
+        unsafe {
+            WaitForSingleObject(self.0, most.as_millis().min(u32::MAX as u128) as u32)
+                != WAIT_TIMEOUT
+        }
+    }
 }
 impl Drop for Child {
     fn drop(&mut self) {
@@ -714,5 +725,386 @@ mod tests {
         // SAFETY: `size` bytes from offset 1 are inside the vector.
         let got = unsafe { session_state(bytes.as_ptr().add(1), size) };
         assert_eq!(got, Some((true, true)));
+    }
+}
+
+/// A token handle, closed when dropped. Usable from any thread.
+struct OwnedToken(HANDLE);
+// SAFETY: a token handle may be used and closed from any thread.
+unsafe impl Send for OwnedToken {}
+// SAFETY: as above; nothing here changes the token.
+unsafe impl Sync for OwnedToken {}
+impl Drop for OwnedToken {
+    fn drop(&mut self) {
+        // SAFETY: closed once, here.
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+/// The person signed in to a session, as an account a helper's commands
+/// and files run as while the copy the service starts answers (see
+/// `boundary_session::tools::Account`). Made again for every request, so a
+/// request never runs with the token of somebody who has since signed out.
+pub struct PersonAccount {
+    token: OwnedToken,
+    environment: Vec<(String, String)>,
+    elevated: bool,
+}
+
+/// The person signed in to `session`, with their full administrator token
+/// when `elevated` and they have one. Only a SYSTEM service, or a program
+/// it started as SYSTEM, may do this. Fails when nobody is signed in there.
+pub fn person_account(session: u32, elevated: bool) -> Result<PersonAccount> {
+    use windows_sys::Win32::System::Environment::{
+        CreateEnvironmentBlock, DestroyEnvironmentBlock,
+    };
+    use windows_sys::Win32::System::RemoteDesktop::WTSQueryUserToken;
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: a valid out pointer; closed by OwnedToken.
+    if unsafe { WTSQueryUserToken(session, &mut token) } == 0 {
+        bail!(
+            "Nobody is signed in on that computer, so commands and files wait until somebody is ({})",
+            std::io::Error::last_os_error()
+        );
+    }
+    let mut token = OwnedToken(token);
+    let mut is_elevated = false;
+    if elevated && let Some(full) = linked_token(token.0) {
+        token = OwnedToken(full);
+        is_elevated = true;
+    }
+    let mut block: *mut c_void = std::ptr::null_mut();
+    // SAFETY: a valid token and out pointer; destroyed below.
+    if unsafe { CreateEnvironmentBlock(&mut block, token.0, 0) } == 0 {
+        bail!(
+            "Cannot read the environment of the person signed in: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    // SAFETY: the block is a run of NUL terminated UTF-16 strings ending in
+    // an empty one, as CreateEnvironmentBlock makes it.
+    let environment = unsafe { environment_of(block.cast()) };
+    // SAFETY: made above, destroyed once.
+    unsafe {
+        DestroyEnvironmentBlock(block);
+    }
+    Ok(PersonAccount {
+        token,
+        environment,
+        elevated: is_elevated,
+    })
+}
+
+/// The pairs in an environment block.
+unsafe fn environment_of(mut at: *const u16) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    loop {
+        let mut len = 0;
+        // SAFETY: within the block, which ends with an empty string.
+        while unsafe { *at.add(len) } != 0 {
+            len += 1;
+        }
+        if len == 0 {
+            return pairs;
+        }
+        // SAFETY: `len` units were just read.
+        let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(at, len) });
+        // Entries such as `=C:=C:\` start with `=`: the split skips that one.
+        if let Some(split) = text[1..].find('=').map(|i| i + 1) {
+            pairs.push((text[..split].to_string(), text[split + 1..].to_string()));
+        }
+        // SAFETY: past the terminating NUL, still within the block.
+        at = unsafe { at.add(len + 1) };
+    }
+}
+
+/// `environment` with `more` set over it, names compared as Windows does,
+/// as a block for CreateProcess.
+fn environment_block(environment: &[(String, String)], more: &[(String, String)]) -> Vec<u16> {
+    let mut all: Vec<(String, String)> = environment
+        .iter()
+        .filter(|(name, _)| !more.iter().any(|(m, _)| m.eq_ignore_ascii_case(name)))
+        .cloned()
+        .collect();
+    all.extend(more.iter().cloned());
+    all.sort_by_key(|(name, _)| name.to_uppercase());
+    let mut block = Vec::new();
+    for (name, value) in all {
+        block.extend(format!("{name}={value}").encode_utf16());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+impl PersonAccount {
+    fn variable(&self, name: &str) -> Option<&str> {
+        self.environment
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+    }
+}
+
+impl boundary_session::tools::Account for PersonAccount {
+    fn name(&self) -> String {
+        let user = self.variable("USERNAME").unwrap_or("the person signed in");
+        if self.elevated {
+            format!("{user}, with full administrator rights")
+        } else {
+            user.to_string()
+        }
+    }
+
+    fn home(&self) -> Result<std::path::PathBuf> {
+        self.variable("USERPROFILE")
+            .map(std::path::PathBuf::from)
+            .context("The person signed in has no home folder")
+    }
+
+    fn start(
+        &self,
+        command: &str,
+        dir: &Path,
+        env: &[(String, String)],
+    ) -> Result<boundary_session::tools::Started> {
+        start_as(&self.token, &self.environment, command, dir, env)
+    }
+
+    fn act(&self, work: &mut dyn FnMut()) -> Result<()> {
+        use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+        // SAFETY: a valid token. Undone below on this same thread.
+        if unsafe { ImpersonateLoggedOnUser(self.token.0) } == 0 {
+            bail!(
+                "Cannot act as the person signed in: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        struct Revert;
+        impl Drop for Revert {
+            fn drop(&mut self) {
+                // SAFETY: ends the impersonation begun above. A thread
+                // that cannot go back to the system account must not be
+                // handed to anything else, so the process ends instead.
+                if unsafe { RevertToSelf() } == 0 {
+                    std::process::abort();
+                }
+            }
+        }
+        let _revert = Revert;
+        work();
+        Ok(())
+    }
+}
+
+/// A handle closed when dropped, unless taken.
+struct Owned(HANDLE);
+// SAFETY: a process or pipe handle may be used and closed from any thread.
+unsafe impl Send for Owned {}
+impl Owned {
+    fn take(mut self) -> HANDLE {
+        std::mem::replace(&mut self.0, std::ptr::null_mut())
+    }
+}
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: closed once, here.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// A pipe whose `child` end alone is inherited.
+fn pipe(child_reads: bool) -> Result<(Owned, Owned)> {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    let (mut read, mut write): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: valid out pointers; both ends are owned below.
+    if unsafe { CreatePipe(&mut read, &mut write, &attributes, 0) } == 0 {
+        bail!("Cannot make a pipe: {}", std::io::Error::last_os_error());
+    }
+    let (read, write) = (Owned(read), Owned(write));
+    let (child, parent) = if child_reads {
+        (read, write)
+    } else {
+        (write, read)
+    };
+    // SAFETY: a valid handle of this process.
+    unsafe {
+        SetHandleInformation(parent.0, HANDLE_FLAG_INHERIT, 0);
+    }
+    Ok((child, parent))
+}
+
+/// Start `cmd.exe /D /S /C "command"` with `token`, in the person's
+/// environment with `env` over it, in `dir`, on their desktop, with no
+/// window. Only its three pipe ends are handed to it, named in a handle
+/// list, so it inherits nothing else this process has open.
+fn start_as(
+    token: &OwnedToken,
+    environment: &[(String, String)],
+    command: &str,
+    dir: &Path,
+    env: &[(String, String)],
+) -> Result<boundary_session::tools::Started> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::Threading::{
+        DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
+        InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        UpdateProcThreadAttribute,
+    };
+    let (stdin_child, stdin) = pipe(true)?;
+    let (stdout_child, stdout) = pipe(false)?;
+    let (stderr_child, stderr) = pipe(false)?;
+    let inherited = [stdin_child.0, stdout_child.0, stderr_child.0];
+    let mut size = 0usize;
+    // SAFETY: asks only for the size.
+    unsafe {
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+    }
+    let mut list = vec![0u8; size];
+    let attributes: LPPROC_THREAD_ATTRIBUTE_LIST = list.as_mut_ptr().cast();
+    // SAFETY: the buffer is the size asked for; deleted below.
+    if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) } == 0 {
+        bail!(
+            "Cannot prepare the command's handles: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    struct List(LPPROC_THREAD_ATTRIBUTE_LIST);
+    impl Drop for List {
+        fn drop(&mut self) {
+            // SAFETY: initialised above, deleted once.
+            unsafe { DeleteProcThreadAttributeList(self.0) }
+        }
+    }
+    let list_guard = List(attributes);
+    // SAFETY: `inherited` outlives the process creation below.
+    if unsafe {
+        UpdateProcThreadAttribute(
+            attributes,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            inherited.as_ptr().cast(),
+            std::mem::size_of_val(&inherited),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    } == 0
+    {
+        bail!(
+            "Cannot prepare the command's handles: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let shell = wide(&format!(r"{root}\System32\cmd.exe"));
+    // `/S` takes the outer quotes off and leaves the command as written, as
+    // the helper's tools expect (see boundary_session::tools).
+    let mut line = wide(&format!("cmd.exe /D /S /C \"{command}\""));
+    let mut desktop = wide("winsta0\\default");
+    let directory = wide(&dir.to_string_lossy());
+    let mut block = environment_block(environment, env);
+    // SAFETY: zeroed is a valid STARTUPINFOEXW to fill in.
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = stdin_child.0;
+    startup.StartupInfo.hStdOutput = stdout_child.0;
+    startup.StartupInfo.hStdError = stderr_child.0;
+    startup.lpAttributeList = attributes;
+    // SAFETY: filled in by the call.
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: every buffer outlives the call; the command line is mutable as
+    // the call requires.
+    let started = unsafe {
+        CreateProcessAsUserW(
+            token.0,
+            shell.as_ptr(),
+            line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            block.as_mut_ptr().cast(),
+            directory.as_ptr(),
+            &startup.StartupInfo,
+            &mut info,
+        )
+    };
+    let error = std::io::Error::last_os_error();
+    drop(list_guard);
+    // The child has its own copies now; holding these would keep its
+    // output open after it ends.
+    drop((stdin_child, stdout_child, stderr_child));
+    if started == 0 {
+        bail!("Cannot start the command as the person signed in: {error}");
+    }
+    // SAFETY: the thread handle is not needed.
+    unsafe {
+        CloseHandle(info.hThread);
+    }
+    let process = Owned(info.hProcess);
+    let file = |handle: Owned| {
+        // SAFETY: a pipe end this process owns, handed over whole.
+        unsafe { std::fs::File::from_raw_handle(handle.take().cast()) }
+    };
+    Ok(boundary_session::tools::Started {
+        stdin: file(stdin),
+        stdout: file(stdout),
+        stderr: file(stderr),
+        pid: info.dwProcessId,
+        wait: Box::new(move || {
+            // Taken whole, so the handle is closed when this ends.
+            let process = process;
+            // SAFETY: the process handle is open until `process` drops.
+            unsafe {
+                WaitForSingleObject(process.0, INFINITE);
+                let mut code = 0u32;
+                if GetExitCodeProcess(process.0, &mut code) == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(code as i32)
+            }
+        }),
+    })
+}
+
+#[cfg(test)]
+mod person_tests {
+    use super::*;
+
+    #[test]
+    fn helper_variables_go_over_the_persons_and_the_block_ends_twice() {
+        let person = vec![
+            ("Path".to_string(), r"C:\Windows".to_string()),
+            ("USERPROFILE".to_string(), r"C:\Users\someone".to_string()),
+        ];
+        let block = environment_block(&person, &[("PATH".into(), r"C:\tools".into())]);
+        let text = String::from_utf16(&block).unwrap();
+        assert!(text.contains(r"PATH=C:\tools"));
+        assert!(!text.contains(r"Path=C:\Windows"));
+        assert!(text.ends_with("\0\0"));
+        // SAFETY: a block made just above.
+        let back = unsafe { environment_of(block.as_ptr()) };
+        assert_eq!(back.len(), 2);
+        assert!(
+            back.iter()
+                .any(|(n, v)| n == "USERPROFILE" && v == r"C:\Users\someone")
+        );
     }
 }

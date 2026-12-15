@@ -10,6 +10,49 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* DeskVNC Support on Windows keeps the computer reachable through its
+  service, and this is now the default: "Keep this computer reachable
+  through the service (recommended)" in the Unattended access card and on
+  the Permissions page, and in DeskVNC's Get help. The service answers
+  helpers before and after anyone signs in, through sign in, lock, unlock
+  and UAC prompts, even if the app in the tray is closed, and never hands
+  the computer's ID over, so a helper's session no longer drops at sign in.
+  Screen and control, the secure desktop, windows that run as
+  administrator, the clipboard both ways, sound, and commands and files all
+  work from it. The app stays the place for settings, invitations and who
+  is connected.
+* "Helper commands and files run as": the person signed in (the default),
+  the person with full administrator rights (applied by an administrator,
+  as for windows that run as administrator), or the system account (only
+  for helpers an administrator allowed, as before). Files a helper writes
+  belong to the person, and `~` is their own folder. With nobody signed
+  in, commands wait, or run as the system account only where an
+  administrator allowed it.
+
+### Changed
+
+* Select all in the unattended access permissions now includes running
+  commands as the system account, with its administrator question folded
+  into the one Select all question.
+
+### Fixed
+
+* After a restart a helper could lose the computer once the person signed
+  in and not reach it again: the copy at the sign in screen stepped aside
+  for an app that never came, or for one that had been displaced on the
+  relay. It now steps aside only for an app that asked within the last few
+  seconds, the service starts the app again if it ends (waiting 30 seconds,
+  then longer each time), and when nobody has answered for 15 seconds while
+  somebody is signed in, the service answers again itself.
+* The service could start a second copy at the sign in screen before the
+  first had ended, so two copies fought over the ID. It now waits for the
+  old one to end.
+* A listener that loses its relay registration, as when another copy takes
+  the ID for a moment, registers again within seconds instead of waiting
+  on the relay client's own backoff.
+
 ## [0.37.4] (2026-12-12)
 
 ### Added

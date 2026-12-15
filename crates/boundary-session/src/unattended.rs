@@ -23,6 +23,7 @@ use crate::{
     Abilities, Approval, Desktop, Event, HostOptions, Session,
     permissions::{self, Permissions, SystemTools},
     session::{self, Lookup},
+    tools,
     wire::{self, Message},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -83,7 +84,7 @@ pub fn machine_id(key: &SecretKey) -> String {
 }
 
 /// Who may come in unattended, and whether anyone may at all.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Access {
     /// Off means every unattended connection is refused, paired or not.
     #[serde(default)]
@@ -105,6 +106,32 @@ pub struct Access {
     /// pairing.
     #[serde(default)]
     pub password_permissions: Option<Permissions>,
+    /// Whether the copy the service starts at the sign in screen goes on
+    /// answering for this computer after somebody signs in, rather than
+    /// handing the ID to the app in the tray, so the computer stays
+    /// reachable even when that app is closed. Windows only. On unless the
+    /// person turned it off, including for every file saved before it
+    /// existed.
+    #[serde(default = "yes")]
+    pub keep_answering: bool,
+    /// Which account helper commands and files run as when the service
+    /// answers and somebody is signed in. Windows only.
+    #[serde(default)]
+    pub run_as: permissions::RunAs,
+}
+
+impl Default for Access {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            helpers: Vec::new(),
+            password: None,
+            computer: Permissions::default(),
+            password_permissions: None,
+            keep_answering: true,
+            run_as: permissions::RunAs::Person,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Helper {
@@ -416,7 +443,7 @@ pub fn listen<F>(options: HostOptions, key: SecretKey, access_path: PathBuf, des
 where
     F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
 {
-    spawn_listener(options, key, access_path, false, None, desktop)
+    spawn_listener(options, key, access_path, false, None, None, desktop)
 }
 
 /// Listen as [`listen`] does, on a computer where nobody has signed in yet.
@@ -432,7 +459,7 @@ pub fn listen_at_login<F>(
 where
     F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
 {
-    spawn_listener(options, key, access_path, true, None, desktop)
+    spawn_listener(options, key, access_path, true, None, None, desktop)
 }
 
 /// Listen as [`listen_at_login`] does, and let a helper's tools run
@@ -449,7 +476,15 @@ pub fn listen_at_login_with_system_tools<F>(
 where
     F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
 {
-    spawn_listener(options, key, access_path, true, Some(system_tools), desktop)
+    spawn_listener(
+        options,
+        key,
+        access_path,
+        true,
+        Some(system_tools),
+        None,
+        desktop,
+    )
 }
 
 /// How long to wait before listening again, as [`relisten_wait`], but never
@@ -482,12 +517,54 @@ pub fn relisten_wait(previous: Duration) -> Duration {
     }
 }
 
+/// What the copy the Windows service starts needs to go on answering after
+/// somebody signs in with every feature the app in the tray has.
+#[derive(Clone)]
+pub struct ServiceHooks {
+    /// Whether somebody is signed in to the session this copy shows. Asked
+    /// for each helper, and again while each is connected, so a helper who
+    /// connected at the sign in screen gets the signed in rules once the
+    /// person signs in.
+    pub signed_in: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The person signed in, as an account a helper's commands and files
+    /// can run as; with `true`, with their full administrator rights.
+    pub person: Arc<dyn Fn(bool) -> Result<Arc<dyn tools::Account>> + Send + Sync>,
+}
+
+/// Listen as [`listen_at_login_with_system_tools`] does, for the copy the
+/// Windows service starts, which answers as this computer before and after
+/// anyone signs in. While nobody is signed in the sign in screen rules apply;
+/// once somebody is, the rules the app in the tray uses, with commands and
+/// files run as [`Access::run_as`] says.
+pub fn listen_from_service<F>(
+    options: HostOptions,
+    key: SecretKey,
+    access_path: PathBuf,
+    system_tools: Option<PathBuf>,
+    service: ServiceHooks,
+    desktop: F,
+) -> Listener
+where
+    F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
+{
+    spawn_listener(
+        options,
+        key,
+        access_path,
+        true,
+        system_tools,
+        Some(service),
+        desktop,
+    )
+}
+#[allow(clippy::too_many_arguments)]
 fn spawn_listener<F>(
     options: HostOptions,
     key: SecretKey,
     access_path: PathBuf,
     login: bool,
     system_tools: Option<PathBuf>,
+    service: Option<ServiceHooks>,
     desktop: F,
 ) -> Listener
 where
@@ -501,7 +578,7 @@ where
         let result = tokio::select! {
             biased;
             _ = stop.cancelled() => Ok(()),
-            result = run_listener(&notices_tx, &stop, options, key, &access_path, login, system_tools, desktop) => result,
+            result = run_listener(&notices_tx, &stop, options, key, &access_path, login, system_tools, service, desktop) => result,
         };
         let _ = notices_tx.send(Notice::Finished(result)).await;
     });
@@ -517,6 +594,7 @@ async fn run_listener<F>(
     access_path: &Path,
     login: bool,
     system_tools: Option<PathBuf>,
+    service: Option<ServiceHooks>,
     desktop: Arc<F>,
 ) -> Result<()>
 where
@@ -562,7 +640,10 @@ where
         tokio::spawn(async move {
             tokio::select! {
                 _ = stop.cancelled() => {}
-                _ = relay_online(&endpoint, &notices) => {}
+                _ = async {
+                    relay_online(&endpoint, &notices).await;
+                    keep_relay(&endpoint, &notices).await;
+                } => {}
             }
         });
     }
@@ -579,6 +660,7 @@ where
         access_path: access_path.to_path_buf(),
         login,
         system_tools,
+        service,
         desktop,
         throttle: tokio::sync::Mutex::new(Throttle::default()),
         seats,
@@ -600,6 +682,50 @@ where
     }
 }
 
+/// How often the listener looks at whether it is still registered with its
+/// relay, and how long it may have gone before it registers again.
+const RELAY_CHECK: Duration = Duration::from_secs(3);
+const RELAY_LOST: Duration = Duration::from_secs(6);
+
+/// Whether the relay connection, gone since `since` as far as the listener
+/// has seen (`None` while connected), has been gone long enough to register
+/// again.
+fn relay_lost(connected: bool, since: &mut Option<Instant>, now: Instant) -> bool {
+    if connected {
+        *since = None;
+        return false;
+    }
+    now.duration_since(*since.get_or_insert(now)) >= RELAY_LOST
+}
+
+/// Stay registered with the relay for as long as this listens. The relay
+/// drops a computer when another program registers with the same ID, as a
+/// second copy did at sign in, and the endpoint's own retries can then
+/// wait minutes. Here a lost registration is noticed within seconds and
+/// the endpoint nudged until it is back.
+async fn keep_relay(endpoint: &iroh::Endpoint, notices: &mpsc::Sender<Notice>) {
+    use iroh::Watcher;
+    let mut since = None;
+    loop {
+        tokio::time::sleep(RELAY_CHECK).await;
+        let connected = endpoint
+            .home_relay_status()
+            .get()
+            .into_iter()
+            .any(|status| status.is_connected());
+        if !relay_lost(connected, &mut since, Instant::now()) {
+            continue;
+        }
+        let _ = notices
+            .send(Notice::Status(
+                "Lost the relay; registering again so helpers anywhere can connect".into(),
+            ))
+            .await;
+        endpoint.network_change().await;
+        relay_online(endpoint, notices).await;
+        since = None;
+    }
+}
 /// How soon the relay is nudged again while it does not answer, at first.
 const RELAY_NUDGE: Duration = Duration::from_secs(3);
 /// What a nudge waits up to, once the relay has stayed away a while.
@@ -651,6 +777,9 @@ struct Door<F> {
     /// The administrator's file saying who may run commands as the system
     /// account, only for the copy at the sign in screen.
     system_tools: Option<PathBuf>,
+    /// Set for the copy the Windows service starts, which goes on answering
+    /// after somebody signs in (see [`listen_from_service`]).
+    service: Option<ServiceHooks>,
     desktop: Arc<F>,
     /// Wrong passwords, counted across every helper.
     throttle: tokio::sync::Mutex<Throttle>,
@@ -661,6 +790,66 @@ struct Door<F> {
     asking: Arc<tokio::sync::Mutex<()>>,
 }
 
+/// What a helper may do on the copy the service starts: the sign in screen
+/// rules while nobody is signed in, the app's rules once somebody is. With
+/// commands set to run as the system account, only a helper the
+/// administrator's file allows may run them, as at the sign in screen.
+#[allow(clippy::too_many_arguments)]
+fn service_permissions(
+    granted: Permissions,
+    computer: Permissions,
+    offered_tools: bool,
+    offered_clipboard: bool,
+    signed_in: bool,
+    run_as: permissions::RunAs,
+    system_ok: bool,
+) -> Permissions {
+    if signed_in && run_as != permissions::RunAs::System {
+        return permissions::effective(
+            granted,
+            computer,
+            offered_tools,
+            offered_clipboard,
+            false,
+            system_ok,
+        );
+    }
+    let mut p = permissions::effective(
+        granted,
+        computer,
+        offered_tools,
+        offered_clipboard,
+        true,
+        system_ok,
+    );
+    if signed_in {
+        p.clipboard = granted.and(computer).clipboard && offered_clipboard;
+    }
+    p
+}
+
+/// Which account a request runs as on the copy the service starts (see
+/// [`tools::Who`]). Never the system account in place of a person who is
+/// not there: that is only for a helper `system_ok` allows.
+fn service_who(
+    run_as: permissions::RunAs,
+    system_ok: bool,
+    signed_in: bool,
+    person: &(dyn Fn(bool) -> Result<Arc<dyn tools::Account>> + Send + Sync),
+) -> Result<Option<Arc<dyn tools::Account>>> {
+    use permissions::RunAs;
+    match (signed_in, run_as) {
+        (true, RunAs::Person) => person(false).map(Some),
+        (true, RunAs::Administrator) => person(true).map(Some),
+        _ if system_ok => Ok(None),
+        (false, _) => bail!(
+            "Nobody is signed in on that computer, so commands and files wait until somebody is"
+        ),
+        (true, RunAs::System) => bail!(
+            "That computer runs helper commands as the system account, which its administrator has not allowed for you"
+        ),
+    }
+}
 async fn knock<F>(door: Arc<Door<F>>, incoming: iroh::endpoint::Incoming)
 where
     F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
@@ -671,12 +860,16 @@ where
         access_path,
         login,
         system_tools,
+        service,
         desktop,
         throttle,
         seats,
         asking,
     } = &*door;
-    let login = *login;
+    // The copy at the sign in screen, or the one the service starts, which
+    // follows the sign in rules only while nobody is signed in.
+    let copy_at_login = *login;
+    let login = copy_at_login && !service.as_ref().is_some_and(|s| (s.signed_in)());
     let knock = async {
         let connection = incoming.await?;
         let (send, mut recv) = connection.accept_bi().await?;
@@ -747,18 +940,39 @@ where
     // At the sign in screen a command would run as the system, which only
     // an administrator's file allows, and whatever is copied there is most
     // likely a password.
-    let system_ok = login
-        && system_tools
-            .as_deref()
-            .is_some_and(|path| SystemTools::load(path).allows(&peer, granted.by_password));
-    let p = permissions::effective(
-        granted.permissions,
-        access.computer,
-        tools,
-        clipboard,
-        login,
-        system_ok,
-    );
+    let admin = system_tools.as_deref().map(SystemTools::load);
+    let system_ok = copy_at_login
+        && admin
+            .as_ref()
+            .is_some_and(|admin| admin.allows(&peer, granted.by_password));
+    // The copy the service starts: what a helper may do follows whether
+    // somebody is signed in, now and while it is connected.
+    let run_as = match access.run_as {
+        permissions::RunAs::Administrator if !admin.as_ref().is_some_and(|a| a.tools_elevated) => {
+            permissions::RunAs::Person
+        }
+        run_as => run_as,
+    };
+    let decide = {
+        let (granted, computer) = (granted.permissions, access.computer);
+        move |signed_in: bool| {
+            service_permissions(
+                granted, computer, tools, clipboard, signed_in, run_as, system_ok,
+            )
+        }
+    };
+    let p = if service.is_some() {
+        decide(!login)
+    } else {
+        permissions::effective(
+            granted.permissions,
+            access.computer,
+            tools,
+            clipboard,
+            login,
+            system_ok,
+        )
+    };
     if login && !p.secure_desktop {
         let reason = "That computer does not let you in at its sign in screen or lock screen. Try again once somebody has signed in and unlocked it".to_string();
         refuse(connection, send, reason.clone());
@@ -769,7 +983,9 @@ where
     // Said to the helper: a helper that can send commands is told at the
     // sign in screen that they wait for somebody to sign in, unless it may
     // run them as the system account.
-    let tools = tools && (!login || p.tools);
+    // The copy the service starts offers them to a helper who will have
+    // them once somebody signs in, and turns them on then.
+    let tools = tools && (!login || p.tools || (service.is_some() && decide(true).tools));
     // A helper who came in with the password is paired with what the
     // password grants, so it reconnects without it, once the person has
     // chosen that list. Running commands as the system account is never
@@ -779,7 +995,7 @@ where
             system_tools: false,
             ..granted.permissions
         };
-        let saved = if login {
+        let saved = if copy_at_login {
             // The copy at the sign in screen never writes the person's
             // settings; the app saves it when they sign in.
             Ok(())
@@ -824,6 +1040,42 @@ where
     // The session ends when whoever holds it lets go, or when this
     // listener stops: either cancels the same token.
     let ended = session.cancel_token();
+    if let Some(service) = service.clone() {
+        // Each request asks again which account it runs as, so one sent
+        // after the person signs out never runs as them, or as the system.
+        let (signed_in, person) = (service.signed_in.clone(), service.person.clone());
+        worker.who = Some(Arc::new(move || {
+            service_who(run_as, system_ok, signed_in(), &*person)
+        }));
+        // A helper who connected at the sign in screen gets the signed in
+        // rules when the person signs in, on the same connection, and the
+        // sign in screen rules again if they sign out.
+        let tools_tx = worker.tools_tx.clone();
+        let clipboard_tx = worker.clipboard_read.clone();
+        let audio = worker.audio.clone();
+        let (ended, stop) = (ended.clone(), stop.clone());
+        let mut was = !login;
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = ended.cancelled() => return,
+                    _ = stop.cancelled() => return,
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+                let now = (service.signed_in)();
+                if now == was {
+                    continue;
+                }
+                was = now;
+                let p = decide(now);
+                if tools {
+                    tools_tx.send_replace(p.tools);
+                }
+                clipboard_tx.send_replace(p.clipboard);
+                audio.allowed.send_replace(p.sound);
+            }
+        });
+    }
     if notices
         .send(Notice::Connected {
             name: name.clone(),
@@ -1471,6 +1723,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keeping_answering_after_sign_in_is_on_unless_turned_off() {
+        let old: Access = serde_json::from_str(r#"{"enabled":true,"helpers":[]}"#).unwrap();
+        assert!(old.keep_answering);
+        assert!(Access::default().keep_answering);
+        let off: Access = serde_json::from_str(r#"{"keep_answering":false}"#).unwrap();
+        assert!(!off.keep_answering);
+        let saved = serde_json::to_string(&off).unwrap();
+        assert!(
+            !serde_json::from_str::<Access>(&saved)
+                .unwrap()
+                .keep_answering
+        );
+    }
+
+    #[test]
     fn listening_again_backs_off_to_a_minute() {
         let mut wait = Duration::ZERO;
         let mut waits = Vec::new();
@@ -1706,5 +1973,133 @@ mod tests {
         assert_eq!(&waits[20..], &[6, 12, 24, 30, 30]);
         // The first minute is covered every few seconds.
         assert_eq!(waits[..20].iter().sum::<u64>(), 60);
+    }
+
+    fn every() -> Permissions {
+        Permissions {
+            control: true,
+            secure_desktop: true,
+            elevated: true,
+            tools: true,
+            clipboard: true,
+            sound: true,
+            system_tools: true,
+        }
+    }
+
+    #[test]
+    fn the_service_copy_follows_the_sign_in_rules_until_somebody_signs_in() {
+        use permissions::RunAs;
+        let p = |signed_in, run_as, system_ok| {
+            service_permissions(every(), every(), true, true, signed_in, run_as, system_ok)
+        };
+        // At the sign in screen: no clipboard, and tools only as the system
+        // account where the administrator's file allows it.
+        let at_login = p(false, RunAs::Person, false);
+        assert!(!at_login.clipboard && !at_login.tools && at_login.control && at_login.sound);
+        let system = p(false, RunAs::Person, true);
+        assert!(system.tools && system.system_tools && !system.clipboard);
+        // Signed in: what the app gives, tools as the person.
+        let person = p(true, RunAs::Person, false);
+        assert!(person.clipboard && person.tools && !person.system_tools);
+        let admin = p(true, RunAs::Administrator, false);
+        assert!(admin.tools && !admin.system_tools);
+        // Commands as the system account keep the administrator's rule.
+        let refused = p(true, RunAs::System, false);
+        assert!(!refused.tools && refused.clipboard);
+        let allowed = p(true, RunAs::System, true);
+        assert!(allowed.tools && allowed.system_tools && allowed.clipboard);
+        // The helper's own entry and the computer still narrow it.
+        let narrowed = service_permissions(
+            Permissions {
+                tools: false,
+                clipboard: false,
+                ..every()
+            },
+            every(),
+            true,
+            true,
+            true,
+            RunAs::Person,
+            false,
+        );
+        assert!(!narrowed.tools && !narrowed.clipboard);
+    }
+
+    struct Somebody(bool);
+    impl tools::Account for Somebody {
+        fn name(&self) -> String {
+            if self.0 {
+                "admin".into()
+            } else {
+                "person".into()
+            }
+        }
+        fn home(&self) -> Result<PathBuf> {
+            Ok(PathBuf::from("home"))
+        }
+        fn start(&self, _: &str, _: &Path, _: &[(String, String)]) -> Result<tools::Started> {
+            bail!("not in this test")
+        }
+        fn act(&self, work: &mut dyn FnMut()) -> Result<()> {
+            work();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn requests_never_run_as_the_system_in_place_of_a_person_who_is_not_there() {
+        use permissions::RunAs;
+        let person = |elevated: bool| Ok(Arc::new(Somebody(elevated)) as Arc<dyn tools::Account>);
+        let name = |who: Result<Option<Arc<dyn tools::Account>>>| who.map(|w| w.map(|a| a.name()));
+        assert_eq!(
+            name(service_who(RunAs::Person, false, true, &person)).unwrap(),
+            Some("person".into())
+        );
+        assert_eq!(
+            name(service_who(RunAs::Administrator, false, true, &person)).unwrap(),
+            Some("admin".into())
+        );
+        // Nobody signed in: only a helper the administrator's file allows
+        // runs, as the system account; everyone else is told to wait.
+        assert!(service_who(RunAs::Person, false, false, &person).is_err());
+        assert_eq!(
+            name(service_who(RunAs::Person, true, false, &person)).unwrap(),
+            None
+        );
+        // Set to the system account: the administrator's rule.
+        assert!(service_who(RunAs::System, false, true, &person).is_err());
+        assert_eq!(
+            name(service_who(RunAs::System, true, true, &person)).unwrap(),
+            None
+        );
+        // The person's token is not there: an error, never the system.
+        let gone = |_: bool| -> Result<Arc<dyn tools::Account>> { bail!("signed out") };
+        assert!(service_who(RunAs::Person, true, true, &gone).is_err());
+    }
+
+    #[test]
+    fn a_lost_relay_is_registered_again_within_seconds() {
+        let start = Instant::now();
+        let mut since = None;
+        assert!(!relay_lost(true, &mut since, start));
+        assert!(!relay_lost(false, &mut since, start));
+        assert!(!relay_lost(
+            false,
+            &mut since,
+            start + Duration::from_secs(3)
+        ));
+        assert!(relay_lost(false, &mut since, start + RELAY_LOST));
+        // Back: counted again from the next loss.
+        assert!(!relay_lost(
+            true,
+            &mut since,
+            start + Duration::from_secs(7)
+        ));
+        assert!(!relay_lost(
+            false,
+            &mut since,
+            start + Duration::from_secs(8)
+        ));
     }
 }

@@ -18,9 +18,6 @@ pub const EVENTS: &str = "sign-in-screen-events.log";
 /// How fresh a [`WANTED`] note must be to count: the app writes it every
 /// second while it waits.
 pub const FRESH: Duration = Duration::from_secs(5);
-/// How long the copy at the sign in screen goes on answering on its own
-/// once the person is at their desktop, if the app never asks for the ID.
-pub const GIVE_UP: Duration = Duration::from_secs(120);
 
 /// Where the copy at the sign in screen notes each command a helper ran
 /// as the system account.

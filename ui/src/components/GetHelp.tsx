@@ -10,8 +10,12 @@ import {
   useSupport,
   type NetworkProfile,
   type Permissions,
+  type RunAs,
   type SupportView,
 } from "../lib/support";
+
+/** Whether this is Windows, where the service and the system account exist. */
+const onWindows = (): boolean => !isMac && navigator.userAgent.includes("Windows");
 
 /**
  * Get help: let someone see or control this computer, with nothing else to
@@ -662,12 +666,87 @@ function PermissionsPanel({ view, run }: { view: SupportView; run: Run }): React
           </p>
         )}
         <UnattendedSwitch view={view} run={run} />
+        <ServiceChoices view={view} run={run} />
       </section>
       {u.enabled ? <SetupRows view={view} run={run} /> : null}
       <ComputerPermissions view={view} run={run} />
       <HelperPermissions view={view} run={run} />
       <PasswordPermissions view={view} run={run} />
       {u.message ? <p className={u.error ? "text-danger" : "text-success"}>{u.message}</p> : null}
+    </div>
+  );
+}
+
+const RUN_AS: { value: RunAs; label: string; hint: string }[] = [
+  { value: "person", label: "The person signed in", hint: "With the rights they normally work with." },
+  {
+    value: "administrator",
+    label: "The person, with full administrator rights",
+    hint: "Commands can change anything an administrator can, without a permission prompt. An administrator agrees to this once.",
+  },
+  {
+    value: "system",
+    label: "The system account",
+    hint: "Full control of this computer. Only helpers allowed to run commands as the system account, below, may run commands at all.",
+  },
+];
+
+/**
+ * The choices that only mean something once the service is installed on
+ * Windows, as DeskVNC Support's Unattended access card shows them. Without the
+ * service, Set up everything that is missing below offers to install it.
+ */
+function ServiceChoices({ view, run }: { view: SupportView; run: Run }): ReactNode {
+  const u = view.unattended;
+  const setup = u.setup;
+  if (!onWindows() || !u.enabled || !setup?.login) return null;
+  return (
+    <div className="mt-2 flex flex-col gap-2">
+      <div>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={u.keepAnswering}
+            onChange={(event) => run(() => support.setServiceChoices(event.target.checked, u.runAs))}
+          />
+          Keep this computer reachable through the service (recommended)
+        </label>
+        <p className="ml-6 text-xs text-secondary">
+          The service answers helpers before and after anyone signs in, even if this app is closed.
+        </p>
+      </div>
+      <fieldset className="flex flex-col gap-1">
+        <legend>Helper commands and files run as</legend>
+        {RUN_AS.map((choice) => (
+          <div key={choice.value} className="ml-5">
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="support-run-as"
+                checked={u.runAs === choice.value}
+                onChange={() => run(() => support.setServiceChoices(u.keepAnswering, choice.value))}
+              />
+              {choice.label}
+            </label>
+            <p className="ml-6 text-xs text-secondary">{choice.hint}</p>
+          </div>
+        ))}
+      </fieldset>
+      {u.runAs === "administrator" && !setup.toolsElevated ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs text-secondary">
+            An administrator has not agreed to this yet, so commands run as the person signed in for now.
+          </p>
+          <button
+            type="button"
+            className="btn-secondary px-2.5 py-1 text-xs"
+            disabled={u.setupBusy}
+            onClick={() => run(() => support.setUp())}
+          >
+            Apply as administrator
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -704,28 +783,57 @@ function SyncLine({ view, run }: { view: SupportView; run: Run }): ReactNode {
   );
 }
 
+/**
+ * Running commands as the system account on one list: whether an
+ * administrator's file allows it now, asking before it is allowed, and taking
+ * it away, each through DeskVNC Support's one administrator step.
+ */
+interface SystemLine {
+  granted: boolean;
+  /** Ask once before allowing it; `selectAll` when Select all asked. */
+  ask: (selectAll: boolean) => void;
+  off: () => void;
+}
+
 /** Select all, then each line with its detail, as Support draws it. */
 function PermissionList({
   view,
   value,
   onChange,
+  system,
 }: {
   view: SupportView;
   value: Permissions;
   onChange: (next: Permissions) => void;
+  /** Shown on a helper's or the password's list once the service is installed on Windows. */
+  system?: SystemLine;
 }): ReactNode {
   const rows = view.unattended.permissionList;
-  const all = rows.every((row) => value[row.key]);
+  const all = rows.every((row) => value[row.key]) && (!system || system.granted);
+  const systemRow = view.unattended.systemRow;
   return (
     <div className="flex flex-col gap-1">
-      <label className="flex items-center gap-2 font-medium">
+      <label
+        className="flex items-center gap-2 font-medium"
+        title={
+          system
+            ? "Everything below. You are asked once before helpers may run commands as the system account, and Windows asks for an administrator."
+            : "Everything below."
+        }
+      >
         <input
           type="checkbox"
           checked={all}
           onChange={(event) => {
+            const on = event.target.checked;
+            if (on && system && !system.granted) {
+              system.ask(true);
+              return;
+            }
             const next = { ...value };
-            for (const row of rows) next[row.key] = event.target.checked;
+            for (const row of rows) next[row.key] = on;
             onChange(next);
+            if (!on && system?.granted) system.off();
           }}
         />
         Select all
@@ -744,6 +852,19 @@ function PermissionList({
             <p className="ml-6 text-xs text-secondary">{row.detail}</p>
           </div>
         ))}
+        {system ? (
+          <div className="mt-1">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={system.granted}
+                onChange={(event) => (event.target.checked ? system.ask(false) : system.off())}
+              />
+              {systemRow.label}
+            </label>
+            <p className="ml-6 text-xs text-secondary">{systemRow.detail}</p>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -756,6 +877,7 @@ function EditablePermissions({
   save,
   run,
   startOpen = false,
+  system,
 }: {
   view: SupportView;
   value: Permissions;
@@ -763,8 +885,16 @@ function EditablePermissions({
   run: Run;
   /** Open the list at once, as the password notice's Show the list does. */
   startOpen?: boolean;
+  /**
+   * Who this list is for, to run commands as the system account: "password"
+   * or a helper's key, with the name the question uses and whether an
+   * administrator allows it now. Left out where it does not apply.
+   */
+  system?: { who: string; name: string; granted: boolean };
 }): ReactNode {
   const [draft, setDraft] = useState<Permissions | null>(startOpen ? value : null);
+  /** The one question before the system account: `true` when Select all asked. */
+  const [asking, setAsking] = useState<boolean | null>(null);
   if (!draft) {
     return (
       <button type="button" className="btn-secondary self-start px-2.5 py-1 text-xs" onClick={() => setDraft(value)}>
@@ -772,9 +902,62 @@ function EditablePermissions({
       </button>
     );
   }
+  const setup = view.unattended.setup;
+  const line: SystemLine | undefined =
+    system && onWindows() && setup?.login
+      ? {
+          granted: system.granted,
+          ask: (selectAll) => setAsking(selectAll),
+          off: () => run(() => support.setUp({ who: system.who, on: false })),
+        }
+      : undefined;
+  const allow = () => {
+    if (!system || asking === null) return;
+    const selectAll = asking;
+    setAsking(null);
+    if (selectAll) {
+      // Everything else on the list is saved first, then Windows asks once
+      // for an administrator to allow the system account.
+      const next = { ...draft };
+      for (const row of view.unattended.permissionList) next[row.key] = true;
+      setDraft(null);
+      run(async () => {
+        await save(next);
+        await support.setUp({ who: system.who, on: true });
+      });
+    } else {
+      run(() => support.setUp({ who: system.who, on: true }));
+    }
+  };
   return (
     <div className="flex flex-col gap-2 rounded-md border border-subtle p-3">
-      <PermissionList view={view} value={draft} onChange={setDraft} />
+      <PermissionList view={view} value={draft} onChange={setDraft} system={line} />
+      {asking !== null && system ? (
+        <div className="flex flex-col gap-2 rounded-md border border-subtle p-3">
+          <p className="font-medium">
+            {asking
+              ? `${system.name} would get everything on the list, including running any command at the sign in screen and while this computer is locked, as the system account.`
+              : `${system.name} would be able to run any command at the sign in screen and while this computer is locked, as the system account.`}
+          </p>
+          <p className="text-xs text-secondary">
+            The system account has full control of this computer: it can read every file, change every setting and add
+            accounts. Nobody is signed in to see it happen. Every command is written to the helper activity log and
+            shown on the sharing screen.
+          </p>
+          <p className="text-xs text-secondary">
+            Allow it only for someone you would hand an administrator password to. Windows asks for an administrator to
+            confirm.
+          </p>
+          <div className="flex gap-2">
+            <button type="button" className="btn-primary" disabled={view.unattended.setupBusy} onClick={allow}>
+              Allow, and ask Windows
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => setAsking(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
       <div className="flex gap-2">
         <button
           type="button"
@@ -865,9 +1048,11 @@ function SetupRows({ view, run }: { view: SupportView; run: Run }): ReactNode {
                   .filter(Boolean)
                   .join(" and ")}`
               : "allowed for nobody"}
-            . Only an administrator can change it, with its own question, in DeskVNC Support.{" "}
+
+            . Change it on a helper's list or the password's list below, where Select all includes it after one
+            question, or in DeskVNC Support. Windows asks for an administrator either way.{" "}
             <button type="button" className="underline" onClick={() => run(() => support.openSupport())}>
-              Change it there
+              Open DeskVNC Support
             </button>
           </p>
         </>
@@ -952,6 +1137,11 @@ function HelperPermissions({ view, run }: { view: SupportView; run: Run }): Reac
                 value={helper}
                 save={(next) => support.setHelperPermissions(helper.id, next)}
                 run={run}
+                system={{
+                  who: helper.id,
+                  name: helper.name,
+                  granted: u.setup?.systemToolsHelpers.includes(helper.id.toLowerCase()) ?? false,
+                }}
               />
             </li>
           ))}
@@ -1053,6 +1243,11 @@ function PasswordPermissions({ view, run }: { view: SupportView; run: Run }): Re
               if (u.passwordNotice) await support.dismissNotice("password");
             }}
             run={run}
+            system={{
+              who: "password",
+              name: "A helper using the password",
+              granted: u.setup?.systemToolsPassword ?? false,
+            }}
             startOpen={showList}
             key={showList ? "open" : "closed"}
           />

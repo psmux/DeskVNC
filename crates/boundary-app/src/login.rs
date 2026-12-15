@@ -103,8 +103,24 @@ async fn serve() -> Result<()> {
     // screen locks; with fast user switching it may still hold it behind the
     // sign in screen. Two copies listening as one ID push each other off the
     // relay, so this waits its turn.
+    // At the person's desktop it waits only a little: the service starts
+    // it there when nobody has held the ID for a while (handover.rs), so it
+    // gets it at once unless the app in the tray took it first.
+    let mut at_desktop_since: Option<tokio::time::Instant> = None;
     let _lock = loop {
-        if signed_in() || at_desktop() {
+        if signed_in() {
+            return Ok(());
+        }
+        // While the service answers for this computer, this copy is the
+        // one to answer at the person's desktop too, so it waits its turn.
+        let keep = cfg!(windows) && Access::load(&access_path).map_or(true, |a| a.keep_answering);
+        if !at_desktop() || keep {
+            at_desktop_since = None;
+        } else if at_desktop_since
+            .get_or_insert_with(tokio::time::Instant::now)
+            .elapsed()
+            >= STANDBY
+        {
             return Ok(());
         }
         if let Ok(Some(lock)) = boundary_provision::platform::claim_unattended() {
@@ -125,36 +141,41 @@ async fn serve() -> Result<()> {
     let started = tokio::time::Instant::now();
     let mut wait = Duration::ZERO;
     let mut listen_after = tokio::time::Instant::now();
-    // Since when the person has been at their own desktop, signed in and
-    // unlocked, and the last request to end a session that was acted on.
-    let mut at_desktop_since: Option<tokio::time::Instant> = None;
+    // Whether the person was at their own desktop, signed in and unlocked,
+    // last time round, and the last request to end a session that was
+    // acted on.
+    let mut was_at_desktop = false;
     let mut ended_request = 0u64;
     loop {
         if signed_in() {
             return Ok(());
         }
         let here = at_desktop();
-        if !here {
-            at_desktop_since = None;
-        } else if at_desktop_since.is_none() {
-            at_desktop_since = Some(tokio::time::Instant::now());
+        let access = Access::load(&access_path).unwrap_or_default();
+        let keep = access.keep_answering;
+        if here && !was_at_desktop {
             note(
                 &dir,
                 &format!(
-                    "the person is at their desktop, at {} ms; answering until the app takes over",
-                    handover::now_ms()
+                    "the person is at their desktop, at {} ms; {}",
+                    handover::now_ms(),
+                    if keep {
+                        "answering from the service, as set"
+                    } else {
+                        "answering until the app takes over"
+                    }
                 ),
             );
         }
+        was_at_desktop = here;
         let step = handover::decide(handover::Seen {
             at_desktop: here,
             claimed: true,
             sessions: sessions.len(),
             asked: read_note(&dir, handover::WANTED)
                 .is_some_and(|n| handover::fresh(&n, handover::now_ms(), handover::FRESH)),
-            at_desktop_for: at_desktop_since.map(|s| s.elapsed()).unwrap_or_default(),
+            keep,
             tools_waiting: here && {
-                let access = Access::load(&access_path).unwrap_or_default();
                 sessions.iter().any(|(peer, _, session)| {
                     !session.tools_allowed()
                         && access
@@ -189,7 +210,7 @@ async fn serve() -> Result<()> {
                 session.stop();
             }
         }
-        let enabled = Access::load(&access_path).is_ok_and(|a| a.enabled);
+        let enabled = access.enabled;
         if !enabled {
             listener = None;
             sessions.clear();
@@ -250,6 +271,14 @@ async fn serve() -> Result<()> {
                 // session with "The selected display is no longer
                 // connected".
                 listener = Some(match system_tools_file() {
+                    _ if cfg!(windows) => unattended::listen_from_service(
+                        boundary_session::HostOptions::default(),
+                        key,
+                        access_path.clone(),
+                        system_tools_file(),
+                        service_hooks(),
+                        boundary_platform::open_primary,
+                    ),
                     Some(file) => unattended::listen_at_login_with_system_tools(
                         boundary_session::HostOptions::default(),
                         key,
@@ -374,6 +403,9 @@ async fn serve() -> Result<()> {
 
 /// How often the copy waiting for the ID looks again.
 const CLAIM_TICK: Duration = Duration::from_millis(250);
+/// How long the copy waits for the ID while the person is at their
+/// desktop before it leaves it to whoever holds it.
+const STANDBY: Duration = Duration::from_secs(10);
 /// How often the copy that answers looks at the screen, its helpers and
 /// whether to hand over.
 const LOOP_TICK: Duration = Duration::from_millis(500);
@@ -418,6 +450,33 @@ fn system_tools_file() -> Option<std::path::PathBuf> {
 #[cfg(not(windows))]
 fn system_tools_file() -> Option<std::path::PathBuf> {
     None
+}
+
+/// What the copy the service starts needs to go on answering after sign in
+/// with every feature the app has: whether somebody is signed in to the
+/// session it shows, and that person as an account for helpers' commands.
+#[cfg(windows)]
+fn service_hooks() -> unattended::ServiceHooks {
+    use boundary_platform::system;
+    unattended::ServiceHooks {
+        signed_in: std::sync::Arc::new(|| {
+            system::console()
+                .is_some_and(|c| c.signed_in && Some(c.session) == system::own_session())
+        }),
+        person: std::sync::Arc::new(|elevated| {
+            let session = system::own_session().context("This copy cannot find its session")?;
+            let account = system::person_account(session, elevated)?;
+            Ok(std::sync::Arc::new(account)
+                as std::sync::Arc<dyn boundary_session::tools::Account>)
+        }),
+    }
+}
+#[cfg(not(windows))]
+fn service_hooks() -> unattended::ServiceHooks {
+    unattended::ServiceHooks {
+        signed_in: std::sync::Arc::new(|| false),
+        person: std::sync::Arc::new(|_| anyhow::bail!("Only on Windows")),
+    }
 }
 
 /// Why the Linux service could not give this host a screen, which every
@@ -490,8 +549,14 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
     boundary_platform::secure::answer_ctrl_alt_del();
     let mut child: Option<(u32, system::Child)> = None;
     let mut secure: Option<(u32, system::Child)> = None;
-    // The session the app in the tray was last started in, for this sign in.
-    let mut tray: Option<u32> = None;
+    // The app in the tray the service started for this sign in, and when
+    // to start it again (handover.rs).
+    let mut tray = crate::handover::Tray::default();
+    let mut tray_child: Option<system::Child> = None;
+    // Whether anybody answers as this computer while somebody is at their
+    // desktop, and the clock both are timed on.
+    let mut watchdog = crate::handover::Watchdog::default();
+    let clock = std::time::Instant::now();
     // The person's data folder, where `boundary_provision` keeps it.
     let dir = std::path::PathBuf::from(&owner).join("Boundary");
     // Update requests answered already, so each is acted on once.
@@ -506,16 +571,49 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
         // desktop, which the app in the tray cannot see. The copy started
         // then is never stopped for a sign in or an unlock: it goes on
         // answering until the app in the tray has the ID (see handover.rs).
+        // "Keep this computer reachable through the service": the copy
+        // answers in the console session at all times.
+        let keep_answering = boundary_session::unattended::Access::load(&dir.join("access.json"))
+            .map_or(true, |a| a.keep_answering);
         let running = child.as_ref().filter(|(_, c)| c.running()).map(|(s, _)| *s);
-        let start = match crate::handover::service(seen, running) {
+        let start = match crate::handover::service(seen, running, keep_answering) {
             crate::handover::Service::Keep => None,
             crate::handover::Service::Start(session) => Some(session),
-            crate::handover::Service::Replace(next) => {
-                if let Some((_, old)) = child.take() {
-                    old.kill();
+            crate::handover::Service::Replace(next) => match child.take() {
+                // Never two answerers: the old copy is gone before another
+                // starts, or it is tried again next time round.
+                Some((session, old)) if !old.end(Duration::from_secs(10)) => {
+                    crate::journal::note(
+                        &dir,
+                        "sign-in-screen.log",
+                        "the copy for the last session has not ended yet; waiting for it",
+                    );
+                    child = Some((session, old));
+                    None
                 }
-                next
+                _ => next,
+            },
+        };
+        // Somebody is at their desktop and nobody has answered as this
+        // computer for a while: the app in the tray was closed, crashed or
+        // lost a fight with a second copy of itself. Answer from here again.
+        let at_desktop = console.as_ref().is_some_and(|c| c.signed_in && !c.locked);
+        let held = held(&dir);
+        let copy_running = child.as_ref().is_some_and(|(_, c)| c.running());
+        let start = match start {
+            None if watchdog.tick(clock.elapsed(), at_desktop, held, copy_running) => {
+                crate::journal::note(
+                    &dir,
+                    "sign-in-screen.log",
+                    &format!(
+                        "nobody has answered for this computer for {} seconds, at {} ms; answering from the service again",
+                        crate::handover::UNANSWERED.as_secs(),
+                        crate::handover::now_ms()
+                    ),
+                );
+                seen.map(|(session, _, _)| session)
             }
+            start => start,
         };
         if let Some(session) = start {
             child = system::spawn_in_session(
@@ -529,11 +627,14 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
         }
         // Somebody signed in: start the app in the tray for them now rather
         // than when Windows gets to its Run key, which can be two minutes.
+        // Started again, waiting longer each time, if it ends while nobody
+        // holds the ID.
         if seen.is_some_and(|(_, signed_in, _)| !signed_in) {
-            tray = None;
+            tray_child = None;
         }
-        if let Some(session) = crate::handover::start_tray(seen, tray) {
-            tray = Some(session);
+        let tray_running = tray_child.as_ref().is_some_and(|c| c.running());
+        if let Some(session) = tray.tick(clock.elapsed(), seen, tray_running, held) {
+            let again = tray_child.is_some();
             // Elevated when the person allowed helpers into windows that run
             // as administrator: a copy started from the Run key never is,
             // and lost that after every restart.
@@ -542,14 +643,18 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
             )
             .start_elevated;
             match system::spawn_as_user(session, &exe, "--background", elevated) {
-                Ok(_) => crate::journal::note(
-                    &dir,
-                    "sign-in-screen.log",
-                    &format!(
-                        "started the app for the person signed in, at {} ms",
-                        crate::handover::now_ms()
-                    ),
-                ),
+                Ok(started) => {
+                    tray_child = Some(started);
+                    crate::journal::note(
+                        &dir,
+                        "sign-in-screen.log",
+                        &format!(
+                            "started the app for the person signed in{}, at {} ms",
+                            if again { " again, as it had ended" } else { "" },
+                            crate::handover::now_ms()
+                        ),
+                    )
+                }
                 Err(error) => crate::journal::note(
                     &dir,
                     "sign-in-screen.log",
@@ -583,6 +688,14 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
     for (_, old) in [child.take(), secure.take()].into_iter().flatten() {
         old.kill();
     }
+}
+
+/// Whether anybody holds the claim on this computer's ID in the person's
+/// data folder `dir`. Taken as held when it cannot be looked at, so the
+/// service never starts a second answerer on a guess.
+#[cfg(windows)]
+fn held(dir: &std::path::Path) -> bool {
+    boundary_provision::platform::unattended_held(dir).unwrap_or(true)
 }
 
 /// Keep `child` running in the session `wanted`, or none when that is

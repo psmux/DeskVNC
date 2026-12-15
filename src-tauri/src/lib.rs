@@ -344,6 +344,7 @@ pub fn run() {
             commands::support::support_set_password,
             commands::support::support_set_autostart,
             commands::support::support_set_computer_permissions,
+            commands::support::support_set_service_choices,
             commands::support::support_set_helper_permissions,
             commands::support::support_set_password_permissions,
             commands::support::support_setup_status,

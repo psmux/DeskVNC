@@ -379,6 +379,7 @@ mod tests {
                 helpers: vec!["ab12cd".into()],
                 password: true,
                 start_elevated: true,
+                tools_elevated: true,
             },
         };
         let word = plan.encode();

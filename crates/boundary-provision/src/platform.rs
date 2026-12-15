@@ -110,14 +110,7 @@ pub fn computer_name() -> String {
 /// now. The claim lasts as long as the returned file is held, and ends with
 /// the process however it ends.
 pub fn claim_unattended() -> Result<Option<std::fs::File>> {
-    let dir = data_dir()?;
-    // On macOS the copy at the login window runs as root in the person's
-    // folder, and on Windows as SYSTEM, so it makes nothing there and never follows a link to the
-    // lock. A lock needs no writing, so one an older version made as root
-    // opens too.
-    let file = boundary_session::owned::Folder::create(&dir)
-        .and_then(|folder| folder.lock("unattended.lock"))
-        .context("Cannot open the unattended access lock")?;
+    let file = unattended_lock(&data_dir()?)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
@@ -125,6 +118,34 @@ pub fn claim_unattended() -> Result<Option<std::fs::File>> {
             Err(error).context("Cannot take the unattended access lock")
         }
     }
+}
+
+/// Whether anybody holds the claim [`claim_unattended`] takes, in the data
+/// folder `dir`. For the Windows service, which runs as SYSTEM with
+/// another folder of its own: it opens the lock exactly as the claim does
+/// and lets go of it at once.
+pub fn unattended_held(dir: &Path) -> Result<bool> {
+    let file = unattended_lock(dir)?;
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            Ok(false)
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => {
+            Err(error).context("Cannot look at the unattended access lock")
+        }
+    }
+}
+
+fn unattended_lock(dir: &Path) -> Result<std::fs::File> {
+    // On macOS the copy at the login window runs as root in the person's
+    // folder, and on Windows as SYSTEM, so it makes nothing there and never follows a link to the
+    // lock. A lock needs no writing, so one an older version made as root
+    // opens too.
+    boundary_session::owned::Folder::create(dir)
+        .and_then(|folder| folder.lock("unattended.lock"))
+        .context("Cannot open the unattended access lock")
 }
 pub fn candidates(platform: Platform, provider: Provider) -> Vec<PathBuf> {
     let paths: &[&str] = match (platform, provider) {
