@@ -37,6 +37,14 @@ to stored data and to the IPC contract between the Rust core and the frontend.
   interface puts Japanese fonts ahead of the Chinese ones, so Windows draws
   it in Yu Gothic UI rather than Microsoft YaHei UI, and lines break between
   phrases rather than in the middle of a word.
+* The Files window can go to another drive (#153). The path above each pane
+  can be typed by hand: click an empty spot of it, its pencil button, or press
+  Ctrl+L, then Enter goes there and Escape keeps the folder as it was. A
+  path that cannot be read says why under it. On Windows the local pane's
+  root lists the computer's drives, and a Windows server reached over SFTP
+  lists its drives at its root too, so D: and E: are a click away. A Windows
+  path such as D:\Shared can be typed for either pane. Linux and macOS panes
+  are as they were.
 
 ### Changed
 
@@ -59,6 +67,14 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 * A listener that loses its relay registration, as when another copy takes
   the ID for a moment, registers again within seconds instead of waiting
   on the relay client's own backoff.
+* The terminal of a VNC or RDP host with an SSH login saved for file transfer
+  signs in with that login (#154). It used the SSH agent instead, and failed
+  with "no ssh agent is available" where the Files window worked. The
+  terminal now signs in exactly as the Files window does: on the same port,
+  with the same user, password, key file, agent or saved credential.
+* Going up from a folder at the top of a Windows drive in the Files window
+  opens the drive's root, and from there the list of drives, instead of
+  failing with "path must be absolute".
 
 ## [0.37.4] (2026-12-12)
 
