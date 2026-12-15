@@ -92,6 +92,11 @@ export type FilesConnState =
 export interface FilesApi {
   conn: FilesConnState;
   local: PaneState;
+  /**
+   * The local home folder, for `~` in the path bar and to tell a Windows
+   * machine (a `C:\` home) from the others. Empty until it is known.
+   */
+  localHome: string;
   remote: PaneState;
   transfers: Transfer[];
   /** Transfers that are still moving bytes. */
@@ -135,6 +140,13 @@ const emptyPane = (sort: SortKey = "name"): PaneState => ({
 /** POSIX-ish parent of a path, for the ".." / Backspace action. */
 export function parentDir(path: string): string {
   if (!path) return path;
+  // A local Windows drive's root goes up to the list of drives (issue #153),
+  // and a folder on it to the drive's root, never to the drive relative `C:`.
+  if (/^[A-Za-z]:[\\/]?$/.test(path)) return "/";
+  const onDrive = /^([A-Za-z]:)[\\/][^\\/]+[\\/]?$/.exec(path);
+  if (onDrive) return `${onDrive[1]}\\`;
+  // A network share's root is as far up as a UNC path goes.
+  if (/^\\\\[^\\]+\\[^\\]+\\?$/.test(path)) return path.replace(/\\$/, "");
   const sep = path.includes("\\") && !path.startsWith("/") ? "\\" : "/";
   const trimmed = path.length > 1 ? path.replace(/[/\\]+$/, "") : path;
   const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
@@ -151,18 +163,44 @@ export function joinPath(dir: string, name: string): string {
 }
 
 /** Breadcrumb segments: [label, path] pairs, root first. */
-export function breadcrumbs(path: string): Array<{ label: string; path: string }> {
+export function breadcrumbs(
+  path: string,
+  rootLabel = "/",
+): Array<{ label: string; path: string }> {
   if (!path) return [];
-  const win = /^[A-Za-z]:/.test(path);
-  const sep = win ? "\\" : "/";
-  const parts = path.split(/[/\\]+/).filter((p) => p.length > 0);
-  const out: Array<{ label: string; path: string }> = [];
-  let acc = win ? "" : "";
-  if (!win) out.push({ label: "/", path: "/" });
-  parts.forEach((part, i) => {
-    acc = i === 0 && win ? part : `${acc}${sep}${part}`;
-    out.push({ label: part, path: win ? acc : acc });
-  });
+  // A network share: `\\server\share` is the first crumb.
+  const unc = /^\\\\[^\\]+\\[^\\]+/.exec(path);
+  if (unc) {
+    const crumbs = [{ label: unc[0], path: unc[0] }];
+    let acc = unc[0];
+    for (const part of path.slice(unc[0].length).split("\\").filter((p) => p.length > 0)) {
+      acc = `${acc}\\${part}`;
+      crumbs.push({ label: part, path: acc });
+    }
+    return crumbs;
+  }
+  // A local Windows drive (issue #153): the list of drives, then the drive's
+  // root `C:\`, then its folders.
+  const drive = /^([A-Za-z]):/.exec(path);
+  if (drive) {
+    const letter = drive[1].toUpperCase();
+    const crumbs = [
+      { label: "Drives", path: "/" },
+      { label: `${letter}:`, path: `${letter}:\\` },
+    ];
+    let acc = `${letter}:`;
+    for (const part of path.slice(2).split(/[/\\]+/).filter((p) => p.length > 0)) {
+      acc = `${acc}\\${part}`;
+      crumbs.push({ label: part, path: acc });
+    }
+    return crumbs;
+  }
+  const out = [{ label: rootLabel, path: "/" }];
+  let acc = "";
+  for (const part of path.split(/[/\\]+/).filter((p) => p.length > 0)) {
+    acc = `${acc}/${part}`;
+    out.push({ label: part, path: acc });
+  }
   return out;
 }
 
@@ -254,6 +292,7 @@ export function withTypedLogin(
 export function useFiles(sessionId: string, enabled: boolean): FilesApi {
   const [conn, setConn] = useState<FilesConnState>({ state: "idle" });
   const [local, setLocal] = useState<PaneState>(emptyPane());
+  const [localHome, setLocalHome] = useState("");
   const [remote, setRemote] = useState<PaneState>(emptyPane());
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const connected = conn.state === "connected";
@@ -332,6 +371,7 @@ export function useFiles(sessionId: string, enabled: boolean): FilesApi {
     if (!enabled || local.path) return;
     void (async () => {
       const home = await filesLocalHome();
+      setLocalHome(home);
       await loadLocal(home);
     })();
   }, [enabled, local.path, loadLocal]);
@@ -566,6 +606,7 @@ export function useFiles(sessionId: string, enabled: boolean): FilesApi {
     acceptHostKey,
     signIn,
     disconnect,
+    localHome,
     navigate,
     goUp,
     refresh,

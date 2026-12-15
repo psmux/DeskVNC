@@ -66,6 +66,34 @@ pub struct RemoteEntry {
     pub is_symlink: bool,
 }
 
+/// Ask `probe` about each drive root, `/A:/` through `/Z:/`, all at once, and
+/// list the drives it answers for, as folders `C:` at `/C:`. `probe` gives a
+/// drive's mtime and permission bits, or `None` for no such drive.
+pub(crate) async fn probe_drives<F, Fut>(probe: F) -> Vec<RemoteEntry>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Option<(Option<i64>, u32)>>,
+{
+    let letters: Vec<char> = ('A'..='Z').collect();
+    let answers =
+        futures::future::join_all(letters.iter().map(|letter| probe(format!("/{letter}:/")))).await;
+    letters
+        .into_iter()
+        .zip(answers)
+        .filter_map(|(letter, answer)| {
+            answer.map(|(modified, mode)| RemoteEntry {
+                name: format!("{letter}:"),
+                path: format!("/{letter}:"),
+                is_dir: true,
+                size: 0,
+                modified,
+                mode,
+                is_symlink: false,
+            })
+        })
+        .collect()
+}
+
 /// One window of a remote file, and the size of the file it came out of.
 ///
 /// The size travels with the bytes because the caller that needs it is a
@@ -213,7 +241,16 @@ impl SftpSession {
     /// want to hand to the UI.
     pub async fn list_dir(&self, dir: &str) -> Result<Vec<RemoteEntry>> {
         let dir = self.resolve(dir).await?;
-        let read = self.sftp.read_dir(dir.clone()).await.map_err(Error::sftp)?;
+        if dir == "/" {
+            if let Some(drives) = self.windows_drives().await {
+                return Ok(drives);
+            }
+        }
+        let read = self
+            .sftp
+            .read_dir(path::server_path(&dir))
+            .await
+            .map_err(Error::sftp)?;
 
         let mut entries = Vec::new();
         for entry in read {
@@ -256,6 +293,33 @@ impl SftpSession {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         Ok(entries)
+    }
+
+    /// The drives of a Windows OpenSSH server, for its root `/` (issue #153),
+    /// or `None` for any other server, whose `/` is listed as it always was.
+    ///
+    /// A Windows server is one whose home is on a drive (`/C:/Users/me`).
+    /// Its drives are found by asking for each one's root, `/A:/` through
+    /// `/Z:/`, all at once: every Windows OpenSSH release answers that, while
+    /// what it lists for `/` itself differs from one release to the next, and
+    /// the drive names it lists there (`C:`) are not file names a Windows
+    /// client accepts from a listing.
+    async fn windows_drives(&self) -> Option<Vec<RemoteEntry>> {
+        let home = self.home_dir().await.ok()?;
+        path::remote_drive(&home)?;
+        let sftp = &self.sftp;
+        Some(
+            probe_drives(|root| async move {
+                let meta = sftp.metadata(root).await.ok()?;
+                meta.file_type().is_dir().then(|| {
+                    (
+                        meta.mtime.map(i64::from),
+                        meta.permissions.unwrap_or(0) & 0o7777,
+                    )
+                })
+            })
+            .await,
+        )
     }
 
     pub async fn stat(&self, remote: &str) -> Result<RemoteEntry> {
@@ -1256,5 +1320,45 @@ mod tests {
             let mode = std::fs::metadata(&file).unwrap().permissions().mode();
             assert_eq!(mode & 0o111, 0, "unexpected exec bit");
         }
+    }
+}
+
+#[cfg(test)]
+mod drive_tests {
+    use super::*;
+
+    /// Issue #153: a Windows server's root lists the drives whose root it
+    /// answers for, as folders the pane opens with `/C:` paths.
+    #[tokio::test]
+    async fn the_drives_a_windows_server_answers_for_are_listed() {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let drives = probe_drives(|root| {
+            asked.lock().unwrap().push(root.clone());
+            async move {
+                match root.as_str() {
+                    "/C:/" => Some((Some(1_700_000_000), 0o755)),
+                    "/E:/" => Some((None, 0)),
+                    _ => None,
+                }
+            }
+        })
+        .await;
+        let asked = asked.into_inner().unwrap();
+        assert_eq!(asked.len(), 26);
+        assert_eq!(asked.first().map(String::as_str), Some("/A:/"));
+        assert_eq!(asked.last().map(String::as_str), Some("/Z:/"));
+
+        let names: Vec<_> = drives.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["C:", "E:"]);
+        assert_eq!(drives[0].path, "/C:");
+        assert_eq!(drives[0].modified, Some(1_700_000_000));
+        assert_eq!(drives[0].mode, 0o755);
+        assert!(drives.iter().all(|d| d.is_dir && !d.is_symlink));
+    }
+
+    #[tokio::test]
+    async fn a_server_without_drives_lists_none() {
+        let drives = probe_drives(|_| async { None }).await;
+        assert!(drives.is_empty());
     }
 }

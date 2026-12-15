@@ -1378,6 +1378,11 @@ pub async fn files_local_list(
     app: AppHandle,
     path: Option<String>,
 ) -> Result<Vec<LocalEntry>, String> {
+    // On Windows the root `/` (or `\`) is the list of drives (issue #153):
+    // a Windows path has no single root above `C:\` and `D:\`.
+    if cfg!(windows) && matches!(path.as_deref(), Some("/" | "\\")) {
+        return Ok(drive_entries(present_drives()));
+    }
     let dir = match path {
         Some(p) if !p.is_empty() => PathBuf::from(p),
         _ => app.path().home_dir().map_err(|e| e.to_string())?,
@@ -2171,6 +2176,43 @@ async fn stored_ssh_secret(app: &AppHandle, profile_id: Option<&str>) -> Option<
     }
 }
 
+/// The drives whose bit is set in a `GetLogicalDrives` mask (bit 0 is `A:`),
+/// as folders named `C:` at `C:\`, in drive order.
+fn drive_entries(mask: u32) -> Vec<LocalEntry> {
+    (0..26u8)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|bit| {
+            let letter = char::from(b'A' + bit);
+            LocalEntry {
+                name: format!("{letter}:"),
+                path: format!("{letter}:\\"),
+                is_dir: true,
+                size: 0,
+                modified: None,
+                is_symlink: false,
+            }
+        })
+        .collect()
+}
+
+/// The drives Windows has now: local disks, removable ones and mapped network
+/// drives alike. Read from the drive mask rather than by touching each drive,
+/// which could stall on an empty card reader or an unreachable share.
+#[cfg(windows)]
+fn present_drives() -> u32 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+    }
+    // SAFETY: takes no arguments and only returns a bit mask.
+    unsafe { GetLogicalDrives() }
+}
+
+#[cfg(not(windows))]
+fn present_drives() -> u32 {
+    0
+}
+
 fn read_local_dir(dir: &Path) -> Result<Vec<LocalEntry>, String> {
     let read = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut entries = Vec::new();
@@ -2768,5 +2810,33 @@ mod tests {
     fn a_terminal_without_a_saved_password_says_how_to_add_one() {
         assert!(TERMINAL_NEEDS_PASSWORD.contains("no password"));
         assert!(!TERMINAL_NEEDS_PASSWORD.contains("agent"));
+    }
+
+    /// Issue #153: a Windows machine's root lists its drives, as folders the
+    /// pane opens at the drive's root.
+    #[test]
+    fn the_local_root_lists_the_drives_windows_has() {
+        // A:, C:, D: and Z:
+        let mask = 1 | (1 << 2) | (1 << 3) | (1 << 25);
+        let drives = drive_entries(mask);
+        let names: Vec<_> = drives.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["A:", "C:", "D:", "Z:"]);
+        assert_eq!(drives[1].path, "C:\\");
+        assert!(drives
+            .iter()
+            .all(|d| d.is_dir && !d.is_symlink && d.size == 0));
+        assert!(drive_entries(0).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_windows_machine_has_its_system_drive() {
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let drives = drive_entries(present_drives());
+        assert!(
+            drives.iter().any(|d| d.name.eq_ignore_ascii_case(&system)),
+            "{system} missing from {:?}",
+            drives.iter().map(|d| &d.name).collect::<Vec<_>>()
+        );
     }
 }

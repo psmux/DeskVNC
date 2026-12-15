@@ -24,12 +24,14 @@ import {
 import { usePaneVisible } from "./Pane";
 import { usePanelEscape } from "./primitives";
 import { pickLocalDirectory, pickLocalFiles } from "../lib/tauri";
+import { isLocalWindowsPath, isRemoteDrivePath, parsePathInput } from "../lib/filePath";
 import { classNames, fingerprintMnemonic } from "../lib/util";
 import { useT } from "../i18n";
 import { defaultCredentialName } from "../lib/savedCredentials";
 import {
   IconAlert,
   IconChevronRight,
+  IconEdit,
   IconFile,
   IconFolder,
   IconEye,
@@ -108,6 +110,8 @@ export function FilePanel({ files, hostName, onClose }: FilePanelProps): ReactNo
   // An Escape for a dialog open over this panel (a prompt over a
   // session) is the dialog's; `usePanelEscape` leaves those alone.
   usePanelEscape(owns, (e) => {
+    // A path being typed into a pane's path bar takes its own Escape.
+    if (e.target instanceof Element && e.target.closest("[data-path-editor]")) return;
     if (renaming || creating || confirmDelete) {
       setRenaming(null);
       setCreating(null);
@@ -374,6 +378,7 @@ function FilePane({
 }: FilePaneProps): ReactNode {
   const listRef = useRef<HTMLDivElement>(null);
   const [cursor, setCursor] = useState(0);
+  const [editingPath, setEditingPath] = useState(false);
 
   const visible = useMemo(() => {
     const filtered = state.showHidden ? state.entries : state.entries.filter((e) => !isHidden(e.name));
@@ -421,6 +426,12 @@ function FilePane({
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent): void => {
       const mod = e.metaKey || e.ctrlKey;
+      // Ctrl+L (Cmd+L), as in a browser or Explorer: type a path.
+      if (mod && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        setEditingPath(true);
+        return;
+      }
       if (mod && e.key.toLowerCase() === "a") {
         e.preventDefault();
         files.setSelection(pane, visible.map((v) => v.path));
@@ -470,7 +481,13 @@ function FilePane({
     [cursor, files, onRequestDelete, open, pane, setRenaming, state.selected, visible],
   );
 
-  const crumbs = breadcrumbs(state.path);
+  // A Windows pane (this machine, or a Windows OpenSSH server) shows its
+  // drives at `/` (issue #153).
+  const conn = files.conn;
+  const windows =
+    pane === "local" ? isLocalWindowsPath(files.localHome) : isRemoteDrivePath(conn.state === "connected" ? conn.home : "");
+  const crumbs = breadcrumbs(state.path, windows ? "Drives" : "/");
+  const home = pane === "local" ? files.localHome : conn.state === "connected" ? conn.home : "";
 
   return (
     <section
@@ -511,25 +528,62 @@ function FilePane({
         </button>
       </header>
 
-      {/* breadcrumbs */}
-      <nav className="flex flex-wrap items-center gap-0.5 border-b border-subtle px-3 py-1 text-xs" aria-label={`${title} location`}>
-        {crumbs.length === 0 ? (
-          <span className="text-tertiary">-</span>
-        ) : (
-          crumbs.map((c, i) => (
-            <span key={`${c.path}-${i}`} className="flex items-center">
-              {i > 0 ? <IconChevronRight size={11} className="text-tertiary" /> : null}
-              <button
-                type="button"
-                className="max-w-40 truncate rounded-sm px-1 py-0.5 text-secondary hover:bg-inset hover:text-primary"
-                onClick={() => files.navigate(pane, c.path)}
-              >
-                {c.label}
-              </button>
-            </span>
-          ))
-        )}
-      </nav>
+      {/* breadcrumbs, or the path typed by hand (issue #153) */}
+      {editingPath ? (
+        <PathEditor
+          title={title}
+          initial={state.path}
+          parse={(text) =>
+            parsePathInput(text, { pane, current: state.path, home, windows: pane === "local" && windows })
+          }
+          onGo={(path) => {
+            setEditingPath(false);
+            files.navigate(pane, path);
+            listRef.current?.focus();
+          }}
+          onCancel={() => {
+            setEditingPath(false);
+            listRef.current?.focus();
+          }}
+        />
+      ) : (
+        <nav
+          className="flex flex-wrap items-center gap-0.5 border-b border-subtle px-3 py-1 text-xs"
+          aria-label={`${title} location`}
+          title="Click an empty spot or press Ctrl+L to type a path"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !disabled) setEditingPath(true);
+          }}
+        >
+          {crumbs.length === 0 ? (
+            <span className="text-tertiary">-</span>
+          ) : (
+            crumbs.map((c, i) => (
+              <span key={`${c.path}-${i}`} className="flex items-center">
+                {i > 0 ? <IconChevronRight size={11} className="text-tertiary" /> : null}
+                <button
+                  type="button"
+                  className="max-w-40 truncate rounded-sm px-1 py-0.5 text-secondary hover:bg-inset hover:text-primary"
+                  onClick={() => files.navigate(pane, c.path)}
+                >
+                  {c.label}
+                </button>
+              </span>
+            ))
+          )}
+          <span className="min-w-4 flex-1 self-stretch" onClick={() => !disabled && setEditingPath(true)} />
+          <button
+            type="button"
+            className="rounded-sm p-1 text-tertiary hover:text-primary disabled:opacity-40"
+            title="Type a path (Ctrl+L)"
+            aria-label={`Type a ${title.toLowerCase()} path`}
+            disabled={disabled}
+            onClick={() => setEditingPath(true)}
+          >
+            <IconEdit size={12} />
+          </button>
+        </nav>
+      )}
 
       {/* column headers / sort */}
       <div className="grid grid-cols-[1fr_5rem_9rem] items-center gap-2 border-b border-subtle px-3 py-1 text-2xs text-tertiary">
@@ -602,6 +656,75 @@ function FilePane({
         {state.selected.length > 0 ? ` · ${state.selected.length} selected` : ""}
       </footer>
     </section>
+  );
+}
+
+/**
+ * The path bar in edit mode: Enter goes to the typed path, Escape (or leaving
+ * the field) puts the breadcrumbs back. A path that cannot be read stays in
+ * the field with the reason under it; a folder that cannot be listed shows
+ * its error in the pane, as any other listing does.
+ */
+function PathEditor({
+  title,
+  initial,
+  parse,
+  onGo,
+  onCancel,
+}: {
+  title: string;
+  initial: string;
+  parse: (text: string) => { ok: true; path: string } | { ok: false; error: string };
+  onGo: (path: string) => void;
+  onCancel: () => void;
+}): ReactNode {
+  const [text, setText] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+
+  return (
+    <div className="border-b border-subtle px-3 py-1 text-xs" data-path-editor="">
+      <input
+        ref={inputRef}
+        type="text"
+        spellCheck={false}
+        autoComplete="off"
+        aria-label={`${title} path`}
+        aria-invalid={error !== null}
+        className="w-full rounded-sm border border-subtle bg-inset px-1.5 py-0.5 font-mono text-xs text-primary outline-none focus:border-(--accent)"
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          setError(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const parsed = parse(text);
+            if (parsed.ok) onGo(parsed.path);
+            else setError(parsed.error);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onCancel();
+          }
+          // Keys typed here are not the file list's shortcuts.
+          e.stopPropagation();
+        }}
+        onBlur={onCancel}
+      />
+      {error ? (
+        <p role="alert" className="mt-1 flex items-start gap-1 text-danger">
+          <IconAlert size={12} className="mt-px shrink-0" />
+          <span className="min-w-0 break-words">{error}</span>
+        </p>
+      ) : null}
+    </div>
   );
 }
 
