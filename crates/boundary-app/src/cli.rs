@@ -64,6 +64,11 @@ fn access() -> Access {
 pub fn admin_wanted(now: &SystemTools, access: &Access) -> SystemTools {
     let mut admin = now.clone();
     admin.start_elevated = cfg!(windows) && access.enabled && access.computer.elevated;
+    // Helpers' commands run with the person's full administrator rights
+    // only once an administrator agreed, here.
+    admin.tools_elevated = cfg!(windows)
+        && access.enabled
+        && access.run_as == boundary_session::permissions::RunAs::Administrator;
     admin
 }
 

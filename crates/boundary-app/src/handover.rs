@@ -20,10 +20,13 @@
 //!   in about the time the app takes to reach the relay. It no longer steps
 //!   aside after a while on its own: when the app never came, that left
 //!   nobody answering at all.
-//! * With "Keep answering from the service after sign in" on, which is the
-//!   default, it does not step aside for the app at all, and the app does
-//!   not ask for the ID, unless a helper connected to it may use tools
-//!   that only the app runs.
+//! * With "Keep this computer reachable through the service" on, which is
+//!   the default, the service runs this copy in the console session at all
+//!   times, before and after sign in, locked or not. It never steps aside
+//!   and the app never asks for the ID: the copy has every feature the app
+//!   has and runs helpers' commands and files as the person signed in
+//!   (`boundary_session::unattended::listen_from_service`). The app stays
+//!   the person's window on it: settings, invitations, who is connected.
 //! * The service watches the claim on the ID while somebody is at their
 //!   desktop. When nobody has held it for [`UNANSWERED`], as when the app
 //!   was closed, crashed or lost a fight with a second copy of itself, it
@@ -60,11 +63,11 @@ pub struct Seen {
     pub sessions: usize,
     /// The app in the tray asked for the ID within [`FRESH`].
     pub asked: bool,
-    /// "Keep answering from the service after sign in" is on.
+    /// "Keep this computer reachable through the service" is on.
     pub keep: bool,
-    /// A helper connected to it may use its tools, but not here, where they
-    /// would run as the system account: it is better off connecting again
-    /// to the app, which runs them as the person.
+    /// With hand over, a helper connected to it may use its tools, but not
+    /// here, where they would run as the system account: it is better off
+    /// connecting again to the app, which runs them as the person.
     pub tools_waiting: bool,
 }
 
@@ -74,6 +77,11 @@ pub fn decide(seen: Seen) -> Step {
     }
     if !seen.claimed {
         return Step::Leave;
+    }
+    // With the service answering, which is the default, it never steps
+    // aside: it runs helpers' commands and files as the person itself.
+    if seen.keep {
+        return Step::Serve;
     }
     // A helper being served keeps its connection until it leaves: moving it
     // would mean a reconnect they would see.
@@ -89,19 +97,18 @@ pub fn decide(seen: Seen) -> Step {
     }
     // Only for an app that is there to take the ID. Stepping aside for one
     // that never asked left the computer with nobody answering.
-    if seen.asked && !seen.keep {
+    if seen.asked {
         Step::HandOver
     } else {
         Step::Serve
     }
 }
 
-/// Whether the app in the tray, finding the ID held, asks for it. `keep` is
-/// "Keep answering from the service after sign in", and `tools_waiting`
-/// whether a helper connected to the copy at the sign in screen may use
-/// tools that only the app runs for them.
-pub fn ask(keep: bool, tools_waiting: bool) -> bool {
-    !keep || tools_waiting
+/// Whether the app in the tray, finding the ID held, asks for it: never
+/// while the service answers for this computer (`keep`), which it does
+/// with every feature the app has.
+pub fn ask(keep: bool) -> bool {
+    !keep
 }
 
 /// What the service does with the copy at the sign in screen.
@@ -125,13 +132,17 @@ pub enum Service {
 /// and never stops it for a sign in or an unlock: the copy steps aside on
 /// its own once the app in the tray has the ID. While somebody is at their
 /// desktop, [`Watchdog`] says when to start it again.
+///
+/// With `keep`, the service answers for this computer at all times, so
+/// the copy runs in the console session whoever is signed in.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn service(console: Option<(u32, bool, bool)>, running: Option<u32>) -> Service {
+pub fn service(console: Option<(u32, bool, bool)>, running: Option<u32>, keep: bool) -> Service {
     let Some((session, signed_in, locked)) = console else {
         // Between sessions, for a moment: nothing to decide yet.
         return Service::Keep;
     };
-    let wanted = !signed_in || locked;
+    // While the service answers for this computer (`keep`), always.
+    let wanted = keep || !signed_in || locked;
     match running {
         Some(current) if current == session => Service::Keep,
         Some(_) => Service::Replace(wanted.then_some(session)),
@@ -330,71 +341,69 @@ mod tests {
     }
 
     #[test]
-    fn keeping_on_answers_from_the_service_unless_tools_wait() {
+    fn the_service_mode_never_hands_over_even_when_tools_wait() {
         let keep = Seen {
             keep: true,
             ..seen()
         };
-        assert_eq!(decide(keep), Step::Serve);
+        for asked in [false, true] {
+            for sessions in [0, 1] {
+                for tools_waiting in [false, true] {
+                    assert_eq!(
+                        decide(Seen {
+                            asked,
+                            sessions,
+                            tools_waiting,
+                            ..keep
+                        }),
+                        Step::Serve
+                    );
+                }
+            }
+        }
+        // The app never asks for the ID while the service answers.
+        assert!(!ask(true));
+        assert!(ask(false));
+    }
+
+    #[test]
+    fn in_service_mode_the_copy_runs_in_the_console_session_at_all_times() {
+        // Signed in and unlocked: start it, and keep it.
+        assert_eq!(service(Some((1, true, false)), None, true), Service::Start(1));
+        assert_eq!(service(Some((1, true, false)), Some(1), true), Service::Keep);
+        // Signing out or switching user moves it to the new session.
         assert_eq!(
-            decide(Seen {
-                asked: true,
-                ..keep
-            }),
-            Step::Serve
+            service(Some((2, true, false)), Some(1), true),
+            Service::Replace(Some(2))
         );
         assert_eq!(
-            decide(Seen {
-                asked: true,
-                sessions: 1,
-                ..keep
-            }),
-            Step::Serve
-        );
-        // A helper allowed tools the service cannot run for them still
-        // moves to the app once the app is there.
-        assert_eq!(
-            decide(Seen {
-                asked: true,
-                sessions: 1,
-                tools_waiting: true,
-                ..keep
-            }),
-            Step::HandOver
-        );
-        // The lock screen and the sign in screen are as before.
-        assert_eq!(
-            decide(Seen {
-                at_desktop: false,
-                asked: true,
-                ..keep
-            }),
-            Step::Serve
+            service(Some((2, false, false)), Some(1), true),
+            Service::Replace(Some(2))
         );
     }
 
     #[test]
     fn the_service_never_stops_the_copy_for_a_sign_in() {
         // Nobody signed in: start it.
-        assert_eq!(service(Some((1, false, false)), None), Service::Start(1));
+        assert_eq!(service(Some((1, false, false)), None, false), Service::Start(1));
         // Locked: start it.
-        assert_eq!(service(Some((1, true, true)), None), Service::Start(1));
+        assert_eq!(service(Some((1, true, true)), None, false), Service::Start(1));
         // Signed in and running: keep it, it steps aside by itself.
-        assert_eq!(service(Some((1, true, false)), Some(1)), Service::Keep);
+        assert_eq!(service(Some((1, true, false)), Some(1), false), Service::Keep);
         // Signed in, not running: nothing to start here; the watchdog
         // decides that.
-        assert_eq!(service(Some((1, true, false)), None), Service::Keep);
+        assert_eq!(service(Some((1, true, false)), None, false), Service::Keep);
         // The console moved to another session (switch user).
         assert_eq!(
-            service(Some((2, false, false)), Some(1)),
+            service(Some((2, false, false)), Some(1), false),
             Service::Replace(Some(2))
         );
         assert_eq!(
-            service(Some((2, true, false)), Some(1)),
+            service(Some((2, true, false)), Some(1), false),
             Service::Replace(None)
         );
         // Between sessions: wait.
-        assert_eq!(service(None, Some(1)), Service::Keep);
+        assert_eq!(service(None, Some(1), false), Service::Keep);
     }
 
     fn s(secs: u64) -> Duration {

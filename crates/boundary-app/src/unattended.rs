@@ -60,6 +60,8 @@ pub struct Unattended {
     /// Held while listening, so DeskVNC on this computer does not listen
     /// as the same ID at the same time.
     claim: Option<std::fs::File>,
+    /// Whether the service is installed, and when that was last looked at.
+    service_seen: Option<(std::time::Instant, bool)>,
     /// Helpers connected unattended now, in the order they came in.
     pub active: Vec<Active>,
     /// How many helpers have connected unattended since the app started,
@@ -123,6 +125,8 @@ pub struct Unattended {
 
 /// The empty file that remembers the notice about the password's list was
 /// answered.
+/// Said while the copy the service starts answers for this computer.
+const SERVICE_ANSWERS: &str = "The service answers helpers for this computer, before and after anyone signs in. They are shown here while connected";
 const PASSWORD_NOTICE: &str = "password-list-notice-dismissed";
 /// The time, in seconds, of the last pairing from the sign in screen that
 /// this app saved.
@@ -153,6 +157,7 @@ impl Unattended {
             access: Access::default(),
             listener: None,
             claim: None,
+            service_seen: None,
             active: Vec::new(),
             connections: 0,
             ask: None,
@@ -257,8 +262,14 @@ impl Unattended {
         };
         self.access_seen = now;
         let was = self.access.enabled;
+        let was_keep = self.access.keep_answering;
         self.access = access;
-        if self.access.enabled && !was {
+        if self.access.enabled && was && was_keep != self.access.keep_answering {
+            // Switched between the service answering and this app: let go
+            // of the ID, or ask for it, as the setting now says.
+            self.halt();
+            self.start();
+        } else if self.access.enabled && !was {
             self.start();
         } else if !self.access.enabled && was {
             self.halt();
@@ -269,6 +280,16 @@ impl Unattended {
     fn start(&mut self) {
         let Some(key) = self.key.clone() else { return };
         if self.listener.is_some() {
+            return;
+        }
+        // The service answers for this computer before and after sign in,
+        // with everything this app offers: this app never takes the ID from
+        // it, and stays the person's window on who is connected.
+        if self.service_answers() {
+            if !self.handed_over {
+                self.say(SERVICE_ANSWERS);
+            }
+            self.handed_over = true;
             return;
         }
         // One answerer per computer: DeskVNC, this app, or the copy at the
@@ -282,18 +303,9 @@ impl Unattended {
             Ok(None) => {
                 // Tell the copy at the sign in screen this app is here and
                 // waiting, so it hands the ID over as soon as nobody is
-                // connected to it (see handover.rs). Not while the service
-                // is to keep answering after sign in, unless a helper
-                // connected to it may use tools only this app runs.
-                let tools_waiting = self.login_sessions.iter().any(|(peer, _)| {
-                    self.access.computer.tools
-                        && self
-                            .access
-                            .helpers
-                            .iter()
-                            .any(|h| h.id == *peer && h.tools)
-                });
-                if crate::handover::ask(cfg!(windows) && self.access.keep_answering, tools_waiting)
+                // connected to it (see handover.rs). Never while the service
+                // answers for this computer.
+                if crate::handover::ask(cfg!(windows) && self.access.keep_answering)
                     && let Some(path) = data_file(crate::handover::WANTED)
                 {
                     let _ = std::fs::write(path, crate::handover::now_ms().to_string());
@@ -324,6 +336,23 @@ impl Unattended {
         listener.notices = crate::wake::relay(notices, self.ctx.clone());
         self.listener = Some(listener);
         self.say("Starting unattended access");
+    }
+    /// Whether the copy the service starts answers for this computer, so
+    /// this app must not take the ID: "Keep this computer reachable through
+    /// the service" is on and the service is installed. Looked at once a
+    /// minute, as asking Windows starts a program.
+    fn service_answers(&mut self) -> bool {
+        if !cfg!(windows) || !self.access.keep_answering {
+            return false;
+        }
+        match self.service_seen {
+            Some((at, installed)) if at.elapsed() < std::time::Duration::from_secs(60) => installed,
+            _ => {
+                let installed = crate::login::enabled();
+                self.service_seen = Some((std::time::Instant::now(), installed));
+                installed
+            }
+        }
     }
     fn halt(&mut self) {
         self.listener = None;

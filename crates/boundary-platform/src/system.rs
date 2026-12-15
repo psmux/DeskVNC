@@ -164,6 +164,14 @@ impl Child {
             TerminateProcess(self.0, 0);
         }
     }
+    /// End it and wait up to `most` for it to be gone, so whatever it held
+    /// (the claim on the ID, its port) is free before anything else starts.
+    /// Whether it is gone.
+    pub fn end(&self, most: std::time::Duration) -> bool {
+        self.kill();
+        // SAFETY: the handle is open for as long as self.
+        unsafe { WaitForSingleObject(self.0, most.as_millis().min(u32::MAX as u128) as u32) != WAIT_TIMEOUT }
+    }
 }
 impl Drop for Child {
     fn drop(&mut self) {

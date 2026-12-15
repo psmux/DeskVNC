@@ -111,7 +111,11 @@ async fn serve() -> Result<()> {
         if signed_in() {
             return Ok(());
         }
-        if !at_desktop() {
+        // While the service answers for this computer, this copy is the
+        // one to answer at the person's desktop too, so it waits its turn.
+        let keep = cfg!(windows)
+            && Access::load(&access_path).map_or(true, |a| a.keep_answering);
+        if !at_desktop() || keep {
             at_desktop_since = None;
         } else if at_desktop_since
             .get_or_insert_with(tokio::time::Instant::now)
@@ -268,6 +272,14 @@ async fn serve() -> Result<()> {
                 // session with "The selected display is no longer
                 // connected".
                 listener = Some(match system_tools_file() {
+                    _ if cfg!(windows) => unattended::listen_from_service(
+                        boundary_session::HostOptions::default(),
+                        key,
+                        access_path.clone(),
+                        system_tools_file(),
+                        service_hooks(),
+                        boundary_platform::open_primary,
+                    ),
                     Some(file) => unattended::listen_at_login_with_system_tools(
                         boundary_session::HostOptions::default(),
                         key,
@@ -441,6 +453,31 @@ fn system_tools_file() -> Option<std::path::PathBuf> {
     None
 }
 
+/// What the copy the service starts needs to go on answering after sign in
+/// with every feature the app has: whether somebody is signed in to the
+/// session it shows, and that person as an account for helpers' commands.
+#[cfg(windows)]
+fn service_hooks() -> unattended::ServiceHooks {
+    use boundary_platform::system;
+    unattended::ServiceHooks {
+        signed_in: std::sync::Arc::new(|| {
+            system::console().is_some_and(|c| c.signed_in && Some(c.session) == system::own_session())
+        }),
+        person: std::sync::Arc::new(|elevated| {
+            let session = system::own_session().context("This copy cannot find its session")?;
+            let account = system::person_account(session, elevated)?;
+            Ok(std::sync::Arc::new(account) as std::sync::Arc<dyn boundary_session::tools::Account>)
+        }),
+    }
+}
+#[cfg(not(windows))]
+fn service_hooks() -> unattended::ServiceHooks {
+    unattended::ServiceHooks {
+        signed_in: std::sync::Arc::new(|| false),
+        person: std::sync::Arc::new(|_| anyhow::bail!("Only on Windows")),
+    }
+}
+
 /// Why the Linux service could not give this host a screen, which every
 /// helper who connects is told.
 #[cfg(target_os = "linux")]
@@ -533,16 +570,28 @@ fn watch(stop: &'static std::sync::atomic::AtomicBool) {
         // desktop, which the app in the tray cannot see. The copy started
         // then is never stopped for a sign in or an unlock: it goes on
         // answering until the app in the tray has the ID (see handover.rs).
+        // "Keep this computer reachable through the service": the copy
+        // answers in the console session at all times.
+        let keep_answering = boundary_session::unattended::Access::load(&dir.join("access.json"))
+            .map_or(true, |a| a.keep_answering);
         let running = child.as_ref().filter(|(_, c)| c.running()).map(|(s, _)| *s);
-        let start = match crate::handover::service(seen, running) {
+        let start = match crate::handover::service(seen, running, keep_answering) {
             crate::handover::Service::Keep => None,
             crate::handover::Service::Start(session) => Some(session),
-            crate::handover::Service::Replace(next) => {
-                if let Some((_, old)) = child.take() {
-                    old.kill();
+            crate::handover::Service::Replace(next) => match child.take() {
+                // Never two answerers: the old copy is gone before another
+                // starts, or it is tried again next time round.
+                Some((session, old)) if !old.end(Duration::from_secs(10)) => {
+                    crate::journal::note(
+                        &dir,
+                        "sign-in-screen.log",
+                        "the copy for the last session has not ended yet; waiting for it",
+                    );
+                    child = Some((session, old));
+                    None
                 }
-                next
-            }
+                _ => next,
+            },
         };
         // Somebody is at their desktop and nobody has answered as this
         // computer for a while: the app in the tray was closed, crashed or
