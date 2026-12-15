@@ -322,6 +322,32 @@ pub struct SystemTools {
     /// Kept here, beside the other choices only an administrator makes.
     #[serde(default)]
     pub start_elevated: bool,
+    /// Helpers' commands and files may run with the full administrator
+    /// rights of the person signed in, when the person chose that under
+    /// "Helper commands and files run as". Kept here, as the person's own
+    /// programs could otherwise give anyone they pair a way past UAC.
+    #[serde(default)]
+    pub tools_elevated: bool,
+}
+
+/// Which account a helper's commands and files run as while the copy the
+/// Windows service starts answers for this computer and somebody is signed
+/// in. At the sign in screen, with nobody signed in, they run only as the
+/// system account and only where [`SystemTools`] allows it, whatever this
+/// says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunAs {
+    /// The person signed in, with the rights they work with.
+    #[default]
+    Person,
+    /// The person signed in, with their full administrator rights, where
+    /// [`SystemTools::tools_elevated`] allows it; as [`RunAs::Person`]
+    /// otherwise.
+    Administrator,
+    /// The system account, for a helper [`SystemTools`] allows; nobody else
+    /// may run commands at all.
+    System,
 }
 
 impl SystemTools {

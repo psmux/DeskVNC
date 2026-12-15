@@ -460,6 +460,9 @@ pub(crate) struct Worker {
     ended: Ended,
     cancel: CancellationToken,
     pub(crate) audio: Arc<audio::Link>,
+    /// Which account the helper's tools run as: this process's own when
+    /// `None`. Set by the copy the service starts (see `unattended`).
+    pub(crate) who: Option<tools::Who>,
 }
 pub(crate) fn channels() -> (Session, Worker) {
     let (connectivity_tx, connectivity) = watch::channel(Connectivity::default());
@@ -522,6 +525,7 @@ pub(crate) fn channels() -> (Session, Worker) {
             ended,
             cancel,
             audio,
+            who: None,
         },
     )
 }
@@ -1588,7 +1592,7 @@ where
         if !tools {
             return std::future::pending::<Result<()>>().await;
         }
-        tools::serve(connection, worker.tools_tx.subscribe(), move |line| {
+        tools::serve(connection, worker.tools_tx.subscribe(), worker.who.clone(), move |line| {
             let activity = activity.clone();
             tokio::spawn(async move {
                 let _ = activity.send(Event::Activity(line)).await;
