@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.5] (2026-12-15)
+
 ### Added
 
 * DeskVNC Support on Windows keeps the computer reachable through its
