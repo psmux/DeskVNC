@@ -170,7 +170,10 @@ impl Child {
     pub fn end(&self, most: std::time::Duration) -> bool {
         self.kill();
         // SAFETY: the handle is open for as long as self.
-        unsafe { WaitForSingleObject(self.0, most.as_millis().min(u32::MAX as u128) as u32) != WAIT_TIMEOUT }
+        unsafe {
+            WaitForSingleObject(self.0, most.as_millis().min(u32::MAX as u128) as u32)
+                != WAIT_TIMEOUT
+        }
     }
 }
 impl Drop for Child {
@@ -1099,6 +1102,9 @@ mod person_tests {
         // SAFETY: a block made just above.
         let back = unsafe { environment_of(block.as_ptr()) };
         assert_eq!(back.len(), 2);
-        assert!(back.iter().any(|(n, v)| n == "USERPROFILE" && v == r"C:\Users\someone"));
+        assert!(
+            back.iter()
+                .any(|(n, v)| n == "USERPROFILE" && v == r"C:\Users\someone")
+        );
     }
 }

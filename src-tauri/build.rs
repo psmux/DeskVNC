@@ -213,6 +213,7 @@ fn main() {
             "support_set_password",
             "support_set_autostart",
             "support_set_computer_permissions",
+            "support_set_service_choices",
             "support_set_helper_permissions",
             "support_set_password_permissions",
             "support_setup_status",

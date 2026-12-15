@@ -373,7 +373,7 @@ pub async fn answer_as(
             None => files(&home()?, other, body),
         })
         .await
-            .unwrap_or_else(|e| Err(anyhow!("The file worker failed: {e}"))),
+        .unwrap_or_else(|e| Err(anyhow!("The file worker failed: {e}"))),
     };
     result.unwrap_or_else(|error| (Reply::Failed(format!("{error:#}")), Vec::new()))
 }
@@ -1055,5 +1055,93 @@ mod tests {
             Reply::Path(_)
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another account, played here by this process with another home, that
+    /// counts what it was asked to do.
+    struct Other {
+        home: PathBuf,
+        acted: std::sync::atomic::AtomicUsize,
+    }
+    impl Account for Other {
+        fn name(&self) -> String {
+            "someone".into()
+        }
+        fn home(&self) -> Result<PathBuf> {
+            Ok(self.home.clone())
+        }
+        fn start(&self, command: &str, dir: &Path, env: &[(String, String)]) -> Result<Started> {
+            let mut child = std::process::Command::from(shell(command).into_std())
+                .current_dir(dir)
+                .envs(env.iter().cloned())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            #[cfg(windows)]
+            let file = |h: std::os::windows::io::OwnedHandle| std::fs::File::from(h);
+            #[cfg(unix)]
+            let file = |h: std::os::fd::OwnedFd| std::fs::File::from(h);
+            Ok(Started {
+                stdin: file(child.stdin.take().unwrap().into()),
+                stdout: file(child.stdout.take().unwrap().into()),
+                stderr: file(child.stderr.take().unwrap().into()),
+                pid: child.id(),
+                wait: Box::new(move || child.wait().map(|s| s.code().unwrap_or(-1))),
+            })
+        }
+        fn act(&self, work: &mut dyn FnMut()) -> Result<()> {
+            self.acted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            work();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_as_another_account_start_in_its_home_and_act_as_it() {
+        let home = scratch("account");
+        let other = Arc::new(Other {
+            home: home.clone(),
+            acted: Default::default(),
+        });
+        let account: Arc<dyn Account> = other.clone();
+        let (reply, _) = answer_as(
+            Some(account.clone()),
+            Request::Put {
+                path: "~/note.txt".into(),
+                offset: 0,
+                mode: None,
+            },
+            b"hello".to_vec(),
+        )
+        .await;
+        assert!(!matches!(reply, Reply::Failed(_)), "{reply:?}");
+        assert_eq!(std::fs::read(home.join("note.txt")).unwrap(), b"hello");
+        assert_eq!(other.acted.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let command = if cfg!(windows) {
+            "type note.txt"
+        } else {
+            "cat note.txt"
+        };
+        let (reply, body) = answer_as(
+            Some(account),
+            Request::Run {
+                command: command.into(),
+                cwd: None,
+                env: Vec::new(),
+                timeout_ms: 20_000,
+                max_output: 0,
+            },
+            Vec::new(),
+        )
+        .await;
+        match reply {
+            Reply::Ran { code, stdout, .. } => {
+                assert_eq!(code, Some(0));
+                assert_eq!(&body[..stdout as usize], b"hello");
+            }
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

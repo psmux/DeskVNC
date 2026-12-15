@@ -476,7 +476,15 @@ pub fn listen_at_login_with_system_tools<F>(
 where
     F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
 {
-    spawn_listener(options, key, access_path, true, Some(system_tools), None, desktop)
+    spawn_listener(
+        options,
+        key,
+        access_path,
+        true,
+        Some(system_tools),
+        None,
+        desktop,
+    )
 }
 
 /// How long to wait before listening again, as [`relisten_wait`], but never
@@ -539,7 +547,15 @@ pub fn listen_from_service<F>(
 where
     F: Fn() -> Result<Box<dyn Desktop>> + Send + Sync + 'static,
 {
-    spawn_listener(options, key, access_path, true, system_tools, Some(service), desktop)
+    spawn_listener(
+        options,
+        key,
+        access_path,
+        true,
+        system_tools,
+        Some(service),
+        desktop,
+    )
 }
 #[allow(clippy::too_many_arguments)]
 fn spawn_listener<F>(
@@ -624,7 +640,10 @@ where
         tokio::spawn(async move {
             tokio::select! {
                 _ = stop.cancelled() => {}
-                _ = relay_online(&endpoint, &notices) => {}
+                _ = async {
+                    relay_online(&endpoint, &notices).await;
+                    keep_relay(&endpoint, &notices).await;
+                } => {}
             }
         });
     }
@@ -663,6 +682,50 @@ where
     }
 }
 
+/// How often the listener looks at whether it is still registered with its
+/// relay, and how long it may have gone before it registers again.
+const RELAY_CHECK: Duration = Duration::from_secs(3);
+const RELAY_LOST: Duration = Duration::from_secs(6);
+
+/// Whether the relay connection, gone since `since` as far as the listener
+/// has seen (`None` while connected), has been gone long enough to register
+/// again.
+fn relay_lost(connected: bool, since: &mut Option<Instant>, now: Instant) -> bool {
+    if connected {
+        *since = None;
+        return false;
+    }
+    now.duration_since(*since.get_or_insert(now)) >= RELAY_LOST
+}
+
+/// Stay registered with the relay for as long as this listens. The relay
+/// drops a computer when another program registers with the same ID, as a
+/// second copy did at sign in, and the endpoint's own retries can then
+/// wait minutes. Here a lost registration is noticed within seconds and
+/// the endpoint nudged until it is back.
+async fn keep_relay(endpoint: &iroh::Endpoint, notices: &mpsc::Sender<Notice>) {
+    use iroh::Watcher;
+    let mut since = None;
+    loop {
+        tokio::time::sleep(RELAY_CHECK).await;
+        let connected = endpoint
+            .home_relay_status()
+            .get()
+            .into_iter()
+            .any(|status| status.is_connected());
+        if !relay_lost(connected, &mut since, Instant::now()) {
+            continue;
+        }
+        let _ = notices
+            .send(Notice::Status(
+                "Lost the relay; registering again so helpers anywhere can connect".into(),
+            ))
+            .await;
+        endpoint.network_change().await;
+        relay_online(endpoint, notices).await;
+        since = None;
+    }
+}
 /// How soon the relay is nudged again while it does not answer, at first.
 const RELAY_NUDGE: Duration = Duration::from_secs(3);
 /// What a nudge waits up to, once the relay has stayed away a while.
@@ -726,7 +789,6 @@ struct Door<F> {
     /// prompt that would replace the first under their hand.
     asking: Arc<tokio::sync::Mutex<()>>,
 }
-
 
 /// What a helper may do on the copy the service starts: the sign in screen
 /// rules while nobody is signed in, the app's rules once somebody is. With
@@ -894,7 +956,9 @@ where
     let decide = {
         let (granted, computer) = (granted.permissions, access.computer);
         move |signed_in: bool| {
-            service_permissions(granted, computer, tools, clipboard, signed_in, run_as, system_ok)
+            service_permissions(
+                granted, computer, tools, clipboard, signed_in, run_as, system_ok,
+            )
         }
     };
     let p = if service.is_some() {
@@ -921,8 +985,7 @@ where
     // run them as the system account.
     // The copy the service starts offers them to a helper who will have
     // them once somebody signs in, and turns them on then.
-    let tools = tools
-        && (!login || p.tools || (service.is_some() && decide(true).tools));
+    let tools = tools && (!login || p.tools || (service.is_some() && decide(true).tools));
     // A helper who came in with the password is paired with what the
     // password grants, so it reconnects without it, once the person has
     // chosen that list. Running commands as the system account is never
@@ -1667,7 +1730,11 @@ mod tests {
         let off: Access = serde_json::from_str(r#"{"keep_answering":false}"#).unwrap();
         assert!(!off.keep_answering);
         let saved = serde_json::to_string(&off).unwrap();
-        assert!(!serde_json::from_str::<Access>(&saved).unwrap().keep_answering);
+        assert!(
+            !serde_json::from_str::<Access>(&saved)
+                .unwrap()
+                .keep_answering
+        );
     }
 
     #[test]
@@ -1906,5 +1973,133 @@ mod tests {
         assert_eq!(&waits[20..], &[6, 12, 24, 30, 30]);
         // The first minute is covered every few seconds.
         assert_eq!(waits[..20].iter().sum::<u64>(), 60);
+    }
+
+    fn every() -> Permissions {
+        Permissions {
+            control: true,
+            secure_desktop: true,
+            elevated: true,
+            tools: true,
+            clipboard: true,
+            sound: true,
+            system_tools: true,
+        }
+    }
+
+    #[test]
+    fn the_service_copy_follows_the_sign_in_rules_until_somebody_signs_in() {
+        use permissions::RunAs;
+        let p = |signed_in, run_as, system_ok| {
+            service_permissions(every(), every(), true, true, signed_in, run_as, system_ok)
+        };
+        // At the sign in screen: no clipboard, and tools only as the system
+        // account where the administrator's file allows it.
+        let at_login = p(false, RunAs::Person, false);
+        assert!(!at_login.clipboard && !at_login.tools && at_login.control && at_login.sound);
+        let system = p(false, RunAs::Person, true);
+        assert!(system.tools && system.system_tools && !system.clipboard);
+        // Signed in: what the app gives, tools as the person.
+        let person = p(true, RunAs::Person, false);
+        assert!(person.clipboard && person.tools && !person.system_tools);
+        let admin = p(true, RunAs::Administrator, false);
+        assert!(admin.tools && !admin.system_tools);
+        // Commands as the system account keep the administrator's rule.
+        let refused = p(true, RunAs::System, false);
+        assert!(!refused.tools && refused.clipboard);
+        let allowed = p(true, RunAs::System, true);
+        assert!(allowed.tools && allowed.system_tools && allowed.clipboard);
+        // The helper's own entry and the computer still narrow it.
+        let narrowed = service_permissions(
+            Permissions {
+                tools: false,
+                clipboard: false,
+                ..every()
+            },
+            every(),
+            true,
+            true,
+            true,
+            RunAs::Person,
+            false,
+        );
+        assert!(!narrowed.tools && !narrowed.clipboard);
+    }
+
+    struct Somebody(bool);
+    impl tools::Account for Somebody {
+        fn name(&self) -> String {
+            if self.0 {
+                "admin".into()
+            } else {
+                "person".into()
+            }
+        }
+        fn home(&self) -> Result<PathBuf> {
+            Ok(PathBuf::from("home"))
+        }
+        fn start(&self, _: &str, _: &Path, _: &[(String, String)]) -> Result<tools::Started> {
+            bail!("not in this test")
+        }
+        fn act(&self, work: &mut dyn FnMut()) -> Result<()> {
+            work();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn requests_never_run_as_the_system_in_place_of_a_person_who_is_not_there() {
+        use permissions::RunAs;
+        let person = |elevated: bool| Ok(Arc::new(Somebody(elevated)) as Arc<dyn tools::Account>);
+        let name = |who: Result<Option<Arc<dyn tools::Account>>>| who.map(|w| w.map(|a| a.name()));
+        assert_eq!(
+            name(service_who(RunAs::Person, false, true, &person)).unwrap(),
+            Some("person".into())
+        );
+        assert_eq!(
+            name(service_who(RunAs::Administrator, false, true, &person)).unwrap(),
+            Some("admin".into())
+        );
+        // Nobody signed in: only a helper the administrator's file allows
+        // runs, as the system account; everyone else is told to wait.
+        assert!(service_who(RunAs::Person, false, false, &person).is_err());
+        assert_eq!(
+            name(service_who(RunAs::Person, true, false, &person)).unwrap(),
+            None
+        );
+        // Set to the system account: the administrator's rule.
+        assert!(service_who(RunAs::System, false, true, &person).is_err());
+        assert_eq!(
+            name(service_who(RunAs::System, true, true, &person)).unwrap(),
+            None
+        );
+        // The person's token is not there: an error, never the system.
+        let gone = |_: bool| -> Result<Arc<dyn tools::Account>> { bail!("signed out") };
+        assert!(service_who(RunAs::Person, true, true, &gone).is_err());
+    }
+
+    #[test]
+    fn a_lost_relay_is_registered_again_within_seconds() {
+        let start = Instant::now();
+        let mut since = None;
+        assert!(!relay_lost(true, &mut since, start));
+        assert!(!relay_lost(false, &mut since, start));
+        assert!(!relay_lost(
+            false,
+            &mut since,
+            start + Duration::from_secs(3)
+        ));
+        assert!(relay_lost(false, &mut since, start + RELAY_LOST));
+        // Back: counted again from the next loss.
+        assert!(!relay_lost(
+            true,
+            &mut since,
+            start + Duration::from_secs(7)
+        ));
+        assert!(!relay_lost(
+            false,
+            &mut since,
+            start + Duration::from_secs(8)
+        ));
     }
 }

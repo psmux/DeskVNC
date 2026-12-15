@@ -113,8 +113,7 @@ async fn serve() -> Result<()> {
         }
         // While the service answers for this computer, this copy is the
         // one to answer at the person's desktop too, so it waits its turn.
-        let keep = cfg!(windows)
-            && Access::load(&access_path).map_or(true, |a| a.keep_answering);
+        let keep = cfg!(windows) && Access::load(&access_path).map_or(true, |a| a.keep_answering);
         if !at_desktop() || keep {
             at_desktop_since = None;
         } else if at_desktop_since
@@ -461,12 +460,14 @@ fn service_hooks() -> unattended::ServiceHooks {
     use boundary_platform::system;
     unattended::ServiceHooks {
         signed_in: std::sync::Arc::new(|| {
-            system::console().is_some_and(|c| c.signed_in && Some(c.session) == system::own_session())
+            system::console()
+                .is_some_and(|c| c.signed_in && Some(c.session) == system::own_session())
         }),
         person: std::sync::Arc::new(|elevated| {
             let session = system::own_session().context("This copy cannot find its session")?;
             let account = system::person_account(session, elevated)?;
-            Ok(std::sync::Arc::new(account) as std::sync::Arc<dyn boundary_session::tools::Account>)
+            Ok(std::sync::Arc::new(account)
+                as std::sync::Arc<dyn boundary_session::tools::Account>)
         }),
     }
 }

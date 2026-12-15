@@ -15,12 +15,16 @@ pub struct Changed {
     /// off. That never happens on a click alone: the caller confirms it and
     /// asks for an administrator.
     pub system_tools: Option<bool>,
+    /// They ticked Select all while running commands as the system account
+    /// is not allowed yet. Nothing in `p` changed: the caller asks one
+    /// question about everything, then ticks the rest and asks Windows.
+    pub select_all: bool,
 }
 
 /// Draw `p` with Select all on top. `id` keeps the widgets of two lists
 /// apart. `system_row` shows running commands as the system account, which
-/// Select all never touches; `system_granted` is whether an administrator's
-/// file says yes now.
+/// Select all then covers too; `system_granted` is whether an
+/// administrator's file says yes now.
 pub fn list(
     ui: &mut egui::Ui,
     id: &str,
@@ -30,14 +34,25 @@ pub fn list(
 ) -> Changed {
     let mut changed = Changed::default();
     ui.push_id(id, |ui| {
-        let mut all = p.all_selected();
+        let mut all = p.all_selected() && (!system_row || system_granted);
         if ui
             .checkbox(&mut all, egui::RichText::new("Select all").strong())
-            .on_hover_text("Everything below except running commands as the system account, which always needs its own choice.")
+            .on_hover_text(if system_row {
+                "Everything below. You are asked once before helpers may run commands as the system account, and Windows asks for an administrator."
+            } else {
+                "Everything below."
+            })
             .changed()
         {
-            p.select(all);
-            changed.any = true;
+            if all && system_row && !system_granted {
+                changed.select_all = true;
+            } else {
+                p.select(all);
+                changed.any = true;
+                if system_row && system_granted != all {
+                    changed.system_tools = Some(all);
+                }
+            }
         }
         ui.indent("permissions", |ui| {
             for which in Permission::ALL {

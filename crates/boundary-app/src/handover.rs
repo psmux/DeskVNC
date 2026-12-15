@@ -369,8 +369,14 @@ mod tests {
     #[test]
     fn in_service_mode_the_copy_runs_in_the_console_session_at_all_times() {
         // Signed in and unlocked: start it, and keep it.
-        assert_eq!(service(Some((1, true, false)), None, true), Service::Start(1));
-        assert_eq!(service(Some((1, true, false)), Some(1), true), Service::Keep);
+        assert_eq!(
+            service(Some((1, true, false)), None, true),
+            Service::Start(1)
+        );
+        assert_eq!(
+            service(Some((1, true, false)), Some(1), true),
+            Service::Keep
+        );
         // Signing out or switching user moves it to the new session.
         assert_eq!(
             service(Some((2, true, false)), Some(1), true),
@@ -385,11 +391,20 @@ mod tests {
     #[test]
     fn the_service_never_stops_the_copy_for_a_sign_in() {
         // Nobody signed in: start it.
-        assert_eq!(service(Some((1, false, false)), None, false), Service::Start(1));
+        assert_eq!(
+            service(Some((1, false, false)), None, false),
+            Service::Start(1)
+        );
         // Locked: start it.
-        assert_eq!(service(Some((1, true, true)), None, false), Service::Start(1));
+        assert_eq!(
+            service(Some((1, true, true)), None, false),
+            Service::Start(1)
+        );
         // Signed in and running: keep it, it steps aside by itself.
-        assert_eq!(service(Some((1, true, false)), Some(1), false), Service::Keep);
+        assert_eq!(
+            service(Some((1, true, false)), Some(1), false),
+            Service::Keep
+        );
         // Signed in, not running: nothing to start here; the watchdog
         // decides that.
         assert_eq!(service(Some((1, true, false)), None, false), Service::Keep);
@@ -473,14 +488,23 @@ mod tests {
         }
         assert_eq!(now - from, 600);
         // Locked: still signed in, nothing new.
-        assert_eq!(tray.tick(s(now + 1), Some((1, true, true)), true, true), None);
+        assert_eq!(
+            tray.tick(s(now + 1), Some((1, true, true)), true, true),
+            None
+        );
         // Signed out, then in again: started at once, waits start over.
-        assert_eq!(tray.tick(s(now + 2), Some((1, false, false)), false, false), None);
+        assert_eq!(
+            tray.tick(s(now + 2), Some((1, false, false)), false, false),
+            None
+        );
         assert_eq!(tray.tick(s(now + 3), on, false, false), Some(1));
         assert_eq!(tray.tick(s(now + 4), on, false, false), None);
         assert_eq!(tray.tick(s(now + 34), on, false, false), Some(1));
         // Another session in the console (switch user): started there.
-        assert_eq!(tray.tick(s(now + 40), Some((3, true, false)), false, false), Some(3));
+        assert_eq!(
+            tray.tick(s(now + 40), Some((3, true, false)), false, false),
+            Some(3)
+        );
     }
 
     /// Two copies of the app: the one the service started (elevated) and

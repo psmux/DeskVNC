@@ -26,6 +26,8 @@ export interface Permissions {
   system_tools: boolean;
 }
 export type PermissionKey = keyof Permissions;
+/** Which account helpers' commands and files run as, as Rust's `RunAs` travels. */
+export type RunAs = "person" | "administrator" | "system";
 
 export interface PairedHelper extends Permissions {
   id: string;
@@ -48,6 +50,13 @@ export interface SetupStatus {
   autostartProgram: string | null;
   systemToolsPassword: boolean;
   systemToolsHelpers: string[];
+  /** The service keeps answering helpers for this computer. Absent from older Support. */
+  keepAnswering?: boolean;
+  /** Which account helpers' commands and files run as. Absent from older Support. */
+  runAs?: RunAs;
+  /** An administrator agreed to full administrator rights for helpers' commands, and whether the choice wants it. */
+  toolsElevated?: boolean;
+  toolsElevatedWanted?: boolean;
   /** Why the copy at the sign in screen should be set up again, in Support's words. */
   refresh: { title: string; detail: string; button: string } | null;
   program: string;
@@ -116,6 +125,12 @@ export interface SupportView {
     passwordSummary: string;
     /** The list's lines, in the same words DeskVNC Support uses. */
     permissionList: { key: PermissionKey; label: string; detail: string }[];
+    /** The line for running commands as the system account, on a helper's or the password's list. */
+    systemRow: { key: PermissionKey; label: string; detail: string };
+    /** The service keeps answering helpers for this computer. */
+    keepAnswering: boolean;
+    /** Which account helpers' commands and files run as. */
+    runAs: RunAs;
     /** DeskVNC Support runs and answers for this computer instead of DeskVNC. */
     supportAnswers: boolean;
     supportInstalled: boolean;
@@ -228,8 +243,16 @@ export const support = {
     mustInvoke("support_set_password_permissions", { permissions }),
   /** Ask DeskVNC Support what is set up; the answer arrives in the view. */
   setupStatus: () => mustInvoke("support_setup_status"),
-  /** Set up everything missing through DeskVNC Support, one administrator prompt. */
-  setUp: () => mustInvoke("support_set_up"),
+  /**
+   * Set up everything missing through DeskVNC Support, one administrator prompt.
+   * `system` ("password" or a helper's key) with `on` also changes who may run
+   * commands as the system account.
+   */
+  setUp: (system?: { who: string; on: boolean }) =>
+    mustInvoke("support_set_up", system ? { system: system.who, on: system.on } : {}),
+  /** Whether the service keeps answering, and which account helpers' commands run as. */
+  setServiceChoices: (keepAnswering: boolean, runAs: RunAs) =>
+    mustInvoke("support_set_service_choices", { keepAnswering, runAs }),
   /** Bring DeskVNC Support forward on its Permissions page. */
   openSupport: () => mustInvoke("support_open_support"),
   /** Bring the installed DeskVNC Support up to the copy DeskVNC carries, again. */

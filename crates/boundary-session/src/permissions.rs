@@ -9,8 +9,10 @@
 //! Seeing the screen is not on the list: it comes with every connection.
 //!
 //! Running a helper's commands as the system account, before anyone signs
-//! in and while the screen is locked, is on the list but is never part of
-//! Select all, and is never decided by the person's own settings file. That
+//! in and while the screen is locked, is on the list, and Select all covers
+//! it after one question and an administrator's yes. It is never decided
+//! by the person's own settings file, so [`Permissions::select`] leaves it
+//! alone and the list asks for it through the elevated step. That
 //! file belongs to the person, and a program running as them could change
 //! it, so honouring it from the copy that runs as the system would hand that
 //! program the system account. The grant lives in [`SystemTools`] instead,
@@ -92,7 +94,7 @@ impl Permission {
             }
             Permission::Sound => "The helper's viewer keeps sound muted until they turn it on.",
             Permission::SystemTools => {
-                "Nobody is signed in to approve anything then, and a command can change anything on this computer. Off unless you choose it here, and never part of Select all."
+                "Nobody is signed in to approve anything then, and a command can change anything on this computer. Off unless you choose it here or with Select all, and you are asked once more either way."
             }
         }
     }
@@ -142,8 +144,9 @@ impl Permissions {
             system_tools: false,
         }
     }
-    /// What Select all ticks: everything but running commands as the system
-    /// account, which always takes a choice of its own.
+    /// Everything the person's own settings decide: all but running
+    /// commands as the system account, which Select all also asks an
+    /// administrator for, in [`SystemTools`].
     pub const fn select_all() -> Self {
         Self {
             control: true,
@@ -210,15 +213,18 @@ impl Permissions {
             system_tools: self.system_tools && other.system_tools,
         }
     }
-    /// Whether Select all would change nothing.
+    /// Whether everything the person's own settings decide is ticked. A
+    /// list that shows the system account also needs [`SystemTools`] to
+    /// say yes before Select all shows as ticked.
     pub fn all_selected(&self) -> bool {
         Permission::ALL
             .iter()
             .filter(|p| **p != Permission::SystemTools)
             .all(|p| self.get(*p))
     }
-    /// Tick everything Select all covers, or untick it, leaving the system
-    /// account as it is.
+    /// Tick everything the person's own settings decide, or untick it,
+    /// leaving the system account as it is: Select all changes that one
+    /// through the administrator's file, after asking.
     pub fn select(&mut self, all: bool) {
         for p in Permission::ALL {
             if p != Permission::SystemTools {
@@ -406,7 +412,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn select_all_never_includes_the_system_account() {
+    fn the_persons_own_select_leaves_the_system_account_to_the_administrators_file() {
+        // Select all on a list asks once and then has an administrator write
+        // the system account grant; the person's own file never carries it.
         let mut p = Permissions::none();
         p.select(true);
         assert!(p.all_selected());

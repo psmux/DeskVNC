@@ -1592,12 +1592,17 @@ where
         if !tools {
             return std::future::pending::<Result<()>>().await;
         }
-        tools::serve(connection, worker.tools_tx.subscribe(), worker.who.clone(), move |line| {
-            let activity = activity.clone();
-            tokio::spawn(async move {
-                let _ = activity.send(Event::Activity(line)).await;
-            });
-        })
+        tools::serve(
+            connection,
+            worker.tools_tx.subscribe(),
+            worker.who.clone(),
+            move |line| {
+                let activity = activity.clone();
+                tokio::spawn(async move {
+                    let _ = activity.send(Event::Activity(line)).await;
+                });
+            },
+        )
         .await
     };
     // Reading from or writing to the helper failing is the link failing,

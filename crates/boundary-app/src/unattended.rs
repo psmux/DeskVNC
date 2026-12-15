@@ -110,8 +110,10 @@ pub struct Unattended {
     /// The one elevated step, while Windows asks.
     setup_change: Option<std::sync::mpsc::Receiver<Result<()>>>,
     /// Running commands as the system account, waiting for the second
-    /// question: the helper's key (`None` for the password) and a name.
-    system_question: Option<(Option<String>, String)>,
+    /// question: the helper's key (`None` for the password), a name, and
+    /// whether it came from Select all, which ticks the rest of their list
+    /// too once the person agrees.
+    system_question: Option<(Option<String>, String, bool)>,
     /// The password's list, while it is being chosen.
     password_list: Option<Permissions>,
     /// The person answered the notice offering the password's new list.
@@ -1018,6 +1020,7 @@ impl Unattended {
             }
             self.switch(ui);
             self.autostart_repair_row(ui);
+            self.service_settings(ui);
         });
         if self.access.enabled {
             ui.add_space(12.0);
@@ -1046,6 +1049,87 @@ impl Unattended {
             self.password_settings(ui);
         });
         self.confirm_system_tools(ui.ctx());
+    }
+
+    /// The choices that only mean something once the service is installed
+    /// on Windows: whether it keeps answering helpers for this computer, and
+    /// which account helpers' commands and files run as. Without the
+    /// service, Set up everything that is missing offers to install it.
+    fn service_settings(&mut self, ui: &mut egui::Ui) {
+        use boundary_session::permissions::RunAs;
+        if !cfg!(windows) || !self.access.enabled || !self.login {
+            return;
+        }
+        ui.add_space(8.0);
+        let mut keep = self.access.keep_answering;
+        if ui
+            .checkbox(
+                &mut keep,
+                "Keep this computer reachable through the service (recommended)",
+            )
+            .changed()
+        {
+            self.access.keep_answering = keep;
+            if self.save() {
+                // Let go of the ID, or ask for it, as the setting now says.
+                self.halt();
+                self.start();
+            }
+        }
+        theme::small(
+            ui,
+            "The service answers helpers before and after anyone signs in, even if this app is closed.",
+        );
+        ui.add_space(6.0);
+        ui.label("Helper commands and files run as");
+        let mut run_as = self.access.run_as;
+        ui.indent("run as", |ui| {
+            for (choice, label, hint) in [
+                (
+                    RunAs::Person,
+                    "The person signed in",
+                    "With the rights they normally work with.",
+                ),
+                (
+                    RunAs::Administrator,
+                    "The person, with full administrator rights",
+                    "Commands can change anything an administrator can, without a permission prompt. An administrator agrees to this once.",
+                ),
+                (
+                    RunAs::System,
+                    "The system account",
+                    "Full control of this computer. Only helpers allowed to run commands as the system account, below, may run commands at all.",
+                ),
+            ] {
+                ui.radio_value(&mut run_as, choice, label);
+                theme::small(ui, hint);
+            }
+        });
+        if run_as != self.access.run_as {
+            self.access.run_as = run_as;
+            if self.save() && self.admin_wanted() != self.status.admin {
+                // Full administrator rights are an administrator's choice,
+                // written by the elevated step like starting elevated.
+                self.say(
+                    "Click Set up everything that is missing to apply this. Windows asks once.",
+                );
+            }
+        }
+        if self.access.run_as == RunAs::Administrator && !self.status.admin.tools_elevated {
+            let busy = self.setup_change.is_some() || self.login_change.is_some();
+            ui.horizontal_wrapped(|ui| {
+                theme::small(
+                    ui,
+                    "An administrator has not agreed to this yet, so commands run as the person signed in for now.",
+                );
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Apply as administrator"))
+                    .clicked()
+                {
+                    self.set_up(None);
+                }
+            });
+        }
     }
 
     /// What this computer allows any helper.
@@ -1354,6 +1438,7 @@ impl Unattended {
         let mut remove = None;
         let mut changed = false;
         let mut system = None;
+        let mut select_all = None;
         let system_row = cfg!(windows) && self.login;
         let computer = self.access.computer;
         for (index, helper) in self.access.helpers.iter_mut().enumerate() {
@@ -1390,6 +1475,9 @@ impl Unattended {
                     if let Some(on) = got.system_tools {
                         system = Some((Some(helper.id.clone()), helper.name.clone(), on));
                     }
+                    if got.select_all {
+                        select_all = Some((Some(helper.id.clone()), helper.name.clone()));
+                    }
                 });
             }
             ui.add_space(4.0);
@@ -1409,26 +1497,55 @@ impl Unattended {
         if let Some((who, name, on)) = system {
             self.ask_system_tools(who, name, on);
         }
+        if let Some((who, name)) = select_all {
+            self.system_question = Some((who, name, true));
+        }
     }
 
     /// Start asking about running commands as the system account. Turning
     /// it off needs no second question.
     fn ask_system_tools(&mut self, who: Option<String>, name: String, on: bool) {
         if on {
-            self.system_question = Some((who, name));
+            self.system_question = Some((who, name, false));
         } else {
             self.set_up(Some((who, false)));
+        }
+    }
+
+    /// Tick everything else on the list of `who` (a helper's key, or `None`
+    /// for the password's list being chosen), after the person agreed to
+    /// Select all.
+    fn select_everything(&mut self, who: Option<&str>) {
+        match who {
+            Some(id) => {
+                if let Some(helper) = self.access.helpers.iter_mut().find(|h| h.id == id) {
+                    let mut p = helper.permissions();
+                    p.select(true);
+                    p.system_tools = helper.system_tools;
+                    helper.set_permissions(p);
+                    self.save();
+                }
+            }
+            None => {
+                if let Some(p) = self.password_list.as_mut() {
+                    p.select(true);
+                }
+            }
         }
     }
 
     /// The second, explicit question before a helper may run commands as
     /// the system account.
     fn confirm_system_tools(&mut self, ctx: &egui::Context) {
-        let Some((who, name)) = self.system_question.clone() else {
+        let Some((who, name, select_all)) = self.system_question.clone() else {
             return;
         };
         let mut answer = None;
-        egui::Window::new("Run commands as the system account?")
+        egui::Window::new(if select_all {
+            "Allow everything, including the system account?"
+        } else {
+            "Run commands as the system account?"
+        })
             .id(egui::Id::unique("system tools question"))
             .collapsible(false)
             .resizable(false)
@@ -1436,9 +1553,15 @@ impl Unattended {
             .show(ctx, |ui| {
                 ui.set_width(440.0);
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{name} would be able to run any command at the sign in screen and while this computer is locked, as the system account."
-                    ))
+                    egui::RichText::new(if select_all {
+                        format!(
+                            "{name} would get everything on the list, including running any command at the sign in screen and while this computer is locked, as the system account."
+                        )
+                    } else {
+                        format!(
+                            "{name} would be able to run any command at the sign in screen and while this computer is locked, as the system account."
+                        )
+                    })
                     .size(15.0),
                 );
                 theme::small(ui, "The system account has full control of this computer: it can read every file, change every setting and add accounts. Nobody is signed in to see it happen. Every command is written to the helper activity log and shown on the sharing screen.");
@@ -1459,6 +1582,9 @@ impl Unattended {
         match answer {
             Some(true) => {
                 self.system_question = None;
+                if select_all {
+                    self.select_everything(who.as_deref());
+                }
                 self.set_up(Some((who, true)));
             }
             Some(false) => self.system_question = None,
@@ -1582,6 +1708,9 @@ impl Unattended {
                 }
                 if let Some(on) = got.system_tools {
                     self.ask_system_tools(None, "A helper using the password".into(), on);
+                }
+                if got.select_all {
+                    self.system_question = Some((None, "A helper using the password".into(), true));
                 }
                 ui.horizontal(|ui| {
                     if ui.add(theme::primary(ui, "Save")).clicked() {
