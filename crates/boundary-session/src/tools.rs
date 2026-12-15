@@ -1071,7 +1071,8 @@ mod tests {
             Ok(self.home.clone())
         }
         fn start(&self, command: &str, dir: &Path, env: &[(String, String)]) -> Result<Started> {
-            let mut child = std::process::Command::from(shell(command).into_std())
+            let mut child = shell(command)
+                .into_std()
                 .current_dir(dir)
                 .envs(env.iter().cloned())
                 .stdin(Stdio::piped())
