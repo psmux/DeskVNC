@@ -377,6 +377,18 @@ export function filesLogin(address: string, tunnel: SshTunnelSettings | null): F
 }
 
 /**
+ * Where and how the session terminal of a VNC or RDP host signs in (issue
+ * #154): exactly where the Files panel does, so a host's saved Files login
+ * (its port, and in Rust its user, password, key file, agent or saved
+ * credential) opens the terminal too. `files_connect` and `ssh_connect` both
+ * use the saved login only on the saved port, so the two must agree.
+ */
+export function terminalLogin(address: string, tunnel: SshTunnelSettings | null): SideChannelLogin {
+  const { host, port, username, auth, keyPath } = filesLogin(address, tunnel);
+  return { host, port, username, auth, keyPath };
+}
+
+/**
  * Serialize for the `sshTunnel` column. A tunnel that was never enabled and
  * never edited stores `null`, keeping the column empty for the overwhelming
  * majority of hosts.

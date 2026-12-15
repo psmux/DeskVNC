@@ -381,24 +381,13 @@ pub async fn files_connect(
     let asker = super::providers::Asker::Person {
         window_label: window.label().to_string(),
     };
-    // The saved host is only used at its own address (see `profile_for_address`),
+    // The saved host is only used at its own address (see `saved_host_for_address`),
     // for its vault item and for the secret DeskVNC keeps alike. A VNC or RDP
     // host is also checked on the SSH port: its Files login and its tunnel are
     // for its own SSH port, which Rust works out from the host (`files_route`)
     // rather than taking the webview's word for it.
     let saved = saved_host_for_address(&app, config.profile_id.as_deref(), &config.host).await;
-    let route = saved.as_ref().and_then(desktop_files_route);
-    let (saved, route) = match route {
-        Some(route) if route.port != config.port => {
-            tracing::warn!(
-                asked = config.port,
-                saved = route.port,
-                "the Files panel asked for another SSH port than the host's own; connecting without its saved login"
-            );
-            (None, None)
-        }
-        route => (saved, route),
-    };
+    let (saved, route) = desktop_login_route(saved, config.port);
     let profile_id = saved.as_ref().map(|p| p.id.clone());
     // A typed login may be saved for the host, except over a saved
     // credential kept in a password manager: that link stays as it is.
@@ -407,7 +396,15 @@ pub async fn files_connect(
         None => false,
     };
 
-    let plan = match plan_login(&app, &asker, &config, saved.as_ref(), route.as_ref()).await? {
+    let ask = LoginAsk {
+        host: &config.host,
+        port: config.port,
+        username: &config.username,
+        auth: config.auth,
+        key_path: config.key_path.as_deref(),
+        password: config.password.as_ref().map(TypedSecret::expose),
+    };
+    let plan = match plan_login(&app, &asker, &ask, saved.as_ref(), route.as_ref()).await? {
         Planned::Ready(plan) => plan,
         Planned::Ask { username } => {
             return Ok(ConnectOutcome::LoginNeeded {
@@ -659,6 +656,59 @@ fn describe_connect_failure(
 /// (an SSH host's terminal profile already says how to sign in to it, and
 /// Boundary has no SSH side channel). A tunnel blob that does not parse reads
 /// as no tunnel, which is what the webview makes of it too.
+/// The saved host and its Files route, for an SSH sign in asked for on
+/// `port`. A VNC or RDP host's Files login is for its own SSH port only, so
+/// another port connects without anything saved for the host, the same for
+/// the Files panel and the session terminal (issue #154).
+fn desktop_login_route(
+    saved: Option<vnc_store::HostProfile>,
+    port: u16,
+) -> (Option<vnc_store::HostProfile>, Option<FilesRoute>) {
+    let route = saved.as_ref().and_then(desktop_files_route);
+    match route {
+        Some(route) if route.port != port => {
+            tracing::warn!(
+                asked = port,
+                saved = route.port,
+                "an SSH sign in asked for another port than the host's own; connecting without its saved login"
+            );
+            (None, None)
+        }
+        route => (saved, route),
+    }
+}
+
+/// How the session terminal of a saved host signs in (issue #154): exactly
+/// as the Files panel does, through [`plan_login`], so a VNC or RDP host's
+/// saved Files login (its user, password, key file, agent or saved
+/// credential) opens the terminal too instead of falling back to the agent.
+/// Returns the sign in and the user name to use.
+pub(crate) async fn terminal_sign_in(
+    app: &AppHandle,
+    window_label: &str,
+    ask: &LoginAsk<'_>,
+    profile_id: Option<&str>,
+) -> Result<(SshAuth, String), String> {
+    let asker = super::providers::Asker::Person {
+        window_label: window_label.to_string(),
+    };
+    let saved = saved_host_for_address(app, profile_id, ask.host).await;
+    let (saved, route) = desktop_login_route(saved, ask.port);
+    match plan_login(app, &asker, ask, saved.as_ref(), route.as_ref()).await? {
+        Planned::Ready(plan) => {
+            let user = match plan.user {
+                Some(user) => user,
+                None => local_username()?,
+            };
+            Ok((plan.auth, user))
+        }
+        Planned::Ask { .. } => Err(TERMINAL_NEEDS_PASSWORD.to_string()),
+    }
+}
+
+/// What the terminal says when the host's saved SSH login has no password.
+const TERMINAL_NEEDS_PASSWORD: &str = "the SSH login saved for this host has no password. Sign in once in the Files window and tick Remember, or add the password in the host's file transfer settings";
+
 fn desktop_files_route(profile: &vnc_store::HostProfile) -> Option<FilesRoute> {
     match profile.protocol_kind() {
         Some(vnc_store::ProtocolKind::Vnc | vnc_store::ProtocolKind::Rdp) => {}
@@ -719,6 +769,18 @@ enum Planned {
     },
 }
 
+/// What an SSH sign in to a host was asked for, by the Files panel's connect
+/// request or by the session terminal's. Holds no secret of its own except a
+/// password the person typed into the Files panel's login form.
+pub(crate) struct LoginAsk<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub username: &'a str,
+    pub auth: AuthKind,
+    pub key_path: Option<&'a str>,
+    pub password: Option<&'a str>,
+}
+
 fn non_blank(value: Option<String>) -> Option<String> {
     value
         .map(|v| v.trim().to_string())
@@ -734,14 +796,14 @@ fn non_blank(value: Option<String>) -> Option<String> {
 async fn plan_login(
     app: &AppHandle,
     asker: &super::providers::Asker,
-    config: &FilesConnectRequest,
+    config: &LoginAsk<'_>,
     saved: Option<&vnc_store::HostProfile>,
     route: Option<&FilesRoute>,
 ) -> Result<Planned, String> {
-    let typed_user = non_blank(Some(config.username.clone()));
-    if let Some(password) = &config.password {
+    let typed_user = non_blank(Some(config.username.to_string()));
+    if let Some(password) = config.password {
         return Ok(Planned::Ready(LoginPlan {
-            auth: SshAuth::Password(password.expose().to_string()),
+            auth: SshAuth::Password(password.to_string()),
             user: typed_user,
             source: LoginSource::Typed,
         }));
@@ -754,7 +816,7 @@ async fn plan_login(
     // a key file or an agent the person chose is theirs.
     if config.auth == AuthKind::Stored && route.is_none() {
         if let Some(login) =
-            vault_ssh_login(app, asker, profile_id, &config.host, config.port).await?
+            vault_ssh_login(app, asker, profile_id, config.host, config.port).await?
         {
             let (auth, user) = vault_sign_in(login);
             return Ok(Planned::Ready(LoginPlan {
@@ -790,7 +852,7 @@ async fn plan_login(
             },
         },
         kind => LoginPlan {
-            auth: build_auth(app, kind, config.key_path.as_deref(), profile_id).await?,
+            auth: build_auth(app, kind, config.key_path, profile_id).await?,
             user: typed_user,
             source: LoginSource::Saved,
         },
@@ -1905,7 +1967,7 @@ fn vault_sign_in(login: vnc_store::StoredCredentials) -> (SshAuth, Option<String
     (auth, user)
 }
 
-/// `profile_id` when that saved host lives at `host`, and nothing otherwise.
+/// The saved host `profile_id` when it lives at `host`, and nothing otherwise.
 ///
 /// The Files panel, the terminal and the WSL Detect button all name a host
 /// profile for its stored SSH secret and an address to dial, both from the
@@ -1920,17 +1982,6 @@ fn vault_sign_in(login: vnc_store::StoredCredentials) -> (SshAuth, Option<String
 /// The port is not compared. These side channels ride SSH on the saved
 /// tunnel port or 22, never on the profile's own VNC or RDP port, and the
 /// address is what decides which machine receives the secret.
-pub(crate) async fn profile_for_address(
-    app: &AppHandle,
-    profile_id: Option<&str>,
-    host: &str,
-) -> Option<String> {
-    saved_host_for_address(app, profile_id, host)
-        .await
-        .map(|saved| saved.id)
-}
-
-/// [`profile_for_address`], with the whole saved host.
 async fn saved_host_for_address(
     app: &AppHandle,
     profile_id: Option<&str>,
@@ -2678,5 +2729,44 @@ mod tests {
         std::fs::write(dir.path().join(PIN_FILE), b"{not json").unwrap();
         let state = FilesState::new(dir.path().to_path_buf());
         assert!(state.host_keys.lock().pins.is_empty());
+    }
+
+    /// Issue #154: the session terminal of a VNC host with a saved SSH login
+    /// for file transfer signs in with that login on its saved port, exactly
+    /// like the Files panel, and not with the agent. Another port, or no
+    /// saved host, keeps nothing saved for the host.
+    #[test]
+    fn a_desktop_hosts_files_login_signs_in_its_terminal_on_its_own_port() {
+        let mut vnc = host("vnc", None);
+        vnc.id = "host-1".into();
+        vnc.address = "192.0.2.41".into();
+        vnc.ssh_tunnel = Some(
+            r#"{ "files": { "port": 2222, "auth": "password", "credentialId": "c1" } }"#.into(),
+        );
+
+        let (saved, route) = desktop_login_route(Some(vnc.clone()), 2222);
+        assert_eq!(saved.map(|p| p.id).as_deref(), Some("host-1"));
+        let route = route.expect("a VNC host has a Files route");
+        assert_eq!(route.port, 2222);
+        assert!(route.via.is_none());
+        let login = route.login.expect("the saved Files login is used");
+        assert_eq!(login.auth, FilesAuth::Password);
+        assert_eq!(login.credential_id.as_deref(), Some("c1"));
+
+        let (saved, route) = desktop_login_route(Some(vnc), 22);
+        assert!(saved.is_none() && route.is_none());
+
+        let (saved, route) = desktop_login_route(None, 2222);
+        assert!(saved.is_none() && route.is_none());
+
+        // A saved SSH host keeps its own terminal sign in: no Files route.
+        let (saved, route) = desktop_login_route(Some(host("ssh", None)), 22);
+        assert!(saved.is_some() && route.is_none());
+    }
+
+    #[test]
+    fn a_terminal_without_a_saved_password_says_how_to_add_one() {
+        assert!(TERMINAL_NEEDS_PASSWORD.contains("no password"));
+        assert!(!TERMINAL_NEEDS_PASSWORD.contains("agent"));
     }
 }
