@@ -877,6 +877,7 @@ function EditablePermissions({
   save,
   run,
   startOpen = false,
+  system,
 }: {
   view: SupportView;
   value: Permissions;

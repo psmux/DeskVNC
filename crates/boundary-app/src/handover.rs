@@ -188,6 +188,7 @@ impl Watchdog {
 /// How long the service waits before it starts the app in the tray again
 /// the first time. Each time after, it waits twice as long, at most
 /// [`TRAY_MAX_WAIT`].
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const TRAY_FIRST_WAIT: Duration = Duration::from_secs(30);
 pub const TRAY_MAX_WAIT: Duration = Duration::from_secs(600);
 
