@@ -83,7 +83,7 @@ pub fn machine_id(key: &SecretKey) -> String {
 }
 
 /// Who may come in unattended, and whether anyone may at all.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Access {
     /// Off means every unattended connection is refused, paired or not.
     #[serde(default)]
@@ -105,6 +105,27 @@ pub struct Access {
     /// pairing.
     #[serde(default)]
     pub password_permissions: Option<Permissions>,
+    /// Whether the copy the service starts at the sign in screen goes on
+    /// answering for this computer after somebody signs in, rather than
+    /// handing the ID to the app in the tray, so the computer stays
+    /// reachable even when that app is closed. Windows only. On unless the
+    /// person turned it off, including for every file saved before it
+    /// existed.
+    #[serde(default = "yes")]
+    pub keep_answering: bool,
+}
+
+impl Default for Access {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            helpers: Vec::new(),
+            password: None,
+            computer: Permissions::default(),
+            password_permissions: None,
+            keep_answering: true,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Helper {
@@ -1469,6 +1490,17 @@ pub fn validate_machine_id(text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeping_answering_after_sign_in_is_on_unless_turned_off() {
+        let old: Access = serde_json::from_str(r#"{"enabled":true,"helpers":[]}"#).unwrap();
+        assert!(old.keep_answering);
+        assert!(Access::default().keep_answering);
+        let off: Access = serde_json::from_str(r#"{"keep_answering":false}"#).unwrap();
+        assert!(!off.keep_answering);
+        let saved = serde_json::to_string(&off).unwrap();
+        assert!(!serde_json::from_str::<Access>(&saved).unwrap().keep_answering);
+    }
 
     #[test]
     fn listening_again_backs_off_to_a_minute() {

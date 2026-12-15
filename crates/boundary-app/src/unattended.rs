@@ -282,8 +282,20 @@ impl Unattended {
             Ok(None) => {
                 // Tell the copy at the sign in screen this app is here and
                 // waiting, so it hands the ID over as soon as nobody is
-                // connected to it (see handover.rs).
-                if let Some(path) = data_file(crate::handover::WANTED) {
+                // connected to it (see handover.rs). Not while the service
+                // is to keep answering after sign in, unless a helper
+                // connected to it may use tools only this app runs.
+                let tools_waiting = self.login_sessions.iter().any(|(peer, _)| {
+                    self.access.computer.tools
+                        && self
+                            .access
+                            .helpers
+                            .iter()
+                            .any(|h| h.id == *peer && h.tools)
+                });
+                if crate::handover::ask(cfg!(windows) && self.access.keep_answering, tools_waiting)
+                    && let Some(path) = data_file(crate::handover::WANTED)
+                {
                     let _ = std::fs::write(path, crate::handover::now_ms().to_string());
                 }
                 if !self.handed_over {
