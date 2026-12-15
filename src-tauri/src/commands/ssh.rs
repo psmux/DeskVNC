@@ -36,9 +36,7 @@ use ssh_transport::{Error as SshError, SshConfig};
 use std::path::Path;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::commands::files::{
-    build_auth, local_username, profile_for_address, AuthKind, FilesState,
-};
+use crate::commands::files::{terminal_sign_in, AuthKind, FilesState, LoginAsk};
 
 /// Per-session terminal traffic. Flat JSON, `sessionId` beside `type`.
 pub const SSH_EVENT: &str = "ssh://event";
@@ -113,7 +111,8 @@ impl SshState {
 ///
 /// Deliberately *not* [`SshTermOptions`]: that type can carry a password, and
 /// nothing the webview sends is allowed to. The webview picks an auth *kind*
-/// and the secret is fetched from the keychain in [`build_auth`].
+/// and the secret is fetched from the keychain in
+/// [`terminal_sign_in`](crate::commands::files::terminal_sign_in).
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshConnectRequest {
@@ -200,24 +199,22 @@ pub async fn ssh_probe(host: String, port: u16, timeout_ms: Option<u64>) -> Resu
 /// something that is not wrong.
 #[tauri::command]
 pub async fn ssh_list_wsl_distros(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     files: State<'_, FilesState>,
     config: SshConnectRequest,
 ) -> Result<Vec<String>, String> {
-    // The saved host's secret only for the saved host's own address.
-    let profile_id = profile_for_address(&app, config.profile_id.as_deref(), &config.host).await;
-    let auth = build_auth(
-        &app,
-        config.auth,
-        config.key_path.as_deref(),
-        profile_id.as_deref(),
-    )
-    .await?;
-    let username = if config.username.trim().is_empty() {
-        local_username()?
-    } else {
-        config.username.clone()
+    // The same sign in as the terminal and the Files panel (issue #154).
+    let ask = LoginAsk {
+        host: &config.host,
+        port: config.port,
+        username: &config.username,
+        auth: config.auth,
+        key_path: config.key_path.as_deref(),
+        password: None,
     };
+    let (auth, username) =
+        terminal_sign_in(&app, window.label(), &ask, config.profile_id.as_deref()).await?;
 
     let cfg = SshConfig {
         host: config.host.clone(),
@@ -267,23 +264,22 @@ pub async fn ssh_connect(
         tauri::async_runtime::spawn(async move { session.shutdown().await });
     }
 
-    // The saved host's secret only for the saved host's own address.
-    let profile_id = profile_for_address(&app, config.profile_id.as_deref(), &config.host).await;
-    let auth = build_auth(
-        &app,
-        config.auth,
-        config.key_path.as_deref(),
-        profile_id.as_deref(),
-    )
-    .await?;
-
-    // An empty username means "same user as here", the overwhelmingly common
-    // case for a personal machine, and better than making the user retype it.
-    let username = if config.username.trim().is_empty() {
-        local_username()?
-    } else {
-        config.username.clone()
+    // Signs in exactly as the host's Files panel does (issue #154): a VNC or
+    // RDP host's saved Files login (user, password, key file, agent or saved
+    // credential) on its own SSH port, otherwise what the webview chose with
+    // the stored secret and then the agent. The saved host's secret is only
+    // ever used at the saved host's own address. An empty user name means
+    // "the same user as here".
+    let ask = LoginAsk {
+        host: &config.host,
+        port: config.port,
+        username: &config.username,
+        auth: config.auth,
+        key_path: config.key_path.as_deref(),
+        password: None,
     };
+    let (auth, username) =
+        terminal_sign_in(&app, &window_label, &ask, config.profile_id.as_deref()).await?;
 
     let mut options = SshTermOptions::new(SshConfig {
         host: config.host.clone(),

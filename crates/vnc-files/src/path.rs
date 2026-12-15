@@ -151,6 +151,32 @@ pub fn normalize_remote(path: &str) -> Result<String> {
     })
 }
 
+/// The drive of a Windows OpenSSH SFTP path: `C` for `/C:` and `/C:/Users`.
+///
+/// Windows OpenSSH names a drive's root `/C:/` and puts every path under its
+/// drive that way (issue #153); a POSIX server never has such a first element
+/// in the paths it hands back, so this also tells a Windows server apart.
+pub fn remote_drive(path: &str) -> Option<char> {
+    let bytes = path.as_bytes();
+    let shaped = bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && (bytes.len() == 3 || bytes[3] == b'/');
+    shaped.then(|| char::from(bytes[1].to_ascii_uppercase()))
+}
+
+/// The path to send the server for a normalised remote path. A drive's root
+/// goes as `/C:/`, its trailing slash kept: `/C:` alone reads as the drive
+/// relative `C:` to a Windows server.
+pub fn server_path(path: &str) -> String {
+    if path.len() == 3 && remote_drive(path).is_some() {
+        format!("{path}/")
+    } else {
+        path.to_string()
+    }
+}
+
 /// Join a normalised remote directory with one server-supplied element.
 pub fn join_remote(dir: &str, name: &str) -> Result<String> {
     let dir = normalize_remote(dir)?;
@@ -460,5 +486,28 @@ mod tests {
         for p in ["etc", "a/b", "1:x", "ab:c"] {
             assert!(!looks_absolute(p), "{p} should be relative");
         }
+    }
+
+    /// Issue #153: Windows OpenSSH paths are told apart by their drive, and
+    /// a drive's root keeps its slash on the way to the server.
+    #[test]
+    fn windows_sftp_drive_paths() {
+        assert_eq!(remote_drive("/C:/Users/me"), Some('C'));
+        assert_eq!(remote_drive("/d:"), Some('D'));
+        assert_eq!(remote_drive("/C:"), Some('C'));
+        assert_eq!(remote_drive("/home/me"), None);
+        assert_eq!(remote_drive("/C:x"), None);
+        assert_eq!(remote_drive("C:/Users"), None);
+        assert_eq!(remote_drive("/"), None);
+
+        assert_eq!(server_path("/C:"), "/C:/");
+        assert_eq!(server_path("/C:/Users"), "/C:/Users");
+        assert_eq!(server_path("/"), "/");
+        assert_eq!(server_path("/home"), "/home");
+
+        // Up from a drive's root is the list of drives at `/`.
+        assert_eq!(remote_parent("/C:/Users").unwrap(), "/C:");
+        assert_eq!(remote_parent("/C:").unwrap(), "/");
+        assert_eq!(join_remote("/C:", "Users").unwrap(), "/C:/Users");
     }
 }

@@ -42,7 +42,7 @@ import { EDIT_HOST_EVENT } from "../lib/editHost";
 import { Dialog, escapeIsForModal } from "../components/primitives";
 import { detectMonitors, type MonitorRect } from "../render/seams";
 import type { QualityPreset, ScalingMode, SessionState, SshTunnelSettings } from "../lib/types";
-import { filesLogin, parseSshTunnel, sideChannelLogin } from "../lib/types";
+import { filesLogin, parseSshTunnel, terminalLogin } from "../lib/types";
 import {
   buildDisplayOptions,
   displayLabel,
@@ -1524,10 +1524,6 @@ function SessionView({
       cancelled = true;
     };
   }, [params.profileId, params.protocol]);
-  const login = useMemo(
-    () => (tunnel === undefined ? null : sideChannelLogin(params.address ?? "", tunnel)),
-    [params.address, tunnel],
-  );
   // The Files panel's own target (issue #135): the host's saved Files login
   // port, and whether its tunnel's gateway carries the transfer.
   const filesTarget = useMemo(
@@ -1585,25 +1581,29 @@ function SessionView({
   }, [filesOpen, ensureFilesConnected]);
 
   /**
-   * Same host, same "same user as here" stored credential as the file
-   * transfer sidecar above, tmux by default because that is what makes a
+   * Same host, same SSH port and the same saved login as the file transfer
+   * sidecar above (issue #154), tmux by default because that is what makes a
    * dropped link worth reconnecting to: a plain login shell dies with the
    * link and a fresh reconnect gets an empty prompt, a tmux session survives
    * it and a reconnect walks back into whatever was running.
    * `SshTerminal` fills in `cols`/`rows` itself once it has measured the
    * terminal it is about to open one with, this only carries where and how.
    */
+  const terminalTarget = useMemo(
+    () => (tunnel === undefined ? null : terminalLogin(params.address ?? "", tunnel)),
+    [params.address, tunnel],
+  );
   const sshTerminalConfig = useMemo<SshConnectConfig>(
     () => ({
-      host: login?.host ?? params.address ?? "",
-      port: login?.port ?? 22,
-      username: login?.username ?? "",
-      auth: login?.auth ?? "stored",
-      keyPath: login?.keyPath ?? null,
+      host: terminalTarget?.host ?? params.address ?? "",
+      port: terminalTarget?.port ?? 22,
+      username: terminalTarget?.username ?? "",
+      auth: terminalTarget?.auth ?? "stored",
+      keyPath: terminalTarget?.keyPath ?? null,
       profileId: params.profileId,
       multiplexer: { kind: "tmux", sessionName: "deskvnc", fallbackToShell: true },
     }),
-    [login, params.address, params.profileId],
+    [terminalTarget, params.address, params.profileId],
   );
 
   /**
