@@ -10,6 +10,13 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* DeskVNC Support on Linux no longer ends itself 15 seconds after it
+  starts. The check that ends an older copy of the app took one of the
+  app's own threads for another copy, because Linux lists threads beside
+  processes, so the app in the tray never stayed up.
+
 ## [0.37.5] (2026-12-15)
 
 ### Added

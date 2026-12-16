@@ -237,6 +237,11 @@ pub fn legacy(is_app: impl Fn(&Path) -> bool, roles: &[&str]) -> Vec<Found> {
     sys.processes()
         .iter()
         .filter(|(pid, _)| **pid != me)
+        // On Linux every thread is listed as a process of its own, with the
+        // same program, user and process group. Taking one of this copy's
+        // threads for an older copy ended this copy itself 15 seconds after
+        // it started.
+        .filter(|(_, p)| p.thread_kind().is_none())
         .filter_map(|(pid, p)| {
             let exe = p.exe()?;
             let cmd: Vec<String> = p
