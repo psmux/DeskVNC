@@ -60,8 +60,8 @@ import {
   type ViewPrefs,
 } from "../lib/viewPrefs";
 import { syncSessionMenu, type SessionMenuState } from "../lib/menuSync";
-import { isMultiMonitorShape } from "../lib/scrollView";
-import { ViewScrollbars } from "../components/ViewScrollbars";
+import { gutters as keepGutters, isMultiMonitorShape, NO_GUTTERS, type Gutters } from "../lib/scrollView";
+import { SCROLLBAR_PX, ViewScrollbars } from "../components/ViewScrollbars";
 import { ClipboardEcho, syncsOnArrival } from "../lib/clipboardEcho";
 import { useAutoSaveNotice } from "../hooks/useAutoSaveNotice";
 import {
@@ -435,6 +435,9 @@ function SessionView({
   /** Flipped once the renderer and input handler exist, so the effects that
    *  arm and disarm them have something to run against. */
   const [viewReady, setViewReady] = useState(false);
+  /** The box the picture is drawn in: the whole view, less any strip kept
+   *  for a scrollbar beside it (#139). */
+  const pictureRef = useRef<HTMLDivElement>(null);
 
   // ------------------------------------------------------------- bridge
 
@@ -518,7 +521,7 @@ function SessionView({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    const container = containerRef.current;
+    const container = pictureRef.current;
     if (!canvas || !container) return;
 
     let renderer: WebGLRenderer;
@@ -2148,25 +2151,54 @@ function SessionView({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [terminal, owns, dismiss]);
 
+  const barsOn = scrollbars && viewReady && painted && st.state === "connected";
+  // The bars sit in strips beside the picture rather than over its edge, so
+  // a remote taskbar along the bottom stays whole (#139). See `gutters` for
+  // why taking a strip never makes it flicker.
+  const [gutters, setGutters] = useState<Gutters>(NO_GUTTERS);
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!barsOn || !renderer) {
+      setGutters(NO_GUTTERS);
+      return;
+    }
+    return renderer.onViewChange((view) => {
+      const thickness = SCROLLBAR_PX * (window.devicePixelRatio || 1);
+      setGutters((prev) => {
+        const next = keepGutters(view, prev, thickness);
+        return next.x === prev.x && next.y === prev.y ? prev : next;
+      });
+    });
+  }, [barsOn]);
+
   const showConnecting =
     st.state === "resolving" || st.state === "connecting" ||
     st.state === "authenticating" || st.state === "negotiating" || st.state === "idle";
 
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-canvas">
-      <canvas
-        ref={canvasRef}
-        className={classNames(
-          "session-canvas",
-          settings.localCursor === "dot" && "local-cursor-dot",
-          settings.localCursor === "off" && "local-cursor-hidden",
-        )}
-        tabIndex={0}
-        aria-label={`Remote desktop: ${session.desktopName}`}
-      />
+      <div
+        ref={pictureRef}
+        className="absolute left-0 top-0"
+        style={{
+          right: barsOn && gutters.y ? SCROLLBAR_PX : 0,
+          bottom: barsOn && gutters.x ? SCROLLBAR_PX : 0,
+        }}
+      >
+        <canvas
+          ref={canvasRef}
+          className={classNames(
+            "session-canvas",
+            settings.localCursor === "dot" && "local-cursor-dot",
+            settings.localCursor === "off" && "local-cursor-hidden",
+          )}
+          tabIndex={0}
+          aria-label={`Remote desktop: ${session.desktopName}`}
+        />
+      </div>
 
-      {scrollbars && viewReady && painted && st.state === "connected" ? (
-        <ViewScrollbars renderer={rendererRef.current} canvas={canvasRef.current} />
+      {barsOn ? (
+        <ViewScrollbars renderer={rendererRef.current} canvas={canvasRef.current} gutters={gutters} />
       ) : null}
 
       {/* Preferences ▸ Session can take the bar away; the View and Session

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   clampOffset,
+  gutters,
+  NO_GUTTERS,
   isMultiMonitorShape,
   isScrollable,
   offsetForThumb,
@@ -144,5 +146,49 @@ describe("isMultiMonitorShape", () => {
     expect(isMultiMonitorShape(3440, 1440)).toBe(false); // 21:9 ultrawide
     expect(isMultiMonitorShape(2560, 1024)).toBe(true); // two 5:4, exactly 2.5 wide
     expect(isMultiMonitorShape(0, 0)).toBe(false);
+  });
+});
+
+describe("strips beside the picture for the bars (#139)", () => {
+  const axis = (content: number, viewport: number): ScrollAxis => ({ content, viewport, offset: 0 });
+  const G = 24;
+
+  it("keeps no strip when the picture fits", () => {
+    expect(gutters({ x: FITS, y: FITS }, NO_GUTTERS, G)).toEqual({ x: false, y: false });
+  });
+
+  it("keeps a strip along the bottom for a row of monitors", () => {
+    expect(gutters({ x: ROW, y: FITS }, NO_GUTTERS, G)).toEqual({ x: true, y: false });
+  });
+
+  it("keeps both strips when both axes scroll", () => {
+    const s = { x: axis(3840, 1900), y: axis(2160, 1000) };
+    expect(gutters(s, NO_GUTTERS, G)).toEqual({ x: true, y: true });
+  });
+
+  it("does not drop the bottom strip when fit height only fits because of it", () => {
+    // 1000 high with the strip, 1024 without. Fit height scales by height, so
+    // the 1990 wide picture is 2038 wide without the strip, wider than 2000.
+    const s = { x: axis(1990, 2000), y: axis(1000, 1000) };
+    expect(gutters(s, { x: true, y: false }, G)).toEqual({ x: true, y: false });
+  });
+
+  it("drops a strip once the picture fits with it given back", () => {
+    const s = { x: axis(1500, 2000), y: axis(1000, 1000) };
+    expect(gutters(s, { x: true, y: false }, G)).toEqual({ x: false, y: false });
+  });
+
+  it("settles: taking the strip it asked for does not change the answer", () => {
+    // Fit height, 2:1 window, a desktop just wider than the window.
+    const desktop = { w: 2010, h: 1000 };
+    const window = { w: 2000, h: 1000 };
+    let g = NO_GUTTERS;
+    for (let i = 0; i < 6; i++) {
+      const vh = window.h - (g.x ? G : 0);
+      const vw = window.w - (g.y ? G : 0);
+      const scale = vh / desktop.h;
+      g = gutters({ x: axis(desktop.w * scale, vw), y: axis(desktop.h * scale, vh) }, g, G);
+    }
+    expect(g).toEqual({ x: true, y: false });
   });
 });
