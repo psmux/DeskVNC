@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.6] (2026-12-17)
+
 ### Changed
 
 - Scrollbars sit in their own strips beside the remote picture instead of over its edge, so a taskbar along the bottom of the remote screen is no longer half hidden (#139).
