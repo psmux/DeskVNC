@@ -142,3 +142,39 @@ export function isMultiMonitorShape(w: number, h: number): boolean {
   if (w <= 0 || h <= 0) return false;
   return w / h >= 2.5;
 }
+
+/** Which edges have a strip kept for a scrollbar, beside the picture. */
+export interface Gutters {
+  /** A strip along the bottom, for the sideways bar. */
+  x: boolean;
+  /** A strip down the right, for the up and down bar. */
+  y: boolean;
+}
+
+export const NO_GUTTERS: Gutters = { x: false, y: false };
+
+/**
+ * The strips to keep for the scrollbars, given the view as it is now
+ * (measured inside whatever strips were kept before) and the strip's
+ * thickness in device pixels (#139: the bars sit beside the picture, not
+ * over the edge of the remote screen).
+ *
+ * A strip comes as soon as its axis scrolls. Taking it makes the view
+ * smaller, which only makes that axis scroll more, so it stays. It goes
+ * only when the picture would still fit with the strip given back. In fit
+ * height the picture is scaled to the height, so giving back the bottom
+ * strip also widens it; the check allows for that, so a desktop just a
+ * little wider than the window does not make the bar appear and vanish in
+ * turn.
+ */
+export function gutters(s: ScrollState, prev: Gutters, thickness: number): Gutters {
+  const keep = (a: ScrollAxis, other: ScrollAxis, had: boolean): boolean => {
+    if (isScrollable(a)) return true;
+    if (!had) return false;
+    // Without this strip the other axis grows by its thickness, and a
+    // picture scaled to that axis grows in the same proportion.
+    const freed = other.viewport > 0 ? (other.viewport + thickness) / other.viewport : 1;
+    return a.content * freed - a.viewport >= MIN_RANGE;
+  };
+  return { x: keep(s.x, s.y, prev.x), y: keep(s.y, s.x, prev.y) };
+}

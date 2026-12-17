@@ -2,10 +2,11 @@
  * Scrollbars over a remote desktop bigger than its window (issue #139).
  *
  * They track the renderer's pan and drive it: drag the thumb, click the
- * track to page, or turn the wheel over a bar. They sit over the picture
- * rather than beside it, so showing or hiding one never changes the canvas
- * size, which would change what there is to scroll and could flip the bar
- * straight back.
+ * track to page, or turn the wheel over a bar. They sit in strips beside
+ * the picture, so they never cover the edge of the remote screen (a
+ * taskbar along the bottom, say). Session keeps those strips; `gutters` in
+ * lib/scrollView decides when, so that taking a strip, which makes the
+ * picture smaller, never flips the bar straight back.
  *
  * Nothing here takes the keyboard focus: a press on a bar is prevented from
  * moving it, so typing keeps going to the remote desktop. The bars listen on
@@ -14,6 +15,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { WebGLRenderer } from "../render/WebGLRenderer";
 import {
+  type Gutters,
   isScrollable,
   offsetForThumb,
   pageOffset,
@@ -31,9 +33,13 @@ interface Props {
   renderer: WebGLRenderer | null;
   /** The canvas, for converting CSS pixels to the renderer's device pixels. */
   canvas: HTMLCanvasElement | null;
+  /** The strips Session keeps beside the picture. A bar is drawn in its
+   *  strip while the strip is kept, even for a moment when nothing scrolls,
+   *  so the strip is never an empty band. */
+  gutters: Gutters;
 }
 
-export function ViewScrollbars({ renderer, canvas }: Props): ReactNode {
+export function ViewScrollbars({ renderer, canvas, gutters }: Props): ReactNode {
   const [state, setState] = useState<ScrollState | null>(null);
 
   useEffect(() => {
@@ -42,8 +48,8 @@ export function ViewScrollbars({ renderer, canvas }: Props): ReactNode {
   }, [renderer]);
 
   if (!renderer || !state) return null;
-  const showX = isScrollable(state.x);
-  const showY = isScrollable(state.y);
+  const showX = gutters.x || isScrollable(state.x);
+  const showY = gutters.y || isScrollable(state.y);
   if (!showX && !showY) return null;
 
   return (
