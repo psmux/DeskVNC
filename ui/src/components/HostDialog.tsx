@@ -1257,7 +1257,7 @@ export function HostDialog({
             {filesSaveError}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2.5 pt-1">
+        <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
             {t("Cancel")}
           </button>
@@ -2937,7 +2937,7 @@ export function SavedCredentialDialog({
             {error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2 pt-1">
+        <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
             {t("Cancel")}
           </button>

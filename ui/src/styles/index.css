@@ -249,6 +249,23 @@ textarea,
   white-space: nowrap;
   transition: background 120ms ease, border-color 120ms ease;
 }
+/* The buttons that end a long dialog. The dialog scrolls, and a Mac hides
+   its scroll bar until you scroll, so a Save at the bottom of a tall form
+   could not be seen at all. Pinned to the dialog's bottom edge, the row is
+   always in view, with the form scrolling under it. Its negative margins
+   reach the dialog's own 20px padding so the strip spans the full width. */
+.dialog-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin: 0 -20px -20px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
 .btn-primary {
   background: var(--accent);
   color: var(--accent-fg);
