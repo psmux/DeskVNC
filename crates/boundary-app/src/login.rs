@@ -146,6 +146,11 @@ async fn serve() -> Result<()> {
     // acted on.
     let mut was_at_desktop = false;
     let mut ended_request = 0u64;
+    // Helpers who are not paired, waiting while the person signed in is
+    // asked about them in the app in the tray: the question's id, and where
+    // their answer goes.
+    let mut asking: Vec<(u64, tokio::sync::oneshot::Sender<unattended::Asked>)> = Vec::new();
+    let mut last_id = 0u64;
     loop {
         if signed_in() {
             return Ok(());
@@ -354,6 +359,37 @@ async fn serve() -> Result<()> {
                             },
                         );
                     }
+                    Notice::Ask {
+                        name,
+                        peer,
+                        tools,
+                        clipboard,
+                        answer,
+                    } if here => {
+                        // This copy has no window to ask in, so the app in
+                        // the tray asks for it. It is the person's own
+                        // window, and the service starts it at sign in.
+                        let id = handover::now_ms().max(last_id + 1);
+                        last_id = id;
+                        note(&dir, &format!("asking the person about {name}"));
+                        event(
+                            &dir,
+                            &handover::Event::Asking {
+                                id,
+                                peer,
+                                tools,
+                                clipboard,
+                                name,
+                            },
+                        );
+                        asking.push((id, answer));
+                    }
+                    Notice::Ask { name, .. } => {
+                        // Nobody at their desktop to ask: dropping the answer
+                        // turns the helper away, telling them to use the
+                        // password or be paired.
+                        note(&dir, &format!("nobody at the desktop to ask about {name}"));
+                    }
                     Notice::Refused { name, reason, .. } => {
                         note(&dir, &format!("turned away {name}: {reason}"));
                     }
@@ -365,6 +401,24 @@ async fn serve() -> Result<()> {
                     _ => {}
                 }
             }
+        }
+        if !asking.is_empty() {
+            if let Some(said) = read_note(&dir, handover::ANSWER)
+                .and_then(|n| handover::Answer::parse(&n))
+                && let Some(at) = asking.iter().position(|(id, _)| *id == said.id)
+            {
+                let (id, answer) = asking.remove(at);
+                let _ = answer.send(asked(said));
+                event(&dir, &handover::Event::Settled { id });
+            }
+            // The helper left, or a minute went by with no answer.
+            asking.retain(|(id, answer)| {
+                let open = !answer.is_closed();
+                if !open {
+                    event(&dir, &handover::Event::Settled { id: *id });
+                }
+                open
+            });
         }
         sessions.retain_mut(|(peer, name, session)| {
             while let Ok(event_) = session.events.try_recv() {
@@ -413,6 +467,22 @@ const LOOP_TICK: Duration = Duration::from_millis(500);
 /// The log of what helpers' tools did through the copy that runs as the
 /// system account, beside the machine ID, shown on the sharing screen.
 pub use boundary_provision::handover::SYSTEM_COMMANDS_LOG;
+
+/// The person's answer as the listener takes it. Never a pairing: the app
+/// in the tray saves that, as this copy does not write the person's
+/// settings.
+fn asked(said: handover::Answer) -> unattended::Asked {
+    unattended::Asked {
+        approval: match said.control {
+            None => boundary_session::Approval::Deny,
+            Some(true) => boundary_session::Approval::Control,
+            Some(false) => boundary_session::Approval::View,
+        },
+        tools: said.tools,
+        clipboard: said.clipboard,
+        pair: false,
+    }
+}
 
 /// Add an event to the log the app in the tray reads.
 fn event(dir: &std::path::Path, event: &handover::Event) {

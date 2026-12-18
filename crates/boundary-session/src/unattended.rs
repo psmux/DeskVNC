@@ -1234,7 +1234,9 @@ async fn ask(
     };
     let asked = match answered {
         Ok(Ok(asked)) => asked,
-        Ok(Err(_)) => return Decision::Refuse("The person at that computer did not answer".into()),
+        // Dropped unanswered: nothing there could put the question to a
+        // person, as at a sign in screen with nobody signed in.
+        Ok(Err(_)) => return Decision::Refuse("Nobody at that computer can approve you right now. Connect with its unattended password, or ask the person there to pair you".into()),
         Err(_) => return Decision::Refuse("Nobody answered at that computer within a minute. Ask the person there to approve you, or to pair you".into()),
     };
     let control = match asked.approval {

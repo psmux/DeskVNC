@@ -48,7 +48,27 @@ pub struct Ask {
     /// Off until they tick it.
     allow_clipboard: bool,
     pair: bool,
-    answer: tokio::sync::oneshot::Sender<Asked>,
+    answer: Reply,
+}
+
+/// Where the person's answer about a helper goes.
+enum Reply {
+    /// To this app's own listener.
+    Local(tokio::sync::oneshot::Sender<Asked>),
+    /// To the copy the service runs, which has no window to ask in and
+    /// passed the question on: the question's id.
+    Service(u64),
+}
+
+impl Reply {
+    /// The helper gave up, or nobody answered in time. `open` are the
+    /// questions the service's copy still waits on.
+    fn closed(&self, open: &[u64]) -> bool {
+        match self {
+            Reply::Local(answer) => answer.is_closed(),
+            Reply::Service(id) => !open.contains(id),
+        }
+    }
 }
 
 pub struct Unattended {
@@ -99,6 +119,11 @@ pub struct Unattended {
     /// in or lock screen. Picked up again when it hands over.
     handed_over: bool,
     checked: std::time::Instant,
+    /// The questions the copy the service runs passed on and still waits
+    /// on, those already put to the person, and when they were last read.
+    service_asks: Vec<u64>,
+    service_asks_shown: Vec<u64>,
+    service_asks_read: Option<std::time::Instant>,
     /// The window, woken when the listener has something to say.
     ctx: egui::Context,
     /// The Copy button on this computer's ID.
@@ -179,6 +204,9 @@ impl Unattended {
             refresh_later: false,
             handed_over: false,
             checked: std::time::Instant::now(),
+            service_asks: Vec::new(),
+            service_asks_shown: Vec::new(),
+            service_asks_read: None,
             ctx: ctx.clone(),
             copier: crate::copy::Copier::default(),
             status: crate::setup::Status::default(),
@@ -468,7 +496,7 @@ impl Unattended {
         self.reload_if_changed();
         self.hand_over();
         self.read_sign_in_screen();
-        let mut arrived = false;
+        let mut arrived = self.read_service_asks();
         let mut finished = None;
         if let Some(listener) = self.listener.as_mut() {
             while let Ok(notice) = listener.notices.try_recv() {
@@ -536,7 +564,7 @@ impl Unattended {
                             clipboard,
                             allow_clipboard: false,
                             pair: false,
-                            answer,
+                            answer: Reply::Local(answer),
                         });
                         arrived = true;
                     }
@@ -602,7 +630,11 @@ impl Unattended {
     /// without being paired. `control_ok` is whether this app may control
     /// the computer at all.
     pub fn prompt(&mut self, ctx: &egui::Context, control_ok: bool) {
-        if self.ask.as_ref().is_some_and(|ask| ask.answer.is_closed()) {
+        if self
+            .ask
+            .as_ref()
+            .is_some_and(|ask| ask.answer.closed(&self.service_asks))
+        {
             // The helper gave up, or nobody answered in time.
             self.ask = None;
         }
@@ -673,11 +705,18 @@ impl Unattended {
             let allowed = !matches!(approval, Approval::Deny);
             let pair = allowed && ask.pair;
             let asked = answer(&ask, approval);
-            let _ = ask.answer.send(asked);
-            if pair {
-                // The listener saved them; show the list as it now is.
-                if let Ok(access) = Access::load(&self.access_path) {
-                    self.access = access;
+            match ask.answer {
+                Reply::Local(reply) => {
+                    let _ = reply.send(asked);
+                    if pair {
+                        // The listener saved them; show the list as it now is.
+                        if let Ok(access) = Access::load(&self.access_path) {
+                            self.access = access;
+                        }
+                    }
+                }
+                Reply::Service(id) => {
+                    self.answer_service(id, &ask.peer, &ask.name, &asked);
                 }
             }
         }
@@ -1789,6 +1828,83 @@ impl Unattended {
                     .to_string()
             })
             .collect();
+    }
+
+    /// Questions about helpers the copy the service runs passed on, as it
+    /// has no window to ask in. True when one is to be put to the person
+    /// now. Read at most every 300 ms, as the window may draw often.
+    fn read_service_asks(&mut self) -> bool {
+        if self
+            .service_asks_read
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(300))
+        {
+            return false;
+        }
+        self.service_asks_read = Some(std::time::Instant::now());
+        // While this app listens itself, that copy is not answering.
+        let events = match (&self.listener, data_file(crate::handover::EVENTS)) {
+            (None, Some(path)) => std::fs::read_to_string(path).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let now = crate::handover::now_ms() / 1000;
+        // A copy that ended without saying so left its questions open; the
+        // helper has long been turned away by then.
+        let limit = unattended::ASK_TIMEOUT.as_secs() + 5;
+        let open: Vec<_> = crate::handover::asking(&events)
+            .into_iter()
+            .filter(|a| now.saturating_sub(a.at) < limit)
+            .collect();
+        self.service_asks = open.iter().map(|a| a.id).collect();
+        if self.ask.is_some() {
+            return false;
+        }
+        let Some(next) = open
+            .into_iter()
+            .find(|a| !self.service_asks_shown.contains(&a.id))
+        else {
+            return false;
+        };
+        self.service_asks_shown.push(next.id);
+        let excess = self.service_asks_shown.len().saturating_sub(32);
+        self.service_asks_shown.drain(..excess);
+        self.ask = Some(Ask {
+            name: next.name,
+            peer: next.peer,
+            tools: next.tools,
+            allow_tools: false,
+            clipboard: next.clipboard,
+            allow_clipboard: false,
+            pair: false,
+            answer: Reply::Service(next.id),
+        });
+        true
+    }
+
+    /// Hand the person's answer to the copy the service runs, and pair the
+    /// helper here if they said so: that copy never writes their settings.
+    fn answer_service(&mut self, id: u64, peer: &str, name: &str, asked: &Asked) {
+        let control = match asked.approval {
+            Approval::Deny => None,
+            Approval::View => Some(false),
+            Approval::Control => Some(true),
+        };
+        let said = crate::handover::Answer {
+            id,
+            control,
+            tools: asked.tools,
+            clipboard: asked.clipboard,
+        };
+        if let Some(path) = data_file(crate::handover::ANSWER) {
+            let _ = std::fs::write(path, said.note(crate::handover::now_ms()));
+        }
+        if let (true, Some(control)) = (asked.pair, control) {
+            let paired = self.access.trust(peer, name, control).is_ok();
+            self.access.allow_tools(peer, asked.tools);
+            self.access.allow_clipboard(peer, asked.clipboard);
+            if paired && self.save() {
+                self.say(format!("{name} is paired and can connect any time"));
+            }
+        }
     }
 
     /// Ask the copy at the sign in screen to end a helper's session.
