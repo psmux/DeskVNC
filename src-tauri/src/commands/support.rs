@@ -99,7 +99,27 @@ struct Ask {
     name: String,
     peer: String,
     tools: bool,
-    answer: oneshot::Sender<unattended::Asked>,
+    answer: Reply,
+}
+
+/// Where the person's answer about a helper goes.
+enum Reply {
+    /// To this app's own listener.
+    Local(oneshot::Sender<unattended::Asked>),
+    /// To the copy DeskVNC Support's service runs, which has no window to
+    /// ask in and passed the question on: the question's id.
+    Service(u64),
+}
+
+impl Reply {
+    /// The helper gave up, or nobody answered in time. `open` are the
+    /// questions the service's copy still waits on.
+    fn closed(&self, open: &[u64]) -> bool {
+        match self {
+            Reply::Local(answer) => answer.is_closed(),
+            Reply::Service(id) => !open.contains(id),
+        }
+    }
 }
 
 struct Codes {
@@ -156,6 +176,13 @@ struct Model {
     active: Vec<Active>,
     next_active: u64,
     ask: Option<Ask>,
+    /// The questions the service's copy passed on and still waits on, those
+    /// already put to the person, when they were last read, and when this
+    /// app last said it is here to ask them.
+    service_asks: Vec<u64>,
+    service_asks_shown: Vec<u64>,
+    service_asks_read: Option<Instant>,
+    viewer_note_at: Option<Instant>,
     reachable: bool,
     /// Where a helper on a network that routes here can type to reach this
     /// computer, as well as its ID.
@@ -500,6 +527,10 @@ impl Model {
             active: Vec::new(),
             next_active: 0,
             ask: None,
+            service_asks: Vec::new(),
+            service_asks_shown: Vec::new(),
+            service_asks_read: None,
+            viewer_note_at: None,
             reachable: false,
             message: String::new(),
             message_error: false,
@@ -753,6 +784,65 @@ impl Model {
                     .to_string()
             })
             .collect();
+    }
+    /// Questions about helpers who are not paired, which the copy DeskVNC
+    /// Support's service runs passed on, as it has no window to ask in.
+    /// This app asks them while it runs, before Support's app in the tray,
+    /// and says so in a note that app reads, so only one window asks. True
+    /// when one is to be put to the person now.
+    fn read_service_asks(&mut self) -> bool {
+        use boundary_provision::handover;
+        let Ok(dir) = boundary_provision::platform::data_dir() else {
+            return false;
+        };
+        if self
+            .viewer_note_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+        {
+            self.viewer_note_at = Some(Instant::now());
+            let _ = std::fs::write(dir.join(handover::VIEWER_ASKS), handover::now_ms().to_string());
+        }
+        if self
+            .service_asks_read
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(300))
+        {
+            return false;
+        }
+        self.service_asks_read = Some(Instant::now());
+        // While this app listens itself, that copy is not answering.
+        let events = if self.listener.is_none() {
+            std::fs::read_to_string(dir.join(handover::EVENTS)).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let now = handover::now_ms() / 1000;
+        // A copy that ended without saying so left its questions open; the
+        // helper has long been turned away by then.
+        let limit = unattended::ASK_TIMEOUT.as_secs() + 5;
+        let open: Vec<_> = handover::asking(&events)
+            .into_iter()
+            .filter(|a| now.saturating_sub(a.at) < limit)
+            .collect();
+        self.service_asks = open.iter().map(|a| a.id).collect();
+        if self.ask.is_some() {
+            return false;
+        }
+        let Some(next) = open
+            .into_iter()
+            .find(|a| !self.service_asks_shown.contains(&a.id))
+        else {
+            return false;
+        };
+        self.service_asks_shown.push(next.id);
+        let excess = self.service_asks_shown.len().saturating_sub(32);
+        self.service_asks_shown.drain(..excess);
+        self.ask = Some(Ask {
+            name: next.name,
+            peer: next.peer,
+            tools: next.tools,
+            answer: Reply::Service(next.id),
+        });
+        true
     }
     /// Look, every few seconds, whether DeskVNC Support runs for this
     /// person, and step aside for it.
@@ -1010,7 +1100,7 @@ impl Model {
                             name,
                             peer,
                             tools,
-                            answer,
+                            answer: Reply::Local(answer),
                         });
                         arrived = true;
                     }
@@ -1031,7 +1121,14 @@ impl Model {
                 }
             }
         }
-        if self.ask.as_ref().is_some_and(|ask| ask.answer.is_closed()) {
+        if self.read_service_asks() {
+            arrived = true;
+        }
+        if self
+            .ask
+            .as_ref()
+            .is_some_and(|ask| ask.answer.closed(&self.service_asks))
+        {
             // The helper gave up, or nobody answered in time.
             self.ask = None;
         }
@@ -1983,16 +2080,51 @@ pub async fn support_answer_ask(
         let allowed = !matches!(approval, Approval::Deny);
         let tools = allowed && allow_tools && ask.tools;
         let pair = allowed && pair;
-        ask.answer
-            .send(unattended::Asked {
-                approval,
-                tools,
-                clipboard: false,
-                pair,
-            })
-            .map_err(|_| format!("{} stopped waiting", ask.name))?;
-        // The listener saves a pairing before it lets the helper in, and the
-        // list is reloaded when they arrive; reading it here would race it.
+        match ask.answer {
+            Reply::Local(answer) => {
+                answer
+                    .send(unattended::Asked {
+                        approval,
+                        tools,
+                        clipboard: false,
+                        pair,
+                    })
+                    .map_err(|_| format!("{} stopped waiting", ask.name))?;
+                // The listener saves a pairing before it lets the helper in,
+                // and the list is reloaded when they arrive; reading it here
+                // would race it.
+            }
+            Reply::Service(id) => {
+                use boundary_provision::handover;
+                if !m.service_asks.contains(&id) {
+                    return Err(format!("{} stopped waiting", ask.name));
+                }
+                let control = match approval {
+                    Approval::Deny => None,
+                    Approval::View => Some(false),
+                    Approval::Control => Some(true),
+                };
+                let said = handover::Answer {
+                    id,
+                    control,
+                    tools,
+                    clipboard: false,
+                };
+                let dir = boundary_provision::platform::data_dir().map_err(|e| format!("{e:#}"))?;
+                std::fs::write(dir.join(handover::ANSWER), said.note(handover::now_ms()))
+                    .map_err(|e| format!("Could not answer: {e}"))?;
+                // The service's copy never writes the person's settings, so
+                // a pairing is saved here.
+                if let (true, Some(control)) = (pair, control) {
+                    m.access
+                        .trust(&ask.peer, &ask.name, control)
+                        .map_err(|e| format!("{e:#}"))?;
+                    m.access.allow_tools(&ask.peer, tools);
+                    m.save()?;
+                    m.say(format!("{} is paired and can connect any time", ask.name));
+                }
+            }
+        }
         Ok(())
     })
 }

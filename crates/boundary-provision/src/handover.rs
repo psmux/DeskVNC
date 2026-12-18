@@ -19,6 +19,12 @@ pub const EVENTS: &str = "sign-in-screen-events.log";
 /// sign in screen passed on ([`Event::Asking`]): see [`Answer`].
 pub const ANSWER: &str = "sign-in-screen-answer";
 
+/// Written by DeskVNC, with the time in milliseconds, every second while it
+/// runs and can put the service's questions to the person ([`Event::Asking`]).
+/// While it is fresh, DeskVNC Support's app in the tray leaves them to it,
+/// so only one window asks.
+pub const VIEWER_ASKS: &str = "viewer-asks";
+
 /// How fresh a [`WANTED`] note must be to count: the app writes it every
 /// second while it waits.
 pub const FRESH: Duration = Duration::from_secs(5);
