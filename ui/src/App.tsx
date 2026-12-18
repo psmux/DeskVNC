@@ -39,6 +39,7 @@ import {
   SESSION_INSET_EVENT,
   setChromeHidden,
   shellChrome,
+  useLeaveFullscreenForLibrary,
   useTabReveal,
   useWindowFullscreen,
 } from "./lib/fullscreen";
@@ -260,6 +261,9 @@ function MainShell(): ReactNode {
     revealed: tabReveal.revealed,
   });
   useEffect(() => setChromeHidden(chrome.hidden), [chrome.hidden]);
+  // Closing the session that was full screen must not leave the library
+  // stuck filling the screen with no menu and no way out (issue #156).
+  useLeaveFullscreenForLibrary(fullscreen, libraryInFront);
   useEffect(() => () => setChromeHidden(false), []);
 
   // menu.rs emits `menu://action` for every custom item and expects the

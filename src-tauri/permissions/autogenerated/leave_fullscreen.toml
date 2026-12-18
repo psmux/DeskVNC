@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-leave-fullscreen"
+description = "Enables the leave_fullscreen command without any pre-configured scope."
+commands.allow = ["leave_fullscreen"]
+
+[[permission]]
+identifier = "deny-leave-fullscreen"
+description = "Denies the leave_fullscreen command without any pre-configured scope."
+commands.deny = ["leave_fullscreen"]

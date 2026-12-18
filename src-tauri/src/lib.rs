@@ -390,6 +390,7 @@ pub fn run() {
             commands::session::open_session_window,
             commands::session::release_session_claim,
             commands::session::fullscreen_session,
+            commands::session::leave_fullscreen,
             commands::session::list_active_sessions,
             // agent plane (dvvp.v1)
             commands::agent::agent_status,

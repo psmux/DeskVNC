@@ -155,6 +155,7 @@
     "allow-open-session-window",
     "allow-release-session-claim",
     "allow-fullscreen-session",
+    "allow-leave-fullscreen",
     "allow-list-active-sessions",
 
     "allow-files-probe",

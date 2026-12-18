@@ -2,6 +2,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  leaveFullscreenNow,
   REVEAL_MS,
   revealTabs,
   setChromeHidden,
@@ -156,5 +157,31 @@ describe("useWindowFullscreen and useChromeHidden", () => {
     expect(hidden).toBe(false);
     act(() => setChromeHidden(true));
     expect(hidden).toBe(true);
+  });
+});
+
+describe("leaveFullscreenNow (issue #156)", () => {
+  it("leaves when the session in front closes and the library comes back", () => {
+    expect(
+      leaveFullscreenNow({ fullscreen: true, libraryWasInFront: false, libraryInFront: true }),
+    ).toBe(true);
+  });
+
+  it("stays when the window was not in full screen", () => {
+    expect(
+      leaveFullscreenNow({ fullscreen: false, libraryWasInFront: false, libraryInFront: true }),
+    ).toBe(false);
+  });
+
+  it("stays while a session is still in front", () => {
+    expect(
+      leaveFullscreenNow({ fullscreen: true, libraryWasInFront: false, libraryInFront: false }),
+    ).toBe(false);
+  });
+
+  it("leaves alone a library somebody put in full screen themselves", () => {
+    expect(
+      leaveFullscreenNow({ fullscreen: true, libraryWasInFront: true, libraryInFront: true }),
+    ).toBe(false);
   });
 });

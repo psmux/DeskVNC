@@ -19,7 +19,7 @@
  * screen a person goes to in order to find their way around.
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { inTauri } from "./tauri";
+import { inTauri, safeInvoke } from "./tauri";
 
 /** How the tab strip is drawn. */
 export type StripMode = "inline" | "overlay" | "hidden";
@@ -203,4 +203,50 @@ export function useTabReveal(armed: boolean): {
   useEffect(() => () => clearTimeout(timer.current), []);
 
   return { revealed, hold, release, hide };
+}
+
+/**
+ * Whether the window should leave full screen now (issue #156).
+ *
+ * True on the render where the library comes to the front while the window is
+ * in full screen: the session in front was closed or ended, or somebody
+ * picked the library tab. On Windows and Linux full screen hides the menu bar
+ * and the title bar, and the way out (the toolbar button and its shortcut)
+ * belongs to the session, so the library would have been stuck filling the
+ * screen with no way to leave it or close the window. A window put in full
+ * screen with the library already in front is left alone: nothing changed
+ * under the person who did that.
+ */
+export function leaveFullscreenNow(opts: {
+  fullscreen: boolean;
+  libraryWasInFront: boolean;
+  libraryInFront: boolean;
+}): boolean {
+  return opts.fullscreen && opts.libraryInFront && !opts.libraryWasInFront;
+}
+
+async function leaveFullscreen(): Promise<void> {
+  if (inTauri()) {
+    // The backend also brings the menu bar back, which the webview cannot.
+    const done = await safeInvoke<null | undefined>("leave_fullscreen", undefined, undefined);
+    if (done !== undefined) return;
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().setFullscreen(false);
+      return;
+    } catch {
+      /* fall through to the page's own full screen */
+    }
+  }
+  if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
+}
+
+/** Leaves full screen when the library comes back to the front. */
+export function useLeaveFullscreenForLibrary(fullscreen: boolean, libraryInFront: boolean): void {
+  const was = useRef(libraryInFront);
+  useEffect(() => {
+    const libraryWasInFront = was.current;
+    was.current = libraryInFront;
+    if (leaveFullscreenNow({ fullscreen, libraryWasInFront, libraryInFront })) void leaveFullscreen();
+  }, [fullscreen, libraryInFront]);
 }

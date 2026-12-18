@@ -3257,6 +3257,20 @@ pub async fn fullscreen_session(
     windows::set_fullscreen_on_monitor(&window, monitor_index, fullscreen)
 }
 
+/// Leave full screen in the window that asks, and bring its menu bar back.
+///
+/// The library asks when the session it was showing full screen goes away
+/// (issue #156). On Windows and Linux full screen also hides the menu and the
+/// title bar, so with no session there is no toolbar and no shortcut left to
+/// get out with, and the window could not even be closed.
+#[tauri::command]
+pub async fn leave_fullscreen(window: tauri::WebviewWindow) -> Result<(), String> {
+    if !window.is_fullscreen().unwrap_or(false) {
+        return Ok(());
+    }
+    windows::set_fullscreen_on_monitor(&window, None, false)
+}
+
 async fn send_command(
     state: &AppState,
     session_id: &str,
