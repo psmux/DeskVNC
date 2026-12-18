@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.8] (2026-12-19)
+
 ### Fixed
 
 * Closing a connection while it was in full screen left the window in full screen with the library in it. On Windows and Linux full screen also hides the title bar and the menu, and the way out (the toolbar's full screen button and Ctrl+Alt+Enter) belongs to the session, so there was no way to leave full screen or even close the window (#156). The window now leaves full screen, and gets its menu back, when the library comes to the front.
