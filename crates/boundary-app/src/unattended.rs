@@ -2349,8 +2349,17 @@ mod tests {
             clipboard,
             allow_clipboard: false,
             pair: false,
-            answer: tokio::sync::oneshot::channel().0,
+            answer: super::Reply::Local(tokio::sync::oneshot::channel().0),
         }
+    }
+
+    #[test]
+    fn a_question_from_the_service_is_open_while_it_waits() {
+        let reply = super::Reply::Service(7);
+        assert!(!reply.closed(&[3, 7]));
+        // Answered elsewhere, or the helper left: the window goes.
+        assert!(reply.closed(&[3]));
+        assert!(reply.closed(&[]));
     }
 
     #[cfg(target_os = "linux")]

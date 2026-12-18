@@ -398,7 +398,6 @@ async fn serve() -> Result<()> {
                         note(&dir, &format!("stopped listening: {result:?}"));
                         finished = true;
                     }
-                    _ => {}
                 }
             }
         }
