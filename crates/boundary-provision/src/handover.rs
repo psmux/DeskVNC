@@ -67,7 +67,9 @@ pub enum Event {
     },
     /// The question `id` is over: answered, or the helper left or waited
     /// too long. The app takes its window down.
-    Settled { id: u64 },
+    Settled {
+        id: u64,
+    },
 }
 
 impl Event {
@@ -322,9 +324,15 @@ mod tests {
             clipboard: false,
             name: "Sam at the desk".into(),
         };
-        assert_eq!(Event::parse(&format!("5 {}", asking.line())), Some((5, asking)));
+        assert_eq!(
+            Event::parse(&format!("5 {}", asking.line())),
+            Some((5, asking))
+        );
         let settled = Event::Settled { id: 7 };
-        assert_eq!(Event::parse(&format!("6 {}", settled.line())), Some((6, settled)));
+        assert_eq!(
+            Event::parse(&format!("6 {}", settled.line())),
+            Some((6, settled))
+        );
     }
 
     #[test]
@@ -342,7 +350,13 @@ mod tests {
             (3, ask(2)),
             (4, ask(3)),
             (5, Event::Settled { id: 2 }),
-            (6, Event::Connected { peer: "p3".into(), name: "helper".into() }),
+            (
+                6,
+                Event::Connected {
+                    peer: "p3".into(),
+                    name: "helper".into(),
+                },
+            ),
         ]);
         let open = asking(&log);
         assert_eq!(open.len(), 1);
@@ -359,7 +373,12 @@ mod tests {
     #[test]
     fn an_answer_reads_back_as_written() {
         for control in [None, Some(true), Some(false)] {
-            let answer = Answer { id: 42, control, tools: true, clipboard: false };
+            let answer = Answer {
+                id: 42,
+                control,
+                tools: true,
+                clipboard: false,
+            };
             assert_eq!(Answer::parse(&answer.note(1000)), Some(answer));
         }
         assert_eq!(Answer::parse("1000 42 maybe 10"), None);

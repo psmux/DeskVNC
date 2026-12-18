@@ -403,8 +403,8 @@ async fn serve() -> Result<()> {
             }
         }
         if !asking.is_empty() {
-            if let Some(said) = read_note(&dir, handover::ANSWER)
-                .and_then(|n| handover::Answer::parse(&n))
+            if let Some(said) =
+                read_note(&dir, handover::ANSWER).and_then(|n| handover::Answer::parse(&n))
                 && let Some(at) = asking.iter().position(|(id, _)| *id == said.id)
             {
                 let (id, answer) = asking.remove(at);

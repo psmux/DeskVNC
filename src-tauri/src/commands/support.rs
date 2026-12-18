@@ -800,7 +800,10 @@ impl Model {
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
         {
             self.viewer_note_at = Some(Instant::now());
-            let _ = std::fs::write(dir.join(handover::VIEWER_ASKS), handover::now_ms().to_string());
+            let _ = std::fs::write(
+                dir.join(handover::VIEWER_ASKS),
+                handover::now_ms().to_string(),
+            );
         }
         if self
             .service_asks_read

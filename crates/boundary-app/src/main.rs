@@ -554,9 +554,7 @@ impl App {
         // So is the log the copy the service runs writes to, which is how a
         // question about a helper who is not paired reaches this window
         // while it sits hidden in the tray.
-        let events = data_dir
-            .as_ref()
-            .map(|dir| dir.join(handover::EVENTS));
+        let events = data_dir.as_ref().map(|dir| dir.join(handover::EVENTS));
         wake::watch_checks(cc.egui_ctx.clone(), Duration::from_secs(1), move || {
             (
                 boundary_platform::screen_permission(),
