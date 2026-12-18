@@ -267,6 +267,7 @@ fn main() {
             "open_session_window",
             "release_session_claim",
             "fullscreen_session",
+            "leave_fullscreen",
             "list_active_sessions",
             // file transfer, SFTP sidecar (PRD/08). The fs plugin stays off;
             // local reads/writes go through these narrow commands and the
