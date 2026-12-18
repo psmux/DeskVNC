@@ -551,11 +551,21 @@ impl App {
         // changes, rather than drawing every second to ask itself.
         let lock_checks = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let wanted = lock_checks.clone();
+        // So is the log the copy the service runs writes to, which is how a
+        // question about a helper who is not paired reaches this window
+        // while it sits hidden in the tray.
+        let events = data_dir
+            .as_ref()
+            .map(|dir| dir.join(handover::EVENTS));
         wake::watch_checks(cc.egui_ctx.clone(), Duration::from_secs(1), move || {
             (
                 boundary_platform::screen_permission(),
                 boundary_platform::input_permission(),
                 wanted.load(std::sync::atomic::Ordering::Relaxed) && unattended::screen_locked(),
+                events
+                    .as_ref()
+                    .and_then(|path| std::fs::metadata(path).ok())
+                    .map(|m| (m.len(), m.modified().ok())),
             )
         });
         Self {

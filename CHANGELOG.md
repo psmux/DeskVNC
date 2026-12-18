@@ -10,6 +10,11 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* DeskVNC Support on Windows, with the service answering for the computer: a helper who was not paired was turned away within a second with "The person at that computer did not answer", because the service has no window to ask in and dropped the question. The service now passes the question to the Support app in the tray of the person signed in, which raises its usual "Approve this helper?" window and sends the answer back. Ticking "Let them connect any time" pairs the helper as before. With nobody at the desktop, the helper is told to use the unattended password or be paired.
+* The host editor's Add Host and Save Changes buttons stay in view at the bottom of the dialog. On a long form, such as adding a nearby Boundary computer, they sat below the fold with no visible scroll bar on macOS.
+
 ## [0.37.6] (2026-12-17)
 
 ### Changed

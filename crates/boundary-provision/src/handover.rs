@@ -15,6 +15,10 @@ pub const END: &str = "sign-in-screen-end";
 /// helpers it paired after the password, and when it stepped aside.
 pub const EVENTS: &str = "sign-in-screen-events.log";
 
+/// Written by the app in the tray to answer a question the copy at the
+/// sign in screen passed on ([`Event::Asking`]): see [`Answer`].
+pub const ANSWER: &str = "sign-in-screen-answer";
+
 /// How fresh a [`WANTED`] note must be to count: the app writes it every
 /// second while it waits.
 pub const FRESH: Duration = Duration::from_secs(5);
@@ -43,6 +47,21 @@ pub enum Event {
         permissions: String,
     },
     SteppedAside,
+    /// A helper who is not paired is waiting, and the person signed in is
+    /// to be asked about them in the app in the tray, which answers in
+    /// [`ANSWER`]. `id` tells one question from the next.
+    Asking {
+        id: u64,
+        peer: String,
+        /// The helper offers tools, so the person can be asked about them.
+        tools: bool,
+        /// The helper can carry clipboard text.
+        clipboard: bool,
+        name: String,
+    },
+    /// The question `id` is over: answered, or the helper left or waited
+    /// too long. The app takes its window down.
+    Settled { id: u64 },
 }
 
 impl Event {
@@ -58,6 +77,22 @@ impl Event {
                 permissions,
             } => format!("paired {peer} {permissions} {name}"),
             Event::SteppedAside => "stepped aside".into(),
+            Event::Asking {
+                id,
+                peer,
+                tools,
+                clipboard,
+                name,
+            } => format!(
+                "asking {id} {} {}{} {}",
+                peer.replace(char::is_whitespace, ""),
+                u8::from(*tools),
+                u8::from(*clipboard),
+                // A helper names itself. The listener refuses a name with a
+                // line break in it already; one here would forge a line.
+                name.replace(char::is_control, " ")
+            ),
+            Event::Settled { id } => format!("settled {id}"),
         }
     }
     /// A line as the journal wrote it: the time in seconds, then
@@ -89,6 +124,23 @@ impl Event {
                 }
             }
             "stepped" if rest == "aside" => Event::SteppedAside,
+            "asking" => {
+                let (id, rest) = rest.split_once(' ')?;
+                let (peer, rest) = rest.split_once(' ')?;
+                let (offers, name) = rest.split_once(' ')?;
+                let mut offers = offers.chars();
+                let (tools, clipboard) = (offers.next()?, offers.next()?);
+                Event::Asking {
+                    id: id.parse().ok()?,
+                    peer: peer.into(),
+                    tools: tools == '1',
+                    clipboard: clipboard == '1',
+                    name: name.into(),
+                }
+            }
+            "settled" => Event::Settled {
+                id: rest.trim().parse().ok()?,
+            },
             _ => return None,
         };
         Some((time, event))
@@ -108,10 +160,100 @@ pub fn serving(log: &str) -> Vec<(String, String)> {
                 now.push((peer, name));
             }
             Event::Ended { peer } => now.retain(|(p, _)| *p != peer),
-            Event::Paired { .. } => {}
+            Event::Paired { .. } | Event::Asking { .. } | Event::Settled { .. } => {}
         }
     }
     now
+}
+
+/// A question the copy at the sign in screen passed on, still open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asking {
+    /// When it was asked, in seconds.
+    pub at: u64,
+    pub id: u64,
+    pub peer: String,
+    pub tools: bool,
+    pub clipboard: bool,
+    pub name: String,
+}
+
+/// The questions still open in the events: asked since that copy last
+/// started and not settled. A copy that started again, or stepped aside,
+/// took its helpers' connections with it, so their questions are over too.
+pub fn asking(log: &str) -> Vec<Asking> {
+    let mut open: Vec<Asking> = Vec::new();
+    for (at, event) in log.lines().filter_map(Event::parse) {
+        match event {
+            Event::Started(_) | Event::SteppedAside => open.clear(),
+            Event::Asking {
+                id,
+                peer,
+                tools,
+                clipboard,
+                name,
+            } => open.push(Asking {
+                at,
+                id,
+                peer,
+                tools,
+                clipboard,
+                name,
+            }),
+            Event::Settled { id } => open.retain(|a| a.id != id),
+            _ => {}
+        }
+    }
+    open
+}
+
+/// What the person said about a helper the copy at the sign in screen
+/// asked about, as the app in the tray writes it to [`ANSWER`]. Pairing is
+/// not in it: the app saves that itself, as this copy never writes the
+/// person's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub id: u64,
+    /// `None` declines; `Some(true)` allows control, `Some(false)` viewing.
+    pub control: Option<bool>,
+    pub tools: bool,
+    pub clipboard: bool,
+}
+
+impl Answer {
+    /// The note, with the time in milliseconds first as the others have.
+    pub fn note(&self, now_ms: u64) -> String {
+        let approval = match self.control {
+            None => "deny",
+            Some(true) => "control",
+            Some(false) => "view",
+        };
+        format!(
+            "{now_ms} {} {approval} {}{}",
+            self.id,
+            u8::from(self.tools),
+            u8::from(self.clipboard)
+        )
+    }
+    pub fn parse(note: &str) -> Option<Answer> {
+        let mut words = note.split_whitespace();
+        let _at: u64 = words.next()?.parse().ok()?;
+        let id = words.next()?.parse().ok()?;
+        let control = match words.next()? {
+            "deny" => None,
+            "control" => Some(true),
+            "view" => Some(false),
+            _ => return None,
+        };
+        let mut offers = words.next()?.chars();
+        let (tools, clipboard) = (offers.next()?, offers.next()?);
+        Some(Answer {
+            id,
+            control,
+            tools: tools == '1',
+            clipboard: clipboard == '1',
+        })
+    }
 }
 
 /// Helpers paired at the sign in screen after `after` (seconds), for the app
@@ -152,4 +294,69 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(events: &[(u64, Event)]) -> String {
+        events
+            .iter()
+            .map(|(at, e)| format!("{at} {}\n", e.line()))
+            .collect()
+    }
+
+    #[test]
+    fn a_question_reads_back_as_written() {
+        let asking = Event::Asking {
+            id: 1_734_500_000_123,
+            peer: "ab12".into(),
+            tools: true,
+            clipboard: false,
+            name: "Sam at the desk".into(),
+        };
+        assert_eq!(Event::parse(&format!("5 {}", asking.line())), Some((5, asking)));
+        let settled = Event::Settled { id: 7 };
+        assert_eq!(Event::parse(&format!("6 {}", settled.line())), Some((6, settled)));
+    }
+
+    #[test]
+    fn only_open_questions_are_asked() {
+        let ask = |id| Event::Asking {
+            id,
+            peer: format!("p{id}"),
+            tools: false,
+            clipboard: true,
+            name: "helper".into(),
+        };
+        let log = lines(&[
+            (1, ask(1)),
+            (2, Event::Started(9)),
+            (3, ask(2)),
+            (4, ask(3)),
+            (5, Event::Settled { id: 2 }),
+            (6, Event::Connected { peer: "p3".into(), name: "helper".into() }),
+        ]);
+        let open = asking(&log);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].id, 3);
+        assert_eq!(open[0].at, 4);
+        assert!(open[0].clipboard && !open[0].tools);
+        // A question does not count as somebody being served.
+        assert_eq!(serving(&log), vec![("p3".into(), "helper".into())]);
+        // Stepping aside ends every question with it.
+        let log = format!("{log}{}", lines(&[(7, Event::SteppedAside)]));
+        assert!(asking(&log).is_empty());
+    }
+
+    #[test]
+    fn an_answer_reads_back_as_written() {
+        for control in [None, Some(true), Some(false)] {
+            let answer = Answer { id: 42, control, tools: true, clipboard: false };
+            assert_eq!(Answer::parse(&answer.note(1000)), Some(answer));
+        }
+        assert_eq!(Answer::parse("1000 42 maybe 10"), None);
+        assert_eq!(Answer::parse(""), None);
+    }
 }
