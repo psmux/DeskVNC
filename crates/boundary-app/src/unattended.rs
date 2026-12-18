@@ -1858,6 +1858,16 @@ impl Unattended {
         if self.ask.is_some() {
             return false;
         }
+        // DeskVNC asks while it runs; this app only when it does not, or
+        // stopped while a question was still open.
+        let viewer = data_file(crate::handover::VIEWER_ASKS)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .is_some_and(|note| {
+                crate::handover::fresh(&note, crate::handover::now_ms(), crate::handover::FRESH)
+            });
+        if viewer {
+            return false;
+        }
         let Some(next) = open
             .into_iter()
             .find(|a| !self.service_asks_shown.contains(&a.id))
