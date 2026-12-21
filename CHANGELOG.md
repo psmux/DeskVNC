@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.9] (2026-12-21)
+
 ### Fixed
 
 * RDP sessions to gnome-remote-desktop dropped after a few minutes with "the graphics channel could not decompress" and a zgfx match distance out of range (#157). The graphics channel's decompressor read the two longest reach match codes with the wrong number of bits and did not know the three longer ones at all, so any server whose compressor refers back more than about 1.3 MB failed. FreeRDP 3.34 and later compress that way, and gnome-remote-desktop uses FreeRDP. The table now matches the published one.
