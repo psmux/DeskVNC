@@ -27,46 +27,37 @@
 //! flat lookup table by a `const fn`, so the prefix decode is "peek nine bits,
 //! index, consume `len`" with no search.
 //!
-//! **The table's contents are a reconstruction, not a transcription.**
-//! MS-RDPBCGR 3.1.8.4.2.2.1 was not available to this lane. The match rows
-//! carry their own proof and the literal rows do not, and the difference
-//! matters:
+//! **The table was first written as a reconstruction, and it was wrong at
+//! the long end.** The first version had eleven match rows ending in
+//! `10111100` with 24 value bits and `10111101` with 32, and no nine bit
+//! rows at all. The distance bases still formed an unbroken chain, because a
+//! wrong width followed by a base computed from that width chains just as
+//! well as the right pair, so the chain test passed and proved nothing about
+//! those two rows. Real servers only reach for them on matches more than
+//! 1365664 bytes back, which a short session never produces and a long one
+//! at a large size always does. gnome-remote-desktop (FreeRDP's compressor)
+//! hit it within minutes at 3440x1440: the decoder read four bits too many,
+//! got a distance past the history, and dropped the session (issue #157).
 //!
-//! * The eleven match rows have distance bases 0, 32, 160, 672, 1696, 5792,
-//!   22176, 54944, 317088, 1365664 and 18142880 with 5, 7, 9, 10, 12, 14, 15,
-//!   18, 20, 24 and 32 value bits. Each base is the previous base plus two to
-//!   the previous row's bit count, all eleven times, with no slack anywhere.
-//!   A single wrong digit in any of those twenty two numbers breaks the
-//!   chain, so the chain is the evidence.
-//! * The literal rows carry no such structure. They are a frequency ordering
-//!   and nothing checks them. If one of them is wrong, a decompressed EGFX
-//!   stream carries a wrong byte at a rate of roughly one in a few thousand,
-//!   which shows up as an occasional malformed PDU rather than as garbage.
-//!   [`the_token_table_is_a_prefix_code`] proves the table is decodable and
-//!   proves nothing about whether it is the right one.
+//! The rows now match the table every interoperating implementation uses
+//! (FreeRDP's `ZGFX_TOKEN_TABLE`, from MS-RDPEGFX): fourteen match rows, the
+//! last five being `10111100` 20 bits from 1365664, `10111101` 21 bits from
+//! 2414240, and the nine bit `101111100`, `101111101` and `101111110` with
+//! 22, 23 and 24 bits from 4511392, 8705696 and 17094304.
+//! [`a_match_from_the_long_rows_reads_the_published_width`] encodes those
+//! rows by hand from the published values rather than from [`TOKENS`], so
+//! the table cannot agree with itself and pass.
 //!
-//! What the literal rows do have, and it is the only thing found so far, is
-//! an ordering. Sorted by prefix length and then by code, every length class
-//! runs its match rows and then its literal rows, the match bases increase
-//! strictly through the class and so do the literal bytes, across all thirty
-//! seven rows with no exception. That is what a canonical Huffman assignment
-//! over symbols sorted within each length produces, so it is structure rather
-//! than coincidence, and
-//! [`each_prefix_length_runs_matches_then_literals_in_increasing_order`]
-//! checks it. It catches a transposed pair and a digit that breaks the order.
-//! It does not catch a wrong byte that keeps the order, and nothing internal
-//! does. [`the_table_leaves_exactly_two_prefixes_unassigned`] is the other
-//! half: a row lost on the way out of the document leaves the table a
-//! decodable prefix code with a third hole, which the prefix code test would
-//! not notice.
+//! The literal rows carry no structure of their own beyond an ordering:
+//! sorted by prefix length and then by code, every length class runs its
+//! match rows and then its literal rows, and both increase through the
+//! class. [`each_prefix_length_runs_matches_then_literals_in_increasing_order`]
+//! checks that, and [`the_table_leaves_exactly_two_prefixes_unassigned`]
+//! pins the two holes so a lost row shows up as a third.
 //!
 //! The reference encoder in [`crate::encode::zgfx`] reads this same array, so
 //! a round trip through it proves the two directions agree and says nothing
 //! about whether either matches the wire.
-//!
-//! This is the single highest risk transcription in this crate and it is
-//! reported as such. The MS-RDPBCGR §4 segmented data vector settles it in
-//! one test (PRDRDP/04 §11.8).
 
 use crate::{DecodeError, Reader};
 
@@ -128,7 +119,7 @@ const fn mat(len: u8, code: u16, value_bits: u8, value_base: u32) -> Token {
 /// diff it against MS-RDPBCGR 3.1.8.4.2.2.1 line by line.
 ///
 /// See the module comment for what is and is not evidence here.
-pub(crate) const TOKENS: [Token; 37] = [
+pub(crate) const TOKENS: [Token; 40] = [
     lit(1, 0b0, 8, 0),
     mat(5, 0b10001, 5, 0),
     mat(5, 0b10010, 7, 32),
@@ -160,16 +151,19 @@ pub(crate) const TOKENS: [Token; 37] = [
     lit(7, 0b1111011, 0, 0x3F),
     lit(7, 0b1111100, 0, 0x40),
     lit(7, 0b1111101, 0, 0x80),
-    mat(8, 0b10111100, 24, 1_365_664),
-    mat(8, 0b10111101, 32, 18_142_880),
+    mat(8, 0b10111100, 20, 1_365_664),
+    mat(8, 0b10111101, 21, 2_414_240),
     lit(8, 0b11111100, 0, 0x0C),
     lit(8, 0b11111101, 0, 0x38),
     lit(8, 0b11111110, 0, 0x39),
     lit(8, 0b11111111, 0, 0x66),
+    mat(9, 0b101111100, 22, 4_511_392),
+    mat(9, 0b101111101, 23, 8_705_696),
+    mat(9, 0b101111110, 24, 17_094_304),
 ];
 
-/// Bits the flat lookup table indexes on. The longest prefix is eight, so
-/// nine is one more than enough and keeps the table in one cache line group.
+/// Bits the flat lookup table indexes on. The longest prefix is nine, so
+/// the table is exactly as wide as the longest code.
 const LUT_BITS: u32 = 9;
 /// No token has this prefix.
 const NO_TOKEN: u8 = 0xFF;
@@ -587,8 +581,8 @@ mod tests {
     /// Sorted by prefix length and then by code, which is the order [`TOKENS`]
     /// is written in, every length class runs its match rows first and its
     /// literal rows second, the match distance bases increase strictly through
-    /// the class, and so do the literal bytes. That holds across all thirty
-    /// seven rows with no exception, which is what a canonical Huffman
+    /// the class, and so do the literal bytes. That holds across all forty
+    /// rows with no exception, which is what a canonical Huffman
     /// assignment over symbols sorted within each length looks like.
     ///
     /// **This catches a transposition and a digit that breaks the order. It
@@ -609,7 +603,7 @@ mod tests {
             );
         }
 
-        for len in 1..=8u8 {
+        for len in 1..=9u8 {
             let class: Vec<&Token> = TOKENS.iter().filter(|t| t.len == len).collect();
             let matches = class.iter().filter(|t| t.is_match).count();
             for (i, t) in class.iter().enumerate() {
@@ -636,13 +630,13 @@ mod tests {
         }
     }
 
-    /// Exactly two nine bit prefixes decode to nothing, `10000` and `1011111`,
-    /// which is twenty of the five hundred and twelve slots.
+    /// Exactly two prefixes decode to nothing, `10000` and `101111111`,
+    /// which is seventeen of the five hundred and twelve slots.
     ///
     /// This is the completeness half of the transcription check and the prefix
-    /// code test does not give it: a row dropped on the way out of the
-    /// document leaves the table decodable and leaves a third hole. Pinning
-    /// the two that are there means a lost row fails here.
+    /// code test does not give it: a row dropped from the table leaves it
+    /// decodable and leaves a third hole. Pinning the two that are there
+    /// means a lost row fails here.
     #[test]
     fn the_table_leaves_exactly_two_prefixes_unassigned() {
         let holes: Vec<usize> = LUT
@@ -651,10 +645,10 @@ mod tests {
             .filter(|(_, &t)| t == NO_TOKEN)
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(holes.len(), 20);
-        // `10000` covers sixteen of the nine bit indices and `1011111` four.
+        assert_eq!(holes.len(), 17);
+        // `10000` covers sixteen of the nine bit indices and `101111111` one.
         let want: Vec<usize> = (0b10000usize << 4..(0b10000usize + 1) << 4)
-            .chain(0b1011111usize << 2..(0b1011111usize + 1) << 2)
+            .chain(std::iter::once(0b101111111usize))
             .collect();
         assert_eq!(holes, want);
     }
@@ -665,7 +659,7 @@ mod tests {
     #[test]
     fn the_match_distance_bases_form_one_unbroken_chain() {
         let matches: Vec<&Token> = TOKENS.iter().filter(|t| t.is_match).collect();
-        assert_eq!(matches.len(), 11);
+        assert_eq!(matches.len(), 14);
         assert_eq!(matches[0].value_base, 0);
         for w in matches.windows(2) {
             let want = w[0].value_base + (1u32 << w[0].value_bits);
@@ -679,6 +673,87 @@ mod tests {
         // can address, which is the other end of the same check.
         let last = matches[matches.len() - 1];
         assert!(u64::from(last.value_base) > HISTORY as u64);
+    }
+
+    /// Packs `(value, width)` pairs most significant bit first into one
+    /// compressed `RDP_SEGMENTED_DATA`, with the padding byte at the end.
+    /// Written here rather than taken from the reference encoder so the
+    /// long match rows are checked against numbers that do not come from
+    /// [`TOKENS`].
+    fn hand_segment(fields: &[(u32, u32)]) -> Vec<u8> {
+        let mut bits: Vec<u8> = Vec::new();
+        for &(v, n) in fields {
+            for i in (0..n).rev() {
+                bits.push(((v >> i) & 1) as u8);
+            }
+        }
+        let pad = (8 - bits.len() % 8) % 8;
+        let mut body = vec![0u8; bits.len().div_ceil(8)];
+        for (i, b) in bits.iter().enumerate() {
+            body[i / 8] |= b << (7 - i % 8);
+        }
+        let mut out = vec![0xE0u8, 0x24];
+        out.extend_from_slice(&body);
+        out.push(pad as u8);
+        out
+    }
+
+    /// The rows that reach furthest back, written from the published table
+    /// (MS-RDPEGFX, FreeRDP's `ZGFX_TOKEN_TABLE`) and not from [`TOKENS`].
+    ///
+    /// Issue #157: the first table gave `10111100` 24 value bits instead of
+    /// 20, so a gnome-remote-desktop session died the first time its
+    /// compressor reached more than 1365664 bytes back. Each case is a match
+    /// of length three followed by the one literal `11000` (byte zero), so a
+    /// row that reads the wrong number of bits either copies the wrong bytes
+    /// or loses the literal after it.
+    #[test]
+    fn a_match_from_the_long_rows_reads_the_published_width() {
+        let history: Vec<u8> = (0..2_450_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let back = |d: usize| history[history.len() - d..history.len() - d + 3].to_vec();
+
+        // `10111100`, 20 bits from 1365664, and `10111101`, 21 bits from
+        // 2414240, are the two long rows a 2.5 MB history can actually use.
+        for (prefix, plen, width, base, v) in [
+            (0b10111100u32, 8u32, 20u32, 1_365_664u32, 0x9_ABCDu32),
+            (0b10111101, 8, 21, 2_414_240, 0x0_1234),
+        ] {
+            let distance = base + v;
+            assert!((distance as usize) < history.len());
+            let mut d = Rdp8Decompressor::new();
+            let mut out = Vec::new();
+            d.decompress(&enc::single_uncompressed(&history), &mut out)
+                .unwrap();
+            let seg = hand_segment(&[(prefix, plen), (v, width), (0, 1), (0b11000, 5)]);
+            d.decompress(&seg, &mut out).unwrap();
+            let mut want = back(distance as usize);
+            want.push(0);
+            assert_eq!(out, want, "row {prefix:#b} at distance {distance}");
+        }
+
+        // The nine bit rows address more than the history holds, so a real
+        // stream never uses them for a match it expects to land. What they
+        // must do is read their own width: the distance the decoder reports
+        // is the proof.
+        for (prefix, width, base) in [
+            (0b101111100u32, 22u32, 4_511_392u32),
+            (0b101111101, 23, 8_705_696),
+            (0b101111110, 24, 17_094_304),
+        ] {
+            let v = 0x5_5555 & ((1 << width) - 1);
+            let mut d = Rdp8Decompressor::new();
+            let mut out = Vec::new();
+            let seg = hand_segment(&[(prefix, 9), (v, width), (0, 1)]);
+            match d.decompress(&seg, &mut out) {
+                Err(DecodeError::Range { what, got }) => {
+                    assert_eq!(what, "zgfx match distance");
+                    assert_eq!(got, base + v, "row {prefix:#b} read the wrong width");
+                }
+                other => panic!("row {prefix:#b}: {other:?}"),
+            }
+        }
     }
 
     #[test]
