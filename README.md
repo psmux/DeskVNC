@@ -17,6 +17,12 @@ installed on the far end, and a person able to take the wheel back mid task.
 reference only: the machines in them are invented, and the desktops being viewed
 are credited in [docs/images/CREDITS.md](docs/images/CREDITS.md).</sub>
 
+Website, films and guides: **[deskvnc.ripeflow.com](https://deskvnc.ripeflow.com/)**.
+Start with the [VNC viewer](https://deskvnc.ripeflow.com/vnc-viewer/), the
+[RDP client for Mac and Linux](https://deskvnc.ripeflow.com/rdp-client-for-mac-and-linux/),
+[unattended access without port forwarding](https://deskvnc.ripeflow.com/unattended-remote-access/) or the
+[remote desktop MCP server](https://deskvnc.ripeflow.com/remote-desktop-mcp-server/).
+
 ## Why this exists
 
 Anyone who looks after more than a handful of machines ends up with a drawer
