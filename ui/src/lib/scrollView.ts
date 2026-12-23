@@ -55,6 +55,25 @@ export function panFromOffset(content: number, viewport: number, offset: number)
   return Math.min(range, Math.max(0, offset)) - range / 2;
 }
 
+/**
+ * The renderer pan, on one axis, that keeps one point of the desktop where it
+ * is on screen while the scale changes. `start` and `scale` are where the
+ * picture began and how big it was drawn before; `at` is the point, in device
+ * pixels from the edge of the canvas. Not clamped: near the edge of the
+ * desktop the point has to move, and the renderer's own clamp decides that.
+ */
+export function panForAnchor(
+  viewport: number,
+  size: number,
+  start: number,
+  scale: number,
+  nextScale: number,
+  at: number,
+): number {
+  const point = (at - start) / scale;
+  return (viewport - size * nextScale) / 2 + point * nextScale - at;
+}
+
 /** Where the thumb sits on a track `track` long, in the track's own units. */
 export interface Thumb {
   start: number;
