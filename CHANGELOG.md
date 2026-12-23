@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.10] (2026-12-24)
+
 ### Added
 
 * Zooming a session shows the percentage in the corner for a few seconds, with a Fit to window button that puts the view back to how it was fitted before. It also shows on connecting to a computer that was left zoomed.
