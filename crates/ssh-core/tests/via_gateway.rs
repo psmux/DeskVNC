@@ -104,9 +104,13 @@ impl Handler for Server {
         session.data(channel, format!("shell {n}\r\n").into_bytes())
     }
 
-    /// Any keystroke cuts the connection, as a dropped link would.
+    /// Any keystroke on the machine cuts its connection, as a dropped link
+    /// would. On the gateway this is the tunnel's own traffic, left alone.
     async fn data(&mut self, _: ChannelId, _: &[u8], _: &mut Session) -> Result<(), Self::Error> {
-        Err(russh::Error::Disconnect)
+        match self.inner {
+            Some(_) => Ok(()),
+            None => Err(russh::Error::Disconnect),
+        }
     }
 }
 
