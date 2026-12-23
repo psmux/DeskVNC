@@ -729,8 +729,8 @@ export interface SshConnectConfig {
  */
 export type SshConnectOutcome =
   | { status: "ready"; endpoint: string }
-  | { status: "host-key-prompt"; host: string; port: number; keyType: string; fingerprint: string }
-  | { status: "host-key-changed"; host: string; port: number; expected: string; actual: string };
+  | { status: "host-key-prompt"; host: string; port: number; keyType: string; fingerprint: string; gateway: boolean }
+  | { status: "host-key-changed"; host: string; port: number; expected: string; actual: string; gateway: boolean };
 
 /** The session's own view of where it is. */
 export type SshTerminalState =

@@ -1,6 +1,8 @@
 //! What to open, how big, and what to run once it is open.
 
-use ssh_transport::{SshAuth, SshConfig};
+use std::sync::Arc;
+
+use ssh_transport::{SshAuth, SshConfig, SshTunnel};
 
 pub use crate::multiplexer::{
     is_safe_session_name, Detected, MultiplexerConfig, MultiplexerKind, ShellDialect,
@@ -97,6 +99,11 @@ pub struct SshTermOptions {
     /// locked or removed since. `None` for credentials DeskVNC keeps.
     #[serde(skip)]
     pub credential_gate: Option<remote_core::CredentialGate>,
+
+    /// The SSH server to go through, for a machine only it can reach. Every
+    /// attempt goes through it, reconnects included. `None` dials directly.
+    #[serde(skip)]
+    pub via: Option<Arc<SshTunnel>>,
 }
 
 impl SshTermOptions {
@@ -219,6 +226,7 @@ impl SshTermOptions {
             startup_command: None,
             auth_methods: Vec::new(),
             credential_gate: None,
+            via: None,
         }
     }
 }

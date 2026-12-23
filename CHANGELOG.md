@@ -18,6 +18,7 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ### Fixed
 
+* The terminal of a host behind an SSH tunnel timed out, while Files worked (#154). The terminal took the host's saved login but not its tunnel, so it dialled the computer directly, which only the tunnel's server can reach. It now goes through the tunnel the way Files does, reconnects included, and when it cannot reach SSH it says which computer it was trying from.
 * Pinching on a trackpad zoomed far too fast to stop at a useful size (#158). A pinch arrives as many small events a second and each one zoomed by about 10%, however little the fingers had moved, so the view ran to 25% or 400% almost at once. It now zooms by as much as the fingers moved. It also starts from the size on screen, where before a pinch out of a fitted view first jumped to 100%, and it keeps the spot under the pointer in place. A mouse wheel notch with Ctrl or Cmd held still zooms by about 10%.
 
 ## [0.37.9] (2026-12-21)

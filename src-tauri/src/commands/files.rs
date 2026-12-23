@@ -617,7 +617,7 @@ async fn open_sftp(
                     port: cfg.ssh.port,
                     reason: match e {
                         ssh_transport::Error::Connect { reason, .. } => reason
-                            .trim_start_matches("the ssh server could not reach the VNC endpoint: ")
+                            .trim_start_matches(ssh_transport::UNREACHABLE_FROM_GATEWAY)
                             .to_string(),
                         other => other.to_string(),
                     },
@@ -678,17 +678,33 @@ fn desktop_login_route(
     }
 }
 
+/// How the session terminal reaches a host and signs in to it.
+pub(crate) struct TerminalSignIn {
+    pub auth: SshAuth,
+    pub username: String,
+    /// The tunnel to go through, as [`FilesRoute::via`] says for the Files
+    /// panel. Leaving it out dialled a host behind a gateway directly, which
+    /// only ever timed out (issue #154).
+    pub via: Option<TerminalGateway>,
+}
+
+/// A tunnel, and the saved host whose tunnel it is.
+pub(crate) struct TerminalGateway {
+    pub tunnel: crate::tunnel::SshTunnelSettings,
+    pub address: String,
+    pub profile_id: String,
+}
+
 /// How the session terminal of a saved host signs in (issue #154): exactly
 /// as the Files panel does, through [`plan_login`], so a VNC or RDP host's
 /// saved Files login (its user, password, key file, agent or saved
 /// credential) opens the terminal too instead of falling back to the agent.
-/// Returns the sign in and the user name to use.
 pub(crate) async fn terminal_sign_in(
     app: &AppHandle,
     window_label: &str,
     ask: &LoginAsk<'_>,
     profile_id: Option<&str>,
-) -> Result<(SshAuth, String), String> {
+) -> Result<TerminalSignIn, String> {
     let asker = super::providers::Asker::Person {
         window_label: window_label.to_string(),
     };
@@ -700,7 +716,19 @@ pub(crate) async fn terminal_sign_in(
                 Some(user) => user,
                 None => local_username()?,
             };
-            Ok((plan.auth, user))
+            let via = route
+                .and_then(|r| r.via)
+                .zip(saved)
+                .map(|(tunnel, host)| TerminalGateway {
+                    tunnel,
+                    address: host.address,
+                    profile_id: host.id,
+                });
+            Ok(TerminalSignIn {
+                auth: plan.auth,
+                username: user,
+                via,
+            })
         }
         Planned::Ask { .. } => Err(TERMINAL_NEEDS_PASSWORD.to_string()),
     }

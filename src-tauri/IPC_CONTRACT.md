@@ -1774,9 +1774,9 @@ matches nothing.
 ```jsonc
 { "status": "ready", "endpoint": "me@box.local:22" }
 { "status": "host-key-prompt", "host": "…", "port": 22,
-  "keyType": "ssh-ed25519", "fingerprint": "SHA256:…" }
+  "keyType": "ssh-ed25519", "fingerprint": "SHA256:…", "gateway": false }
 { "status": "host-key-changed", "host": "…", "port": 22,
-  "expected": "SHA256:…", "actual": "SHA256:…" }
+  "expected": "SHA256:…", "actual": "SHA256:…", "gateway": false }
 ```
 
 Same three-way shape and the same rules as `files_connect`, against the **same**
@@ -1785,6 +1785,11 @@ its tunnel alike. `host-key-prompt` is first contact: show the fingerprint and,
 if the user accepts, call `ssh_connect` again with `acceptHostKey` set to it.
 `host-key-changed` is a **HARD STOP** (PRD/08 §4, PRD/10 §4.3): there is
 deliberately no way to accept it and the UI must offer none.
+
+A saved VNC or RDP host whose tunnel is on and whose SSH server is another
+machine is reached through that server, as `files_connect` does. Then the first
+prompt may be for the gateway's key, with `gateway` true, and the next for the
+machine's own.
 
 ### `ssh://event`
 

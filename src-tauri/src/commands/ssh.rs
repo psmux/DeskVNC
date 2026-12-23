@@ -36,7 +36,8 @@ use ssh_transport::{Error as SshError, SshConfig};
 use std::path::Path;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::commands::files::{terminal_sign_in, AuthKind, FilesState, LoginAsk};
+use crate::commands::files::{terminal_sign_in, AuthKind, FilesState, LoginAsk, TerminalSignIn};
+use crate::tunnel::GatewayOutcome;
 
 /// Per-session terminal traffic. Flat JSON, `sessionId` beside `type`.
 pub const SSH_EVENT: &str = "ssh://event";
@@ -168,13 +169,42 @@ pub enum SshConnectOutcome {
         port: u16,
         key_type: String,
         fingerprint: String,
+        /// The key is the tunnel gateway's, not the machine's own.
+        gateway: bool,
     },
     HostKeyChanged {
         host: String,
         port: u16,
         expected: String,
         actual: String,
+        gateway: bool,
     },
+}
+
+/// The sentence for a terminal that could not reach SSH at all, naming where
+/// it was dialled from. Anything else is the carrier's own sentence.
+fn describe_connect_failure(
+    error: &SshError,
+    host: &str,
+    port: u16,
+    gateway: Option<&str>,
+) -> String {
+    let reason = match error {
+        SshError::Connect { reason, .. } => reason
+            .trim_start_matches(ssh_transport::UNREACHABLE_FROM_GATEWAY)
+            .to_string(),
+        SshError::Timeout => "no answer".to_string(),
+        other => return other.to_string(),
+    };
+    let endpoint = ssh_transport::host_port(host, port);
+    match gateway {
+        Some(gateway) => format!(
+            "The SSH tunnel's server {gateway} could not reach SSH on {endpoint} ({reason}). The terminal needs an SSH server on that computer, and {gateway} has to allow forwarding to it."
+        ),
+        None => format!(
+            "Could not reach SSH on {endpoint} ({reason}). The terminal needs an SSH server on that computer. If it can only be reached through another machine, turn on the host's SSH tunnel."
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -213,7 +243,7 @@ pub async fn ssh_list_wsl_distros(
         key_path: config.key_path.as_deref(),
         password: None,
     };
-    let (auth, username) =
+    let TerminalSignIn { auth, username, .. } =
         terminal_sign_in(&app, window.label(), &ask, config.profile_id.as_deref()).await?;
 
     let cfg = SshConfig {
@@ -278,8 +308,11 @@ pub async fn ssh_connect(
         key_path: config.key_path.as_deref(),
         password: None,
     };
-    let (auth, username) =
-        terminal_sign_in(&app, &window_label, &ask, config.profile_id.as_deref()).await?;
+    let TerminalSignIn {
+        auth,
+        username,
+        via,
+    } = terminal_sign_in(&app, &window_label, &ask, config.profile_id.as_deref()).await?;
 
     let mut options = SshTermOptions::new(SshConfig {
         host: config.host.clone(),
@@ -302,19 +335,72 @@ pub async fn ssh_connect(
     // window that opens and dies immediately.
     options.multiplexer.validate().map_err(|e| e.to_string())?;
 
+    // A host behind its tunnel's gateway is reached through that gateway, as
+    // its Files panel is, on an SSH connection of the terminal's own.
+    let mut gateway_name = None;
+    if let Some(via) = &via {
+        let name = via.tunnel.gateway_host(&via.address);
+        let dialled = crate::tunnel::dial_gateway(
+            &app,
+            &via.tunnel,
+            &via.address,
+            Some(&via.profile_id),
+            config.accept_host_key.as_deref(),
+        )
+        .await
+        .map_err(|e| {
+            format!("Could not sign in to the SSH tunnel's server {name} to open the terminal: {e}")
+        })?;
+        match dialled {
+            GatewayOutcome::Ready(tunnel) => options.via = Some(tunnel),
+            GatewayOutcome::HostKeyPrompt {
+                host,
+                port,
+                key_type,
+                fingerprint,
+            } => {
+                return Ok(SshConnectOutcome::HostKeyPrompt {
+                    host,
+                    port,
+                    key_type,
+                    fingerprint,
+                    gateway: true,
+                })
+            }
+            GatewayOutcome::HostKeyChanged {
+                host,
+                port,
+                expected,
+                actual,
+            } => {
+                return Ok(SshConnectOutcome::HostKeyChanged {
+                    host,
+                    port,
+                    expected,
+                    actual,
+                    gateway: true,
+                })
+            }
+        }
+        gateway_name = Some(name);
+    }
+
     let pins = files.host_key_verifier();
 
     // The host key is verified during the first connect, which happens inside
     // the supervised session. To keep the prompt-then-retry dance the Files
     // panel and the tunnel already use, decide the key here first, with a
     // throwaway carrier connect, and only spawn the session once it passes.
-    match ssh_transport::connect_and_authenticate_with(
-        &options.ssh,
-        Arc::new(pins.clone()),
-        ssh_transport::Keepalive::interactive(),
-    )
-    .await
-    {
+    let keepalive = ssh_transport::Keepalive::interactive();
+    let carrier = match &options.via {
+        Some(gateway) => gateway.connect_through(&options.ssh, Arc::new(pins.clone()), keepalive),
+        None => ssh_transport::connect_and_authenticate_with(
+            &options.ssh,
+            Arc::new(pins.clone()),
+            keepalive,
+        ),
+    };
+    match carrier.await {
         Ok(handle) => {
             // The pin verified; refresh last-seen and drop this carrier.
             // Dropping the handle tears the transport down, which is why
@@ -341,6 +427,7 @@ pub async fn ssh_connect(
                     port,
                     key_type,
                     fingerprint,
+                    gateway: false,
                 });
             }
         }
@@ -357,9 +444,17 @@ pub async fn ssh_connect(
                 port,
                 expected,
                 actual,
+                gateway: false,
             });
         }
-        Err(e) => return Err(e.to_string()),
+        Err(e) => {
+            return Err(describe_connect_failure(
+                &e,
+                &options.ssh.host,
+                options.ssh.port,
+                gateway_name.as_deref(),
+            ))
+        }
     }
 
     let endpoint = options.ssh.endpoint();
@@ -799,11 +894,30 @@ mod tests {
             port: 22,
             key_type: "ssh-ed25519".into(),
             fingerprint: "SHA256:x".into(),
+            gateway: true,
         })
         .unwrap();
         assert_eq!(v["status"], "host-key-prompt");
+        assert_eq!(v["gateway"], true);
         assert_eq!(v["keyType"], "ssh-ed25519");
         assert!(v.get("key_type").is_none(), "snake_case leaked: {v}");
+    }
+
+    /// A bare "connection timed out" left nothing to act on (issue #154).
+    #[test]
+    fn a_terminal_that_cannot_reach_ssh_says_where_from() {
+        let direct = describe_connect_failure(&SshError::Timeout, "192.0.2.50", 22, None);
+        assert!(direct.contains("192.0.2.50:22 (no answer)"), "{direct}");
+        let refused = SshError::Connect {
+            host: "192.0.2.50".into(),
+            port: 22,
+            reason: format!("{}refused", ssh_transport::UNREACHABLE_FROM_GATEWAY),
+        };
+        let via = describe_connect_failure(&refused, "192.0.2.50", 22, Some("gw.example.com"));
+        assert!(
+            via.contains("gw.example.com could not reach SSH on 192.0.2.50:22 (refused)"),
+            "{via}"
+        );
     }
 
     /// The webview sends camelCase keys and may omit everything optional.

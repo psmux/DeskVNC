@@ -373,8 +373,12 @@ async fn run_once(
     let mut fallbacks: std::collections::VecDeque<ssh_transport::SshAuth> =
         options.auth_methods.iter().skip(1).cloned().collect();
     let ssh = loop {
-        let dialing =
-            connect_and_authenticate_with(&cfg, verifier.clone(), Keepalive::interactive());
+        let dialing = match &options.via {
+            Some(gateway) => {
+                gateway.connect_through(&cfg, verifier.clone(), Keepalive::interactive())
+            }
+            None => connect_and_authenticate_with(&cfg, verifier.clone(), Keepalive::interactive()),
+        };
         let outcome = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Error::Cancelled),

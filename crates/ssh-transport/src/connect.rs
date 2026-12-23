@@ -237,8 +237,18 @@ pub fn connect_and_authenticate_over<'a>(
     verifier: Arc<dyn HostKeyVerifier + Send + Sync + 'static>,
     stream: CarrierStream,
 ) -> BoxFuture<'a, Result<SshHandle>> {
+    connect_and_authenticate_over_with(cfg, verifier, stream, Keepalive::sidecar())
+}
+
+/// As [`connect_and_authenticate_over`], with an explicit liveness profile.
+pub(crate) fn connect_and_authenticate_over_with<'a>(
+    cfg: &'a SshConfig,
+    verifier: Arc<dyn HostKeyVerifier + Send + Sync + 'static>,
+    stream: CarrierStream,
+    keepalive: Keepalive,
+) -> BoxFuture<'a, Result<SshHandle>> {
     Box::pin(async move {
-        let mut ssh = connect_only(cfg, verifier, Keepalive::sidecar(), Some(stream)).await?;
+        let mut ssh = connect_only(cfg, verifier, keepalive, Some(stream)).await?;
         authenticate(&mut ssh, cfg).await?;
         Ok(ssh)
     })
