@@ -8,6 +8,7 @@ import {
   offsetForThumb,
   offsetFromPan,
   pageOffset,
+  panForAnchor,
   panFromOffset,
   sameScrollState,
   scrollRange,
@@ -190,5 +191,21 @@ describe("strips beside the picture for the bars (#139)", () => {
       g = gutters({ x: axis(desktop.w * scale, vw), y: axis(desktop.h * scale, vh) }, g, G);
     }
     expect(g).toEqual({ x: true, y: false });
+  });
+});
+
+describe("zooming about a point", () => {
+  it("keeps the point under the fingers where it was", () => {
+    // A 1920 wide desktop fitted in a 3024 wide canvas, pinched at 500.
+    const [viewport, size, at] = [3024, 1920, 500];
+    const before = viewport / size;
+    const next = 2;
+    const pan = panForAnchor(viewport, size, 0, before, next, at);
+    const start = (viewport - size * next) / 2 - pan;
+    expect((at - start) / next).toBeCloseTo(at / before);
+  });
+
+  it("does not pan for a pinch in the middle", () => {
+    expect(panForAnchor(1000, 1000, 0, 1, 2, 500)).toBe(0);
   });
 });

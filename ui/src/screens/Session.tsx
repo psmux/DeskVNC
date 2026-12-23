@@ -36,6 +36,7 @@ import { encodeResolution } from "../lib/rdpDefaults";
 import { ToastShelf } from "../components/primitives";
 import { useToasts } from "../state/ToastContext";
 import { useSettings } from "../state/SettingsContext";
+import { t } from "../i18n";
 import { classNames } from "../lib/util";
 import { emit } from "@tauri-apps/api/event";
 import { EDIT_HOST_EVENT } from "../lib/editHost";
@@ -117,6 +118,8 @@ const delay = (ms: number): Promise<void> =>
 
 /** How long a settings change is left to settle before it is written out. */
 const SETTINGS_WRITE_MS = 400;
+/** How long the zoom readout stays after the last change. */
+const ZOOM_NOTE_MS = 4000;
 
 // ---------------------------------------------------------------- closing
 //
@@ -589,11 +592,11 @@ function SessionView({
         }
         return false;
       },
-      onZoomGesture: (z) => {
+      onZoomGesture: (z, clientX, clientY) => {
+        renderer.zoomAt(z, clientX, clientY);
         setScalingModeState("custom");
-        setZoomState(z);
-        renderer.setScalingMode("custom");
-        renderer.setZoom(z);
+        // What the renderer settled on, which is held to 25% to 400%.
+        setZoomState(renderer.getZoom());
       },
     });
     inputRef.current = input;
@@ -1889,6 +1892,28 @@ function SessionView({
     sessionRef.current.setQuality(q);
   }, []);
 
+  /** The fitted mode to go back to from a custom zoom. */
+  const fittedModeRef = useRef<ScalingMode>("aspect-fit");
+  if (scalingMode !== "custom" && scalingMode !== "actual") fittedModeRef.current = scalingMode;
+
+  /**
+   * The zoom readout, with its way back to a fitted view. Up for a few
+   * seconds after each change, and on connecting to a computer that was left
+   * zoomed: a pinch is easy to make by accident, and the toolbar and menu
+   * that undo it may both be out of sight (#158).
+   */
+  const [zoomNote, setZoomNote] = useState(false);
+  const connected = session.state.state === "connected";
+  useEffect(() => {
+    if (scalingMode !== "custom" || !connected) {
+      setZoomNote(false);
+      return;
+    }
+    setZoomNote(true);
+    const timer = window.setTimeout(() => setZoomNote(false), ZOOM_NOTE_MS);
+    return () => window.clearTimeout(timer);
+  }, [scalingMode, zoom, connected]);
+
   /** Step the zoom, for the menu, which has no slider to drag. */
   const zoomBy = useCallback((factor: number): void => {
     setScalingModeState("custom");
@@ -2315,6 +2340,22 @@ function SessionView({
           >
             {session.boundaryInputTrouble}
           </div>
+        </div>
+      ) : null}
+
+      {zoomNote ? (
+        <div className="fade-in absolute right-4 bottom-4 z-20 flex items-center gap-2 rounded-md border border-subtle bg-raised py-1 pr-1 pl-3 text-xs text-secondary shadow-lg">
+          <span className="tabular-nums">{Math.round(zoom * 100)}%</span>
+          <button
+            type="button"
+            // The keyboard stays with the remote desktop.
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setScalingModeState(fittedModeRef.current)}
+            className="rounded-sm px-2 py-1 text-primary hover:bg-strong/25"
+          >
+            {t("Fit to window")}
+          </button>
         </div>
       ) : null}
 

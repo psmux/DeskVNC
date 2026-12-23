@@ -39,8 +39,11 @@ export interface SessionInputOptions {
   releaseAllKeys: () => void;
   /** Return true to swallow the event locally (app hotkeys). */
   onAppHotkey: (e: KeyboardEvent) => boolean;
-  /** Ctrl/Cmd+wheel zoom gesture; receives the proposed zoom factor. */
-  onZoomGesture?: (zoom: number) => void;
+  /**
+   * Pinch or Ctrl/Cmd+wheel. Receives the proposed zoom and the point it
+   * happened at, in client pixels, which is what should stay put under it.
+   */
+  onZoomGesture?: (zoom: number, clientX: number, clientY: number) => void;
   /**
    * Awaited before a forwarded paste chord is sent, so the remote pastes the
    * CURRENT local clipboard rather than whatever it last heard about. See
@@ -50,6 +53,11 @@ export interface SessionInputOptions {
 }
 
 const WHEEL_STEP = 40; // px of deltaY per click when deltaMode is pixels
+/**
+ * The most one event may zoom by, and so what one notch of a mouse wheel
+ * does: a notch reports 100 px or more, far past this.
+ */
+const MAX_ZOOM_PER_EVENT = 1.1;
 const MAX_WHEEL_CLICKS_PER_EVENT = 10; // cap a single momentum-scroll flick
 
 /**
@@ -232,13 +240,26 @@ export function encodeTerminalResize(cols: number, rows: number): Uint8Array {
   return out;
 }
 
+/**
+ * How much one Ctrl/Cmd+wheel event zooms by.
+ *
+ * A trackpad pinch arrives as a stream of these, many a second, each saying
+ * how far the fingers moved: WKWebView and Chromium both report 1 px for 1%.
+ * Taking a fixed 10% step per event instead ran the view to one end of its
+ * range within a fraction of a second, however gently it was pinched (#158).
+ */
+export function zoomFactor(deltaY: number, deltaMode: number): number {
+  const px = deltaMode === 0 ? deltaY : deltaY * WHEEL_STEP;
+  return Math.min(MAX_ZOOM_PER_EVENT, Math.max(1 / MAX_ZOOM_PER_EVENT, Math.exp(-px / 100)));
+}
+
 export class SessionInput {
   private canvas: HTMLCanvasElement;
   private renderer: WebGLRenderer;
   private send: SendInput;
   private releaseAll: () => void;
   private onAppHotkey: (e: KeyboardEvent) => boolean;
-  private onZoomGesture?: (zoom: number) => void;
+  private onZoomGesture?: (zoom: number, clientX: number, clientY: number) => void;
   private onForwardedPaste?: () => Promise<unknown>;
 
   /** Packets parked behind an in-flight paste sync; null = nothing pending. */
@@ -955,12 +976,15 @@ export class SessionInput {
     // turns into scroll events the remote would act on.
     if (e.ctrlKey || e.metaKey) {
       if (this.zoomLocked) return;
-      const z = this.renderer.getZoom() * (e.deltaY < 0 ? 1.1 : 0.9);
+      // Horizontal movement in the gesture is not a zoom.
+      if (e.deltaY === 0) return;
+      // From the scale on screen, not the last custom zoom: out of a fitted
+      // view the first event used to jump to 100% before zooming at all.
+      const z = this.renderer.currentScale() * zoomFactor(e.deltaY, e.deltaMode);
       if (this.onZoomGesture) {
-        this.onZoomGesture(z);
+        this.onZoomGesture(z, e.clientX, e.clientY);
       } else {
-        this.renderer.setScalingMode("custom");
-        this.renderer.setZoom(z);
+        this.renderer.zoomAt(z, e.clientX, e.clientY);
       }
       return;
     }

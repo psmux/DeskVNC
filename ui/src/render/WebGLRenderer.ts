@@ -27,6 +27,7 @@ import {
 import { traceMark } from "./trace";
 import {
   offsetFromPan,
+  panForAnchor,
   panFromOffset,
   sameScrollState,
   type ScrollState,
@@ -1402,6 +1403,30 @@ export class WebGLRenderer {
 
   setZoom(zoom: number): void {
     this.zoom = Math.min(4, Math.max(0.25, zoom));
+    // A smaller picture has less room to pan, and a pan left over from the
+    // bigger one would hold it off centre.
+    if (this.mode === "custom") this.clampPan();
+    this.markDirty();
+  }
+
+  /** The scale the desktop is drawn at now, whichever mode decided it. */
+  currentScale(): number {
+    const t = this.contentTransform();
+    return Math.min(t.scaleX, t.scaleY);
+  }
+
+  /** Go to a custom zoom, keeping what is under this client point under it. */
+  zoomAt(zoom: number, clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const dx = ((clientX - rect.left) * this.canvas.width) / Math.max(1, rect.width);
+    const dy = ((clientY - rect.top) * this.canvas.height) / Math.max(1, rect.height);
+    const before = this.contentTransform();
+    this.mode = "custom";
+    this.zoom = Math.min(4, Math.max(0.25, zoom));
+    const v = this.viewRect();
+    this.panX = panForAnchor(this.canvas.width, v.w, before.x, before.scaleX, this.zoom, dx);
+    this.panY = panForAnchor(this.canvas.height, v.h, before.y, before.scaleY, this.zoom, dy);
+    this.clampPan();
     this.markDirty();
   }
 

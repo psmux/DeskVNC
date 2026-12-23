@@ -6,7 +6,7 @@
  * rather than that a method was called.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { encodeTerminalInput, encodeTerminalResize, SessionInput } from "./input";
+import { encodeTerminalInput, encodeTerminalResize, SessionInput, zoomFactor } from "./input";
 import type { WebGLRenderer } from "./WebGLRenderer";
 
 const KIND_POINTER = 0;
@@ -53,14 +53,14 @@ function setup() {
   const renderer = {
     cssPointToFramebuffer: (x: number, y: number) => ({ x: Math.round(x), y: Math.round(y) }),
     setCursorPosition: () => {},
-    getZoom: () => 1,
-    setZoom: () => {},
-    setScalingMode: () => {},
+    currentScale: () => scale.now,
     panRoom: () => panRoom,
     panBy: (dx: number, dy: number) => panned.push([dx, dy]),
   } as unknown as WebGLRenderer;
 
   const zoomed: number[] = [];
+  // What the desktop is drawn at when a pinch starts.
+  const scale = { now: 1 };
   const panned: [number, number][] = [];
   // Room to scroll in every direction unless a test says otherwise.
   const panRoom = { left: 500, right: 500, up: 500, down: 500 };
@@ -74,10 +74,13 @@ function setup() {
     },
     releaseAllKeys: () => {},
     onAppHotkey: () => false,
-    onZoomGesture: (z) => zoomed.push(z),
+    onZoomGesture: (z) => {
+      zoomed.push(z);
+      scale.now = z;
+    },
   });
   input.attach();
-  return { canvas, input, sent, keys, zoomed, panned, panRoom };
+  return { canvas, input, sent, keys, zoomed, scale, panned, panRoom };
 }
 
 describe("terminal input/resize encoding", () => {
@@ -202,6 +205,34 @@ describe("pinch to zoom", () => {
     );
     expect(zoomed.length).toBe(1);
     expect(pointers(sent)).toEqual([]);
+  });
+
+  const pinch = (canvas: HTMLCanvasElement, deltaY: number): void => {
+    canvas.dispatchEvent(new WheelEvent("wheel", { deltaY, ctrlKey: true, bubbles: true }));
+  };
+
+  it("zooms by as much as the fingers moved, not by a step per event", () => {
+    // The deltas WKWebView sends for a slow pinch: 100 times the
+    // magnification macOS reports, so half a percent an event (#158).
+    const { canvas, zoomed } = setup();
+    for (let i = 0; i < 20; i++) pinch(canvas, -0.5);
+    expect(zoomed[0]).toBeCloseTo(1.005, 3);
+    expect(zoomed.at(-1)).toBeCloseTo(1.105, 2);
+    for (let i = 0; i < 20; i++) pinch(canvas, 0.5);
+    expect(zoomed.at(-1)).toBeCloseTo(1, 6);
+  });
+
+  it("starts from the scale on screen", () => {
+    const { canvas, zoomed, scale } = setup();
+    scale.now = 1.57;
+    pinch(canvas, 1);
+    expect(zoomed[0]).toBeCloseTo(1.554, 3);
+  });
+
+  it("keeps a mouse wheel notch at ten percent, in pixels or in lines", () => {
+    expect(zoomFactor(-120, 0)).toBeCloseTo(1.1);
+    expect(zoomFactor(100, 0)).toBeCloseTo(1 / 1.1);
+    expect(zoomFactor(-3, 1)).toBeCloseTo(1.1);
   });
 
   it("does nothing at all once zoom is locked", () => {
