@@ -25,9 +25,15 @@ use russh::client::Msg;
 use russh::ChannelStream;
 
 use crate::config::{host_port, SshConfig};
-use crate::connect::{connect_and_authenticate, BoxFuture, ClientHandler};
+use crate::connect::{
+    connect_and_authenticate, connect_and_authenticate_over_with, BoxFuture, ClientHandler,
+    Keepalive, SshHandle,
+};
 use crate::error::{Error, Result};
 use crate::hostkey::HostKeyVerifier;
+
+/// What a refused channel's reason starts with, before the server's own words.
+pub const UNREACHABLE_FROM_GATEWAY: &str = "the ssh tunnel's server could not reach it: ";
 
 /// The stream a tunnelled VNC connection runs over.
 pub type TunnelStream = ChannelStream<Msg>;
@@ -115,6 +121,21 @@ impl SshTunnel {
         Ok(stream)
     }
 
+    /// Sign in to `cfg.host` through this gateway: an SSH connection of its
+    /// own, carried in a channel the gateway opens. The host key decided is
+    /// the far machine's, under its own address and port.
+    pub fn connect_through<'a>(
+        &'a self,
+        cfg: &'a SshConfig,
+        verifier: Arc<dyn HostKeyVerifier + Send + Sync + 'static>,
+        keepalive: Keepalive,
+    ) -> BoxFuture<'a, Result<SshHandle>> {
+        Box::pin(async move {
+            let stream = self.open_stream(&cfg.host, cfg.port).await?;
+            connect_and_authenticate_over_with(cfg, verifier, Box::new(stream), keepalive).await
+        })
+    }
+
     /// Close the SSH connection. Channels already handed out die with it.
     pub async fn close(&self) {
         if let Some(ssh) = self.ssh.lock().await.take() {
@@ -152,7 +173,7 @@ fn open_channel<'a>(
             Ok(Err(e)) => Err(Error::Connect {
                 host: target_host.to_string(),
                 port: target_port,
-                reason: format!("the ssh server could not reach the VNC endpoint: {e}"),
+                reason: format!("{UNREACHABLE_FROM_GATEWAY}{e}"),
             }),
         }
     })

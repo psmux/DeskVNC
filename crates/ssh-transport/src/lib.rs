@@ -75,4 +75,4 @@ pub use error::{Error, Result};
 pub use hostkey::{HostKeyDecision, HostKeyPin, HostKeyStore, HostKeyVerifier};
 pub use ppk::{is_ppk, PpkError};
 pub use probe::probe_ssh;
-pub use tunnel::{SshTunnel, TunnelStream};
+pub use tunnel::{SshTunnel, TunnelStream, UNREACHABLE_FROM_GATEWAY};
