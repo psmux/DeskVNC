@@ -237,6 +237,11 @@ pub fn legacy(is_app: impl Fn(&Path) -> bool, roles: &[&str]) -> Vec<Found> {
     sys.processes()
         .iter()
         .filter(|(pid, _)| **pid != me)
+        // Linux lists each thread beside the processes, under an ID of its
+        // own and with its process's program. Counted as a copy, this
+        // process's own threads looked like an older one, and ending one
+        // ended the app some 15 seconds after it started.
+        .filter(|(_, p)| p.thread_kind().is_none())
         .filter_map(|(pid, p)| {
             let exe = p.exe()?;
             let cmd: Vec<String> = p
@@ -269,6 +274,7 @@ fn processes() -> Option<sysinfo::System> {
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing()
+            .without_tasks()
             .with_user(UpdateKind::OnlyIfNotSet)
             .with_exe(UpdateKind::OnlyIfNotSet)
             .with_cmd(UpdateKind::OnlyIfNotSet),
@@ -419,6 +425,30 @@ pub fn wait_for(most: Duration, mut done: impl FnMut() -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_process_own_threads_are_not_another_copy() {
+        let me = std::env::current_exe().unwrap();
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        let found = legacy(|exe| exe == me, &[]);
+        drop(stop);
+        thread.join().unwrap();
+        // Another run of these tests may be going on beside this one, so
+        // only this process's threads are looked for.
+        #[cfg(target_os = "linux")]
+        for copy in &found {
+            assert!(
+                !Path::new(&format!("/proc/self/task/{}", copy.pid)).exists(),
+                "thread {} was taken for another copy",
+                copy.pid
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = found;
+    }
 
     fn copy(version: &str, exe: &str) -> Copy {
         Copy {
