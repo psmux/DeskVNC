@@ -10,7 +10,7 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
-## [0.37.10] (2026-12-24)
+## [0.37.10] (2026-12-26)
 
 ### Added
 
