@@ -1470,121 +1470,6 @@ pub mod mppc {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::uncompressed::dst_len;
-    use crate::{planar as planar_dec, rle};
-    use remote_pixel::{DstView, OutFormat, RowOrder};
-
-    /// Desktop-like content: flat panes, a gradient and text-like detail. The
-    /// same mix as `crates/vnc-core/benches/decode.rs:47`, because a codec is
-    /// only as fast, and only as well exercised, as its content lets it be.
-    pub(crate) fn synth_plane(w: usize, h: usize, seed: u8) -> Vec<u8> {
-        let mut out = vec![0u8; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                let pane = (x / 37 + y / 23) % 3;
-                out[y * w + x] = match pane {
-                    0 => {
-                        if (y % 18) < 9 && ((x * 7 + y * 13) % 23) < 6 {
-                            24
-                        } else {
-                            246
-                        }
-                    }
-                    1 => 32u8.wrapping_add(seed),
-                    _ => (90 + (x * 60 / w.max(1))) as u8,
-                };
-            }
-        }
-        out
-    }
-
-    fn wire_image(bits_per_pixel: u8, w: usize, h: usize) -> Vec<u8> {
-        let bpp = wire_bpp(bits_per_pixel);
-        let planes: Vec<Vec<u8>> = (0..bpp).map(|i| synth_plane(w, h, i as u8 * 40)).collect();
-        let mut out = vec![0u8; w * h * bpp];
-        for i in 0..w * h {
-            for (c, plane) in planes.iter().enumerate() {
-                out[i * bpp + c] = plane[i];
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn interleaved_round_trips_at_every_colour_depth() {
-        for bits in [8u8, 15, 16, 24] {
-            let (w, h) = (61usize, 37usize);
-            let wire = wire_image(bits, w, h);
-            let encoded = interleaved(bits, &wire, w, h);
-            let mut got = vec![0u8; wire.len()];
-            rle::decode_bpp(bits, &encoded, &mut got, w as u16, h as u16).unwrap();
-            assert_eq!(got, wire, "{bits} bpp round trip");
-            assert!(
-                encoded.len() < wire.len(),
-                "{bits} bpp should compress this content"
-            );
-        }
-    }
-
-    #[test]
-    fn planar_round_trips_raw_and_rle() {
-        let (w, h) = (61usize, 37usize);
-        let r = synth_plane(w, h, 0);
-        let g = synth_plane(w, h, 40);
-        let b = synth_plane(w, h, 80);
-        let a = synth_plane(w, h, 120);
-
-        for rle_on in [false, true] {
-            for planes in [
-                vec![&r[..], &g[..], &b[..]],
-                vec![&a[..], &r[..], &g[..], &b[..]],
-            ] {
-                let has_alpha = planes.len() == 4;
-                let encoded = planar(&planes, w, h, rle_on);
-                let mut out = vec![0u8; dst_len(w as u16, h as u16)];
-                {
-                    let mut v = DstView::packed(
-                        &mut out,
-                        w as u16,
-                        h as u16,
-                        OutFormat::Rgba,
-                        RowOrder::TopDown,
-                    )
-                    .unwrap();
-                    planar_dec::decode(
-                        &encoded,
-                        true,
-                        &mut planar_dec::PlanarScratch::new(),
-                        &mut v,
-                    )
-                    .unwrap();
-                }
-                for i in 0..w * h {
-                    let want = [r[i], g[i], b[i], if has_alpha { a[i] } else { 0xFF }];
-                    assert_eq!(&out[i * 4..i * 4 + 4], &want, "pixel {i}, rle {rle_on}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn planar_rle_actually_compresses() {
-        let (w, h) = (256usize, 128usize);
-        let p = synth_plane(w, h, 0);
-        let raw = planar(&[&p, &p, &p], w, h, false);
-        let packed = planar(&[&p, &p, &p], w, h, true);
-        assert!(
-            packed.len() * 2 < raw.len(),
-            "rle {} vs raw {}",
-            packed.len(),
-            raw.len()
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Progressive RemoteFX (MS-RDPEGFX 2.2.4.2)
 // ---------------------------------------------------------------------------
@@ -1912,5 +1797,120 @@ pub mod progressive {
             at += len.max(6);
         }
         panic!("no region in this message");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::uncompressed::dst_len;
+    use crate::{planar as planar_dec, rle};
+    use remote_pixel::{DstView, OutFormat, RowOrder};
+
+    /// Desktop-like content: flat panes, a gradient and text-like detail. The
+    /// same mix as `crates/vnc-core/benches/decode.rs:47`, because a codec is
+    /// only as fast, and only as well exercised, as its content lets it be.
+    pub(crate) fn synth_plane(w: usize, h: usize, seed: u8) -> Vec<u8> {
+        let mut out = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let pane = (x / 37 + y / 23) % 3;
+                out[y * w + x] = match pane {
+                    0 => {
+                        if (y % 18) < 9 && ((x * 7 + y * 13) % 23) < 6 {
+                            24
+                        } else {
+                            246
+                        }
+                    }
+                    1 => 32u8.wrapping_add(seed),
+                    _ => (90 + (x * 60 / w.max(1))) as u8,
+                };
+            }
+        }
+        out
+    }
+
+    fn wire_image(bits_per_pixel: u8, w: usize, h: usize) -> Vec<u8> {
+        let bpp = wire_bpp(bits_per_pixel);
+        let planes: Vec<Vec<u8>> = (0..bpp).map(|i| synth_plane(w, h, i as u8 * 40)).collect();
+        let mut out = vec![0u8; w * h * bpp];
+        for i in 0..w * h {
+            for (c, plane) in planes.iter().enumerate() {
+                out[i * bpp + c] = plane[i];
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn interleaved_round_trips_at_every_colour_depth() {
+        for bits in [8u8, 15, 16, 24] {
+            let (w, h) = (61usize, 37usize);
+            let wire = wire_image(bits, w, h);
+            let encoded = interleaved(bits, &wire, w, h);
+            let mut got = vec![0u8; wire.len()];
+            rle::decode_bpp(bits, &encoded, &mut got, w as u16, h as u16).unwrap();
+            assert_eq!(got, wire, "{bits} bpp round trip");
+            assert!(
+                encoded.len() < wire.len(),
+                "{bits} bpp should compress this content"
+            );
+        }
+    }
+
+    #[test]
+    fn planar_round_trips_raw_and_rle() {
+        let (w, h) = (61usize, 37usize);
+        let r = synth_plane(w, h, 0);
+        let g = synth_plane(w, h, 40);
+        let b = synth_plane(w, h, 80);
+        let a = synth_plane(w, h, 120);
+
+        for rle_on in [false, true] {
+            for planes in [
+                vec![&r[..], &g[..], &b[..]],
+                vec![&a[..], &r[..], &g[..], &b[..]],
+            ] {
+                let has_alpha = planes.len() == 4;
+                let encoded = planar(&planes, w, h, rle_on);
+                let mut out = vec![0u8; dst_len(w as u16, h as u16)];
+                {
+                    let mut v = DstView::packed(
+                        &mut out,
+                        w as u16,
+                        h as u16,
+                        OutFormat::Rgba,
+                        RowOrder::TopDown,
+                    )
+                    .unwrap();
+                    planar_dec::decode(
+                        &encoded,
+                        true,
+                        &mut planar_dec::PlanarScratch::new(),
+                        &mut v,
+                    )
+                    .unwrap();
+                }
+                for i in 0..w * h {
+                    let want = [r[i], g[i], b[i], if has_alpha { a[i] } else { 0xFF }];
+                    assert_eq!(&out[i * 4..i * 4 + 4], &want, "pixel {i}, rle {rle_on}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn planar_rle_actually_compresses() {
+        let (w, h) = (256usize, 128usize);
+        let p = synth_plane(w, h, 0);
+        let raw = planar(&[&p, &p, &p], w, h, false);
+        let packed = planar(&[&p, &p, &p], w, h, true);
+        assert!(
+            packed.len() * 2 < raw.len(),
+            "rle {} vs raw {}",
+            packed.len(),
+            raw.len()
+        );
     }
 }
