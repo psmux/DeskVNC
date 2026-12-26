@@ -263,25 +263,6 @@ impl Permission {
     }
 }
 
-#[cfg(test)]
-mod summary_tests {
-    use super::*;
-
-    #[test]
-    fn a_summary_names_each_thing_allowed() {
-        assert_eq!(Permissions::none().summary(), "View only");
-        let mut p = Permissions::none();
-        p.control = true;
-        p.sound = true;
-        assert_eq!(p.summary(), "View, control, sound");
-        assert!(
-            !Permissions::select_all()
-                .summary()
-                .contains("system account")
-        );
-    }
-}
-
 /// What a helper gets for one connection, from what it was granted, what it
 /// said it can do, where the connection is served and who may run commands
 /// as the system account.
@@ -553,5 +534,24 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
         assert_eq!(SystemTools::load(&path), file);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn a_summary_names_each_thing_allowed() {
+        assert_eq!(Permissions::none().summary(), "View only");
+        let mut p = Permissions::none();
+        p.control = true;
+        p.sound = true;
+        assert_eq!(p.summary(), "View, control, sound");
+        assert!(
+            !Permissions::select_all()
+                .summary()
+                .contains("system account")
+        );
     }
 }

@@ -812,113 +812,6 @@ impl ReconnectPolicy {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The webview parses this blob, so its shape is a contract and not an
-    /// implementation detail. `ui/src/lib/rdp.ts` carries the matching reader,
-    /// and a change here without a change there is a setting that silently
-    /// reverts to its default the next time a profile is opened.
-    #[test]
-    fn the_resolution_serialises_the_way_the_webview_reads_it() {
-        let json = |r: RdpResolution| serde_json::to_string(&r).expect("serialises");
-        assert_eq!(
-            json(RdpResolution::FollowWindow),
-            r#"{"mode":"follow-window"}"#
-        );
-        assert_eq!(
-            json(RdpResolution::WindowAtConnect),
-            r#"{"mode":"window-at-connect"}"#
-        );
-        assert_eq!(
-            json(RdpResolution::Fixed {
-                width: 1920,
-                height: 1080
-            }),
-            r#"{"mode":"fixed","width":1920,"height":1080}"#
-        );
-
-        // And back, because the webview writes it too.
-        let back: RdpResolution =
-            serde_json::from_str(r#"{"mode":"fixed","width":2560,"height":1440}"#).expect("parses");
-        assert_eq!(
-            back,
-            RdpResolution::Fixed {
-                width: 2560,
-                height: 1440
-            }
-        );
-    }
-
-    /// Only one of the three tracks the window, and it is the default: a
-    /// resized window that keeps a desktop of the old size looked broken
-    /// (issue #60).
-    #[test]
-    fn only_follow_window_tracks_the_window() {
-        assert!(RdpResolution::FollowWindow.follows_window());
-        assert!(!RdpResolution::WindowAtConnect.follows_window());
-        assert!(!RdpResolution::Fixed {
-            width: 1920,
-            height: 1080
-        }
-        .follows_window());
-        assert!(RdpResolution::default().follows_window());
-    }
-
-    /// A window that has not been laid out reports zero, and a desktop no
-    /// pixels wide must never reach the wire.
-    #[test]
-    fn a_zero_sized_window_is_treated_as_nothing_measured() {
-        let m = RdpResolution::WindowAtConnect;
-        assert_eq!(m.size(Some((1712, 1067))), Some((1712, 1067)));
-        assert_eq!(m.size(Some((0, 1067))), None);
-        assert_eq!(m.size(Some((1712, 0))), None);
-        assert_eq!(m.size(None), None);
-        // A fixed size does not consult the window at all.
-        let f = RdpResolution::Fixed {
-            width: 1920,
-            height: 1080,
-        };
-        assert_eq!(f.size(None), Some((1920, 1080)));
-    }
-
-    /// A Retina screen reports two, which is 200 percent; nonsense is not a
-    /// scale and leaves the profile's own figure in charge.
-    #[test]
-    fn a_pixel_ratio_becomes_a_scale_percentage() {
-        assert_eq!(RdpOptions::scale_for_pixel_ratio(2.0), Some(200));
-        assert_eq!(RdpOptions::scale_for_pixel_ratio(1.0), Some(100));
-        assert_eq!(RdpOptions::scale_for_pixel_ratio(1.25), Some(125));
-        assert_eq!(RdpOptions::scale_for_pixel_ratio(1.749_999), Some(175));
-        assert_eq!(RdpOptions::scale_for_pixel_ratio(0.0), None);
-        assert_eq!(RdpOptions::scale_for_pixel_ratio(-2.0), None);
-        assert_eq!(RdpOptions::scale_for_pixel_ratio(f64::NAN), None);
-        assert_eq!(RdpOptions::scale_for_pixel_ratio(f64::INFINITY), None);
-    }
-
-    /// A profile stored before the switch existed has it on, which is what
-    /// fixes the hosts people already have. Its `desktopScaleFactor` of 100
-    /// was the only value any build could write.
-    #[test]
-    fn an_old_profile_matches_the_local_scale() {
-        let old: RdpOptions = serde_json::from_str(
-            r#"{"desktopScaleFactor":100,"resolution":{"mode":"window-at-connect"}}"#,
-        )
-        .expect("parses");
-        assert!(old.match_local_scale);
-        assert_eq!(old.desktop_scale_factor, 100);
-        // The stored resolution is a choice and is kept.
-        assert_eq!(old.resolution, RdpResolution::WindowAtConnect);
-        // The measured scale is never written into the profile.
-        let mut measured = old.clone();
-        measured.local_scale = Some(200);
-        let json = serde_json::to_string(&measured).expect("serialises");
-        assert!(!json.contains("localScale"), "{json}");
-        assert!(json.contains(r#""matchLocalScale":true"#), "{json}");
-    }
-}
-
 // ---------------------------------------------------------------------------
 // SSH
 // ---------------------------------------------------------------------------
@@ -1073,5 +966,112 @@ impl SshOptions {
     /// harmless, which is the right direction to be wrong in.
     pub fn clamped(&self) -> (u16, u16) {
         (self.cols.clamp(1, 10_000), self.rows.clamp(1, 10_000))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The webview parses this blob, so its shape is a contract and not an
+    /// implementation detail. `ui/src/lib/rdp.ts` carries the matching reader,
+    /// and a change here without a change there is a setting that silently
+    /// reverts to its default the next time a profile is opened.
+    #[test]
+    fn the_resolution_serialises_the_way_the_webview_reads_it() {
+        let json = |r: RdpResolution| serde_json::to_string(&r).expect("serialises");
+        assert_eq!(
+            json(RdpResolution::FollowWindow),
+            r#"{"mode":"follow-window"}"#
+        );
+        assert_eq!(
+            json(RdpResolution::WindowAtConnect),
+            r#"{"mode":"window-at-connect"}"#
+        );
+        assert_eq!(
+            json(RdpResolution::Fixed {
+                width: 1920,
+                height: 1080
+            }),
+            r#"{"mode":"fixed","width":1920,"height":1080}"#
+        );
+
+        // And back, because the webview writes it too.
+        let back: RdpResolution =
+            serde_json::from_str(r#"{"mode":"fixed","width":2560,"height":1440}"#).expect("parses");
+        assert_eq!(
+            back,
+            RdpResolution::Fixed {
+                width: 2560,
+                height: 1440
+            }
+        );
+    }
+
+    /// Only one of the three tracks the window, and it is the default: a
+    /// resized window that keeps a desktop of the old size looked broken
+    /// (issue #60).
+    #[test]
+    fn only_follow_window_tracks_the_window() {
+        assert!(RdpResolution::FollowWindow.follows_window());
+        assert!(!RdpResolution::WindowAtConnect.follows_window());
+        assert!(!RdpResolution::Fixed {
+            width: 1920,
+            height: 1080
+        }
+        .follows_window());
+        assert!(RdpResolution::default().follows_window());
+    }
+
+    /// A window that has not been laid out reports zero, and a desktop no
+    /// pixels wide must never reach the wire.
+    #[test]
+    fn a_zero_sized_window_is_treated_as_nothing_measured() {
+        let m = RdpResolution::WindowAtConnect;
+        assert_eq!(m.size(Some((1712, 1067))), Some((1712, 1067)));
+        assert_eq!(m.size(Some((0, 1067))), None);
+        assert_eq!(m.size(Some((1712, 0))), None);
+        assert_eq!(m.size(None), None);
+        // A fixed size does not consult the window at all.
+        let f = RdpResolution::Fixed {
+            width: 1920,
+            height: 1080,
+        };
+        assert_eq!(f.size(None), Some((1920, 1080)));
+    }
+
+    /// A Retina screen reports two, which is 200 percent; nonsense is not a
+    /// scale and leaves the profile's own figure in charge.
+    #[test]
+    fn a_pixel_ratio_becomes_a_scale_percentage() {
+        assert_eq!(RdpOptions::scale_for_pixel_ratio(2.0), Some(200));
+        assert_eq!(RdpOptions::scale_for_pixel_ratio(1.0), Some(100));
+        assert_eq!(RdpOptions::scale_for_pixel_ratio(1.25), Some(125));
+        assert_eq!(RdpOptions::scale_for_pixel_ratio(1.749_999), Some(175));
+        assert_eq!(RdpOptions::scale_for_pixel_ratio(0.0), None);
+        assert_eq!(RdpOptions::scale_for_pixel_ratio(-2.0), None);
+        assert_eq!(RdpOptions::scale_for_pixel_ratio(f64::NAN), None);
+        assert_eq!(RdpOptions::scale_for_pixel_ratio(f64::INFINITY), None);
+    }
+
+    /// A profile stored before the switch existed has it on, which is what
+    /// fixes the hosts people already have. Its `desktopScaleFactor` of 100
+    /// was the only value any build could write.
+    #[test]
+    fn an_old_profile_matches_the_local_scale() {
+        let old: RdpOptions = serde_json::from_str(
+            r#"{"desktopScaleFactor":100,"resolution":{"mode":"window-at-connect"}}"#,
+        )
+        .expect("parses");
+        assert!(old.match_local_scale);
+        assert_eq!(old.desktop_scale_factor, 100);
+        // The stored resolution is a choice and is kept.
+        assert_eq!(old.resolution, RdpResolution::WindowAtConnect);
+        // The measured scale is never written into the profile.
+        let mut measured = old.clone();
+        measured.local_scale = Some(200);
+        let json = serde_json::to_string(&measured).expect("serialises");
+        assert!(!json.contains("localScale"), "{json}");
+        assert!(json.contains(r#""matchLocalScale":true"#), "{json}");
     }
 }

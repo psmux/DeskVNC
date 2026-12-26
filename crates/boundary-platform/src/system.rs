@@ -662,72 +662,6 @@ pub(crate) fn remote_session() -> bool {
     unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn record(level: u32, user: &str, flags: i32) -> WTSINFOEXW {
-        // SAFETY: WTSINFOEXW is plain data; all zero bits is a valid value.
-        let mut info: WTSINFOEXW = unsafe { std::mem::zeroed() };
-        info.Level = level;
-        // SAFETY: writing the level 1 arm of a zeroed union.
-        let one = unsafe { &mut info.Data.WTSInfoExLevel1 };
-        for (dst, src) in one.UserName.iter_mut().zip(user.encode_utf16()) {
-            *dst = src;
-        }
-        one.SessionFlags = flags;
-        info
-    }
-
-    fn read(info: &WTSINFOEXW, bytes: usize) -> Option<(bool, bool)> {
-        // SAFETY: `bytes` never exceeds the record's size in these tests.
-        unsafe { session_state((info as *const WTSINFOEXW).cast(), bytes) }
-    }
-
-    #[test]
-    fn reads_a_signed_in_locked_session() {
-        let info = record(1, "alice", 0);
-        assert_eq!(read(&info, size_of::<WTSINFOEXW>()), Some((true, true)));
-    }
-
-    #[test]
-    fn reads_the_sign_in_screen() {
-        let info = record(1, "", 1);
-        assert_eq!(read(&info, size_of::<WTSINFOEXW>()), Some((false, false)));
-    }
-
-    #[test]
-    fn refuses_a_short_answer() {
-        let info = record(1, "alice", 0);
-        assert_eq!(read(&info, size_of::<WTSINFOEXW>() - 1), None);
-        assert_eq!(read(&info, 0), None);
-    }
-
-    #[test]
-    fn refuses_a_level_it_does_not_know() {
-        let info = record(2, "alice", 0);
-        assert_eq!(read(&info, size_of::<WTSINFOEXW>()), None);
-    }
-
-    #[test]
-    fn reads_from_an_unaligned_buffer() {
-        let info = record(1, "bob", 0);
-        let size = size_of::<WTSINFOEXW>();
-        let mut bytes = vec![0u8; size + 1];
-        // SAFETY: copying the record's bytes into a buffer one longer.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                (&info as *const WTSINFOEXW).cast::<u8>(),
-                bytes.as_mut_ptr().add(1),
-                size,
-            );
-        }
-        // SAFETY: `size` bytes from offset 1 are inside the vector.
-        let got = unsafe { session_state(bytes.as_ptr().add(1), size) };
-        assert_eq!(got, Some((true, true)));
-    }
-}
-
 /// A token handle, closed when dropped. Usable from any thread.
 struct OwnedToken(HANDLE);
 // SAFETY: a token handle may be used and closed from any thread.
@@ -1106,5 +1040,71 @@ mod person_tests {
             back.iter()
                 .any(|(n, v)| n == "USERPROFILE" && v == r"C:\Users\someone")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(level: u32, user: &str, flags: i32) -> WTSINFOEXW {
+        // SAFETY: WTSINFOEXW is plain data; all zero bits is a valid value.
+        let mut info: WTSINFOEXW = unsafe { std::mem::zeroed() };
+        info.Level = level;
+        // SAFETY: writing the level 1 arm of a zeroed union.
+        let one = unsafe { &mut info.Data.WTSInfoExLevel1 };
+        for (dst, src) in one.UserName.iter_mut().zip(user.encode_utf16()) {
+            *dst = src;
+        }
+        one.SessionFlags = flags;
+        info
+    }
+
+    fn read(info: &WTSINFOEXW, bytes: usize) -> Option<(bool, bool)> {
+        // SAFETY: `bytes` never exceeds the record's size in these tests.
+        unsafe { session_state((info as *const WTSINFOEXW).cast(), bytes) }
+    }
+
+    #[test]
+    fn reads_a_signed_in_locked_session() {
+        let info = record(1, "alice", 0);
+        assert_eq!(read(&info, size_of::<WTSINFOEXW>()), Some((true, true)));
+    }
+
+    #[test]
+    fn reads_the_sign_in_screen() {
+        let info = record(1, "", 1);
+        assert_eq!(read(&info, size_of::<WTSINFOEXW>()), Some((false, false)));
+    }
+
+    #[test]
+    fn refuses_a_short_answer() {
+        let info = record(1, "alice", 0);
+        assert_eq!(read(&info, size_of::<WTSINFOEXW>() - 1), None);
+        assert_eq!(read(&info, 0), None);
+    }
+
+    #[test]
+    fn refuses_a_level_it_does_not_know() {
+        let info = record(2, "alice", 0);
+        assert_eq!(read(&info, size_of::<WTSINFOEXW>()), None);
+    }
+
+    #[test]
+    fn reads_from_an_unaligned_buffer() {
+        let info = record(1, "bob", 0);
+        let size = size_of::<WTSINFOEXW>();
+        let mut bytes = vec![0u8; size + 1];
+        // SAFETY: copying the record's bytes into a buffer one longer.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (&info as *const WTSINFOEXW).cast::<u8>(),
+                bytes.as_mut_ptr().add(1),
+                size,
+            );
+        }
+        // SAFETY: `size` bytes from offset 1 are inside the vector.
+        let got = unsafe { session_state(bytes.as_ptr().add(1), size) };
+        assert_eq!(got, Some((true, true)));
     }
 }
