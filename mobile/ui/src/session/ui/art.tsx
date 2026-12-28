@@ -88,7 +88,6 @@ export type CoachGesture =
   | "tp-drag"
   | "scroll"
   | "pinch"
-  | "keyboard"
   | "dt-click"
   | "dt-right"
   | "double";
@@ -163,20 +162,6 @@ export function GestureScene({ kind, pad = false }: { kind: CoachGesture; pad?: 
           <circle cx="50" cy="56" r="5" fill="var(--s-accent)" className="dv-a-pinch-a" />
           <circle cx="70" cy="44" r="5" fill="var(--s-accent)" className="dv-a-pinch-b" />
           <Hand x={70} y={44} scale={0.55} className="dv-a-pinch-b" />
-        </MiniScreen>
-      );
-    case "keyboard":
-      return (
-        <MiniScreen>
-          <g className="dv-a-kbd">
-            <rect x="10" y="52" width="100" height="22" rx="3" fill="var(--s-surface)" stroke="var(--s-line)" />
-            {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-              <rect key={i} x={15 + i * 11.6} y="56" width="9" height="6" rx="1.5" fill="var(--s-ink-dim)" opacity="0.4" />
-            ))}
-            <rect x="30" y="65" width="60" height="5" rx="1.5" fill="var(--s-ink-dim)" opacity="0.4" />
-          </g>
-          <Dots n={3} x={60} y={36} className="dv-a-tap" />
-          <Hand x={60} y={36} scale={0.55} className="dv-a-tap" />
         </MiniScreen>
       );
     case "dt-click":
