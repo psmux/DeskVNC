@@ -24,6 +24,7 @@
 //! is remembered in `desired`, so focusing the window again re-arms it without
 //! a second permission dance. Anything that clears `desired` is a real "off".
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -40,9 +41,9 @@ use crate::windows::validate_session_id;
 /// blocking task without borrowing Tauri's `State`.
 pub struct CaptureState {
     controller: Mutex<CaptureController>,
-    /// The session the user has pass-through switched ON for. Survives blur so
+    /// The sessions the user has pass-through switched ON for. Survives blur so
     /// capture can re-arm on focus; cleared by every real "off".
-    desired: Mutex<Option<Desire>>,
+    desired: Mutex<Desires>,
 }
 
 /// Who capture belongs to: a session, and the webview that asked for it.
@@ -51,11 +52,32 @@ pub struct CaptureState {
 /// session had a window called `session-<id>`. A session shown as a tab lives
 /// in `main` next to every other tab, so there is nothing to reconstruct: the
 /// label is recorded here when pass-through is switched on, and the focus
-/// hooks below compare against it.
-#[derive(Clone)]
-struct Desire {
-    session_id: String,
-    window_label: String,
+/// hooks below look it up.
+///
+/// One per window, by window label. A single slot for the whole app let a
+/// session connecting in one window push out the one holding the grab in
+/// another, whose blur then no longer released anything.
+#[derive(Default)]
+struct Desires(HashMap<String, String>);
+
+impl Desires {
+    fn want(&mut self, window_label: &str, session_id: &str) {
+        self.forget_session(session_id);
+        self.0
+            .insert(window_label.to_string(), session_id.to_string());
+    }
+
+    fn for_window(&self, window_label: &str) -> Option<String> {
+        self.0.get(window_label).cloned()
+    }
+
+    fn forget_session(&mut self, session_id: &str) {
+        self.0.retain(|_, s| s != session_id);
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 impl CaptureState {
@@ -80,7 +102,7 @@ impl CaptureState {
 
         Self {
             controller: Mutex::new(CaptureController::new(backend)),
-            desired: Mutex::new(None),
+            desired: Mutex::new(Desires::default()),
         }
     }
 
@@ -93,9 +115,9 @@ impl CaptureState {
         self.controller.lock().owner().map(str::to_string)
     }
 
-    /// Session the user wants capture for, grabbed or not.
-    fn desired(&self) -> Option<Desire> {
-        self.desired.lock().clone()
+    /// Session the user wants capture for in this window, grabbed or not.
+    fn desired(&self, window_label: &str) -> Option<String> {
+        self.desired.lock().for_window(window_label)
     }
 }
 
@@ -196,6 +218,12 @@ fn status_or_error(result: Result<CaptureStatus, CaptureError>) -> Result<Captur
 /// and Linux keep the focus driven behaviour.
 const FOREGROUND_GATED: bool = cfg!(target_os = "windows");
 
+/// Is this window the one the user is typing into? "Cannot tell" is no: a
+/// grab that is late costs a click, one that is wrong costs the keyboard.
+fn in_front(window: &tauri::WebviewWindow) -> bool {
+    window.is_focused().unwrap_or(false)
+}
+
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
@@ -235,15 +263,30 @@ pub async fn capture_start(
     #[cfg(not(target_os = "windows"))]
     let native: Option<isize> = None;
 
+    // A session can connect while the user is in another application: an agent
+    // opened it, or it reconnected by itself. Grabbing then would take the
+    // shortcuts from that application, and the blur that gives them back never
+    // comes, since a window that is not in front cannot lose the focus. So
+    // only the wish is recorded, and the focus hook arms it.
+    if !FOREGROUND_GATED && !in_front(&window) {
+        capture.desired.lock().want(&window_label, &session_id);
+        let status = capture.status();
+        tracing::info!(session = %session_id, "keyboard capture waits for the window to be in front");
+        // The user may have come to the window since it was asked about.
+        if in_front(&window) {
+            rearm_for_window(&app, window.label());
+            return Ok(state.status());
+        }
+        emit_status(&app, status, Some(&session_id));
+        return Ok(status);
+    }
+
     let status = tauri::async_runtime::spawn_blocking(move || {
         let mut controller = capture.controller.lock();
         controller.set_target_window(native);
         let result = controller.start(&id);
         if result.is_ok() {
-            *capture.desired.lock() = Some(Desire {
-                session_id: id.clone(),
-                window_label,
-            });
+            capture.desired.lock().want(&window_label, &id);
         }
         status_or_error(result)
     })
@@ -251,6 +294,12 @@ pub async fn capture_start(
     .map_err(|e| e.to_string())??;
 
     tracing::info!(session = %session_id, ?status, "keyboard capture requested");
+    // The window may have lost the focus while the hook was being installed,
+    // before there was anything for the blur to release.
+    if !FOREGROUND_GATED && !in_front(&window) {
+        disarm_for_window(&app, window.label());
+        return Ok(state.status());
+    }
     emit_status(&app, status, Some(&session_id));
     Ok(status)
 }
@@ -268,11 +317,7 @@ pub async fn capture_stop(
     let id = session_id.clone();
 
     let status = tauri::async_runtime::spawn_blocking(move || {
-        let mut desired = capture.desired.lock();
-        if desired.as_ref().map(|d| d.session_id.as_str()) == Some(id.as_str()) {
-            *desired = None;
-        }
-        drop(desired);
+        capture.desired.lock().forget_session(&id);
         capture.controller.lock().stop(&id)
     })
     .await
@@ -322,18 +367,15 @@ pub fn disarm_for_window(app: &AppHandle, window_label: &str) {
     let Some(capture) = app.try_state::<Arc<CaptureState>>() else {
         return;
     };
-    let Some(desire) = capture.desired() else {
+    let Some(session_id) = capture.desired(window_label) else {
         return;
     };
-    if desire.window_label != window_label {
-        return;
-    }
-    if capture.owner().as_deref() != Some(desire.session_id.as_str()) {
+    if capture.owner().as_deref() != Some(session_id.as_str()) {
         return;
     }
     let status = capture.controller.lock().release();
-    tracing::debug!(session = %desire.session_id, "capture disarmed (window blurred)");
-    emit_status(app, status, Some(&desire.session_id));
+    tracing::debug!(session = %session_id, "capture disarmed (window blurred)");
+    emit_status(app, status, Some(&session_id));
 }
 
 /// Re-arm capture when the window the user enabled pass-through for regains
@@ -350,20 +392,17 @@ pub fn rearm_for_window(app: &AppHandle, window_label: &str) {
     let Some(capture) = app.try_state::<Arc<CaptureState>>() else {
         return;
     };
-    let Some(desire) = capture.desired() else {
+    let Some(session_id) = capture.desired(window_label) else {
         return;
     };
-    if desire.window_label != window_label {
-        return;
-    }
-    let status = match capture.controller.lock().start(&desire.session_id) {
+    let status = match capture.controller.lock().start(&session_id) {
         Ok(status) => status,
         Err(e) => {
-            tracing::warn!(session = %desire.session_id, "could not re-arm capture: {e}");
+            tracing::warn!(session = %session_id, "could not re-arm capture: {e}");
             CaptureStatus::Inactive
         }
     };
-    emit_status(app, status, Some(&desire.session_id));
+    emit_status(app, status, Some(&session_id));
 }
 
 /// Fully release capture for a session (disconnect, window close, view-only).
@@ -371,11 +410,7 @@ pub fn release_for_session(app: &AppHandle, session_id: &str) {
     let Some(capture) = app.try_state::<Arc<CaptureState>>() else {
         return;
     };
-    let mut desired = capture.desired.lock();
-    if desired.as_ref().map(|d| d.session_id.as_str()) == Some(session_id) {
-        *desired = None;
-    }
-    drop(desired);
+    capture.desired.lock().forget_session(session_id);
     let status = capture.controller.lock().stop(session_id);
     emit_status(app, status, Some(session_id));
 }
@@ -388,35 +423,65 @@ pub fn release_for_window(app: &AppHandle, window_label: &str) {
     let Some(capture) = app.try_state::<Arc<CaptureState>>() else {
         return;
     };
-    let Some(desire) = capture.desired() else {
-        return;
-    };
-    if desire.window_label == window_label {
-        release_for_session(app, &desire.session_id);
+    if let Some(session_id) = capture.desired(window_label) {
+        release_for_session(app, &session_id);
     }
 }
 
 /// The escape hatch: force-release from anywhere, whoever owns it.
 ///
-/// Wired to `Ctrl+Alt+Shift+Esc` and to app exit. Clears the remembered intent
+/// Wired to `Ctrl+Alt+Shift+Esc`. Clears the remembered intent
 /// too, so a window regaining focus cannot silently re-grab the keyboard the
 /// user just fought free of.
+///
+/// Announced with no session id, which is what tells every open session to
+/// turn its pass-through switch off, and so to remember it as off. Naming the
+/// owner here left the switch on, and the next connection grabbed again.
 pub fn force_release(app: &AppHandle) {
-    let Some(capture) = app.try_state::<Arc<CaptureState>>() else {
-        return;
-    };
-    let was_owned = capture.owner();
-    *capture.desired.lock() = None;
-    let status = capture.controller.lock().release();
-    if was_owned.is_some() {
-        tracing::warn!(session = ?was_owned, "keyboard capture force-released");
+    if let Some(status) = drop_grab(app) {
+        emit_status(app, status, None);
     }
-    emit_status(app, status, was_owned.as_deref());
+}
+
+/// Release on the way out of the app. Silent, because quitting is not the user
+/// saying they want pass-through off next time.
+pub fn release_on_exit(app: &AppHandle) {
+    let _ = drop_grab(app);
+}
+
+fn drop_grab(app: &AppHandle) -> Option<CaptureStatus> {
+    let capture = app.try_state::<Arc<CaptureState>>()?;
+    let was_owned = capture.owner();
+    capture.desired.lock().clear();
+    let status = capture.controller.lock().release();
+    tracing::warn!(session = ?was_owned, "keyboard capture force-released");
+    Some(status)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_connecting_elsewhere_does_not_push_out_the_one_with_the_grab() {
+        let mut d = Desires::default();
+        d.want("session-a", "a");
+        d.want("main", "b");
+        assert_eq!(d.for_window("session-a").as_deref(), Some("a"));
+        assert_eq!(d.for_window("main").as_deref(), Some("b"));
+        d.forget_session("b");
+        assert_eq!(d.for_window("main"), None);
+        assert_eq!(d.for_window("session-a").as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_session_moved_to_another_window_is_wanted_there_only() {
+        let mut d = Desires::default();
+        d.want("main", "a");
+        d.want("session-a", "a");
+        assert_eq!(d.for_window("main"), None);
+        assert_eq!(d.for_window("session-a").as_deref(), Some("a"));
+    }
 
     #[test]
     fn permission_and_unsupported_are_states_not_errors() {

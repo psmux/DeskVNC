@@ -183,6 +183,19 @@ export function hasStoredViewPref(key: string | null, field: keyof ViewPrefs): b
 }
 
 /**
+ * Whether the session's settings have to be written back.
+ *
+ * `saved` is what this session last wrote, or null while it has written
+ * nothing. Until then it is compared with what it started from, so a computer
+ * nobody adjusted keeps nothing of its own. After that only the last write
+ * counts: comparing with the start for good meant that turning something on
+ * and off again in one session never saved the "off".
+ */
+export function needsWrite(next: ViewPrefs, stored: ViewPrefs, saved: ViewPrefs | null): boolean {
+  return !sameViewPrefs(next, saved ?? stored);
+}
+
+/**
  * Whether two sets are the same, so a session that has changed nothing can be
  * left with nothing stored against it and go on following the defaults.
  *

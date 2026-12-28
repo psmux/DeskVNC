@@ -10,6 +10,12 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* On a Mac, Cmd+Tab, Cmd+W and every other Command shortcut could stop working in all applications. With "Pass system shortcuts to remote" on for a computer, a session to it that connected while another application was in front took the shortcuts anyway, and kept them until DeskVNC had been clicked and left again. DeskVNC now takes them only while its own window is in front, and checks that for every shortcut. The same wait for the window applies on Linux.
+* Ctrl+Alt+Shift+Esc gave the keyboard back but left "Pass system shortcuts to remote" on, so the next connection took it again. It now turns the setting off.
+* A session setting turned on and off again in the same session was remembered as on.
+
 ## [0.37.10] (2026-12-26)
 
 ### Added

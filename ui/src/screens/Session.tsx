@@ -55,7 +55,7 @@ import {
 import {
   readViewPrefs,
   hasStoredViewPref,
-  sameViewPrefs,
+  needsWrite,
   viewPrefsKey,
   writeViewPrefs,
   type ViewPrefs,
@@ -863,6 +863,20 @@ function SessionView({
     }
   }, [embedded, owns, params.sessionId]);
 
+  // Arm without the user asking just now: a connect or a reconnect. A tab that
+  // is not the one being worked in only makes a note, and the effect above
+  // arms it once it is. A tab an agent opened behind the user's back used to
+  // take the keyboard here.
+  const ownsRef = useRef(owns);
+  ownsRef.current = owns;
+  const armQuietly = useCallback((sid: string): void => {
+    if (!ownsRef.current) {
+      captureSuspended.current = true;
+      return;
+    }
+    void captureStart(sid).then(setCapture);
+  }, []);
+
   const togglePassthrough = useCallback(
     (want: boolean): void => {
       setPassthroughState(want);
@@ -1046,13 +1060,13 @@ function SessionView({
         // reapply-on-connect effect arms the grab. When it is not, arm here,
         // quietly, the way that effect would have.
         const sid = params.sessionId;
-        if (connectedRef.current && sid) void captureStart(sid).then(setCapture);
+        if (connectedRef.current && sid) armQuietly(sid);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [params.profileId, params.protocol, params.sessionId, prefsKey]);
+  }, [params.profileId, params.protocol, params.sessionId, prefsKey, armQuietly]);
 
   const guessDisplays = params.protocol !== "rdp";
   useEffect(() => {
@@ -1132,6 +1146,7 @@ function SessionView({
    * and a `localStorage` write per frame for the length of a gesture is a
    * write per frame nobody asked for; the timer coalesces them into one.
    */
+  const savedPrefs = useRef<ViewPrefs | null>(null);
   useEffect(() => {
     const next: ViewPrefs = {
       scalingMode,
@@ -1150,8 +1165,11 @@ function SessionView({
     // its own: writing the blob out here would pin today's Preferences
     // defaults against it, and a later change to those defaults would then
     // never reach a machine merely because it had once been connected to.
-    if (sameViewPrefs(next, stored)) return;
-    const t = window.setTimeout(() => writeViewPrefs(prefsKey, next), SETTINGS_WRITE_MS);
+    if (!needsWrite(next, stored, savedPrefs.current)) return;
+    const t = window.setTimeout(() => {
+      savedPrefs.current = next;
+      writeViewPrefs(prefsKey, next);
+    }, SETTINGS_WRITE_MS);
     return () => window.clearTimeout(t);
   }, [
     stored,
@@ -1193,8 +1211,8 @@ function SessionView({
     // for pass-through, not something to raise on its own on every connect.
     // A refusal leaves the badge and the menu showing what really happened.
     const sid = params.sessionId;
-    if (want.passthrough && sid) void captureStart(sid).then(setCapture);
-  }, [session.state.state, params.sessionId]);
+    if (want.passthrough && sid) armQuietly(sid);
+  }, [session.state.state, params.sessionId, armQuietly]);
 
   // Window title: name + resolution. A tab does not own the window title,
   // the shell sets it from whichever tab is in front.

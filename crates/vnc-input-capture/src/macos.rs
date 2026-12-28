@@ -46,7 +46,7 @@ use crossbeam_channel::Sender;
 use parking_lot::Mutex;
 
 use crate::keymap;
-use crate::policy::{should_intercept_key, HeldKeys, HostOs, Modifiers};
+use crate::policy::{should_intercept, should_intercept_key, HeldKeys, HostOs, Modifiers};
 use crate::{CaptureStatus, CapturedKey, Error, KeyboardCapture, Result};
 
 // ---------------------------------------------------------------------------
@@ -103,6 +103,24 @@ extern "C" {
     static kAXTrustedCheckOptionPrompt: core_foundation::string::CFStringRef;
 }
 
+/// `ProcessSerialNumber` from `MacTypes.h`.
+#[repr(C)]
+#[derive(Default)]
+struct ProcessSerialNumber {
+    high: u32,
+    low: u32,
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    /// Deprecated, and still the call to use here: it asks the window server
+    /// each time and works on any thread. `NSWorkspace.frontmostApplication`
+    /// and `NSApp.isActive` only move when the main run loop turns, so they
+    /// are stale exactly when the app is stuck and the user has left it.
+    fn GetFrontProcess(psn: *mut ProcessSerialNumber) -> i16;
+    fn GetProcessPID(psn: *const ProcessSerialNumber, pid: *mut i32) -> i32;
+}
+
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
     /// True when *any* process has secure event input enabled, in which case
@@ -154,6 +172,27 @@ pub fn request_accessibility() {
 fn secure_input_enabled() -> bool {
     // SAFETY: no arguments, no state.
     unsafe { IsSecureEventInputEnabled() }
+}
+
+/// The pid of the application in front, or `None` when macOS will not say.
+fn front_pid() -> Option<i32> {
+    let mut psn = ProcessSerialNumber::default();
+    let mut pid = 0i32;
+    // SAFETY: both calls only write to the locals passed to them, and the
+    // second reads the serial number the first one filled in.
+    let ok = unsafe { GetFrontProcess(&mut psn) == 0 && GetProcessPID(&psn, &mut pid) == 0 };
+    ok.then_some(pid)
+}
+
+/// May a shortcut be taken away from the application `front`?
+///
+/// Only from ourselves. The window focus events that start and stop the tap
+/// are not enough: a session that connected in the background once started it
+/// while another application was in front, and Cmd+Tab, Cmd+W and the rest
+/// were dead on the whole Mac until DeskVNC had been clicked and left again.
+/// Not knowing who is in front counts as "not us", so the key stays local.
+fn may_swallow(front: Option<i32>, own: i32) -> bool {
+    front == Some(own)
 }
 
 const SECURE_INPUT_REASON: &str =
@@ -267,6 +306,15 @@ unsafe extern "C" fn tap_callback(
     };
 
     let mods = shared.modifiers();
+    // Asked for the shortcuts alone, so ordinary typing never pays for it. A
+    // key-up is not asked about: if its key-down went to the remote, so must
+    // the key-up, wherever the user has gone since.
+    if down
+        && should_intercept(HostOs::MacOs, scancode, mods)
+        && !may_swallow(front_pid(), std::process::id() as i32)
+    {
+        return event;
+    }
     let intercept = {
         let mut held = shared.held.lock();
         should_intercept_key(HostOs::MacOs, scancode, down, mods, &mut held)
@@ -500,6 +548,19 @@ mod tests {
         assert_ne!(mask & (1 << 12), 0, "FlagsChanged");
         assert_eq!(mask & (1 << 5), 0, "must not tap MouseMoved");
         assert_eq!(mask & (1 << 22), 0, "must not tap ScrollWheel");
+    }
+
+    #[test]
+    fn a_shortcut_is_only_taken_from_our_own_window() {
+        assert!(may_swallow(Some(42), 42));
+        assert!(!may_swallow(Some(7), 42), "another application is in front");
+        assert!(!may_swallow(None, 42), "unknown must leave the key local");
+    }
+
+    #[test]
+    fn a_test_runner_is_never_the_application_in_front() {
+        // Exercises the real calls: this process has no window.
+        assert!(!may_swallow(front_pid(), std::process::id() as i32));
     }
 
     #[test]

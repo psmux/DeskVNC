@@ -448,7 +448,7 @@ pub fn run() {
                 // Release the keyboard before anything else can fail: the app
 
                 // must never exit leaving a native hook installed.
-                commands::capture::force_release(app);
+                commands::capture::release_on_exit(app);
                 // Every password manager session is dropped before the app
                 // goes.
                 commands::providers::lock_all(app);

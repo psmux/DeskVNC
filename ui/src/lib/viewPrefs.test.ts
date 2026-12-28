@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   FACTORY_DEFAULTS,
   hasStoredViewPref,
+  needsWrite,
   readViewDefaults,
   readViewPrefs,
   sameViewPrefs,
@@ -124,6 +125,23 @@ describe("sameViewPrefs", () => {
     expect(sameViewPrefs(a, { ...base, display: { ...display } })).toBe(true);
     expect(sameViewPrefs(a, { ...base, display: { ...display, x: 1920 } })).toBe(false);
     expect(sameViewPrefs(a, base)).toBe(false);
+  });
+});
+
+describe("needsWrite", () => {
+  const on = { ...FACTORY_DEFAULTS, passthrough: true };
+
+  it("leaves a computer nobody adjusted with nothing of its own", () => {
+    expect(needsWrite({ ...FACTORY_DEFAULTS }, FACTORY_DEFAULTS, null)).toBe(false);
+  });
+
+  it("saves the off after an on in the same session", () => {
+    expect(needsWrite(on, FACTORY_DEFAULTS, null)).toBe(true);
+    expect(needsWrite({ ...FACTORY_DEFAULTS }, FACTORY_DEFAULTS, on)).toBe(true);
+  });
+
+  it("does not write the same thing twice", () => {
+    expect(needsWrite({ ...on }, FACTORY_DEFAULTS, on)).toBe(false);
   });
 });
 
