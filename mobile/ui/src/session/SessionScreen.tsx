@@ -1090,7 +1090,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   const onKeyButton = useCallback(() => {
     tick("soft");
     const focused = document.activeElement === inputRef.current;
-    switch (keyButtonTap(focused, kb.shown)) {
+    switch (keyButtonTap(focused, nativeImeUp() ?? kb.shown)) {
       case "hide":
         openKeyboard(false);
         break;
@@ -1184,7 +1184,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
             <KeyButton
               pos={prefs.keyButtonPos}
               bottomInset={kb.px + (keyBarVisible ? (kb.tight ? KEYBAR_COMPACT : KEYBAR_FULL) : 0)}
-              open={keyboardOn && kb.shown}
+              open={keyboardOn && (nativeImeUp() ?? kb.shown)}
               onTap={onKeyButton}
               onMoved={(keyButtonPos) => setPrefs({ keyButtonPos })}
             />
