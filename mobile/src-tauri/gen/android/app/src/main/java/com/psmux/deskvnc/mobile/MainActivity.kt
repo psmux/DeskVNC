@@ -110,6 +110,14 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  // Going to another app puts the keyboard away for good. Android otherwise
+  // remembers that it was up and shows it again on coming back, before the
+  // page has run a line (stateAlwaysHidden in the manifest is the other half).
+  override fun onPause() {
+    WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
+    super.onPause()
+  }
+
   // Before Android 11 a dialog or another app clears hidden bars; ask again
   // when the window comes back.
   override fun onWindowFocusChanged(hasFocus: Boolean) {

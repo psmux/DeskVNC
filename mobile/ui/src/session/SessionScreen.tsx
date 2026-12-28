@@ -1027,10 +1027,11 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   }, [s.phase, openKeyboard]);
 
   // Leaving for another app puts the keyboard away for good. With the field
-  // still focused, Android showed it again on coming back.
+  // still focused, Android showed it again on coming back. Both ways, since
+  // the page can be frozen before it hears that it was hidden.
   useEffect(() => {
     const onVis = (): void => {
-      if (document.hidden) openKeyboard(false);
+      openKeyboard(false);
     };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
