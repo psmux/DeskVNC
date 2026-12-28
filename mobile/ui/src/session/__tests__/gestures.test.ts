@@ -101,9 +101,9 @@ describe("trackpad", () => {
     expect(g.types()).not.toContain("click");
   });
 
-  it("three finger tap opens the keyboard", () => {
+  it("three finger tap does nothing, and never opens the keyboard", () => {
     const g = rig("trackpad").down(1, 100, 100).down(2, 140, 100).down(3, 180, 100).wait(60).up(1).up(2).up(3);
-    expect(g.out).toEqual([{ type: "keyboard" }]);
+    expect(g.out).toEqual([]);
   });
 });
 

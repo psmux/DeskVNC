@@ -14,7 +14,6 @@
  *   tap, then drag       hold the left button while dragging (select, move)
  *   two finger tap       right click
  *   two finger drag      scroll
- *   three finger tap     open the keyboard
  *
  * Direct touch mode:
  *   tap                  left click where the finger is, at once
@@ -30,7 +29,6 @@
  *   one finger drag      left button drag from where the finger went down
  *   two finger drag      scroll
  *   two finger tap       right click
- *   three finger tap     open the keyboard
  *
  * Both modes:
  *   pinch                zoom around the fingers, sliding pans, and a
@@ -67,7 +65,6 @@ export type GestureAction =
   | { type: "zoom"; factor: number; x: number; y: number }
   | { type: "pan"; dx: number; dy: number }
   | { type: "panEnd"; vx: number; vy: number }
-  | { type: "keyboard" }
   | { type: "ring"; state: "start" | "cancel" | "done"; x: number; y: number };
 
 /** Finger travel below this is still a tap, in CSS pixels. */
@@ -411,8 +408,10 @@ export class GestureRecognizer {
   private multiEnd(st: Multi, t: number, out: GestureAction[]): void {
     const quick = t - st.t0 < 400;
     if (st.mode === "undecided" && quick) {
-      if (st.maxTouches >= 3) out.push({ type: "keyboard" });
-      else if (this.mode === "direct") out.push({ type: "click", button: "right", x: st.cx0, y: st.cy0 });
+      // Three fingers do nothing. They used to open the keyboard, which a hand
+      // resting on the screen did as well.
+      if (st.maxTouches >= 3) return;
+      if (this.mode === "direct") out.push({ type: "click", button: "right", x: st.cx0, y: st.cy0 });
       else out.push({ type: "click", button: "right" });
       return;
     }

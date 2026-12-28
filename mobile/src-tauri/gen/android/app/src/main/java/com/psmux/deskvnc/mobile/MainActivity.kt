@@ -142,6 +142,7 @@ class MainActivity : TauriActivity() {
       if (ime != imeUp) {
         imeUp = ime
         applyBars()
+        sendIme(ime)
       }
       val bars = insets.getInsets(
         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
@@ -158,6 +159,14 @@ class MainActivity : TauriActivity() {
       }
       insets
     }
+  }
+
+  // Whether the keyboard is on screen, as Android says it (src/lib/ime.ts).
+  // The page can only guess from its own height, and a keyboard that floats
+  // or covers little leaves that as it was.
+  private fun sendIme(up: Boolean) {
+    val view = webView ?: return
+    view.post { view.evaluateJavascript("window.__deskvncIme&&window.__deskvncIme($up)", null) }
   }
 
   private fun sendSafeArea() {

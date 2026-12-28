@@ -31,8 +31,8 @@ export class KeyboardIntent {
     return this.wanted;
   }
 
-  /** The keyboard button, the toolbar or a three finger tap asked to open
-   *  (true) or close (false) the keyboard. */
+  /** The keyboard button or the toolbar's Keyboard asked to open (true) or
+   *  close (false) the keyboard. */
   ask(open: boolean): void {
     this.wanted = open;
     this.seen = false;

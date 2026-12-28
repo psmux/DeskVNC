@@ -25,7 +25,7 @@ The remote desktop viewer of the phone app. `SessionScreen.tsx` exports
 
 Trackpad: slide one finger to move the pointer, tap to click, tap twice to
 double click, tap then slide to hold the button, two finger tap for a right click, two finger slide to
-scroll, three finger tap for the keyboard.
+scroll. The phone keyboard opens from its button or the toolbar, never from a gesture.
 
 Touch: tap where you want to click, tap twice to double click (the second
 click lands where the first did, so the desktop counts it), press and hold, then lift, for a right

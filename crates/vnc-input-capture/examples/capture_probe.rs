@@ -5,6 +5,15 @@
 //! cargo run -p vnc-input-capture --example capture_probe -- 20
 //! ```
 //!
+//! On a Mac nothing is swallowed while another application is in front, and a
+//! program run from a terminal never is, so that run shows that other
+//! applications keep their shortcuts. Add `front` at the end to have the probe
+//! bring itself to the front first and see them captured:
+//!
+//! ```sh
+//! cargo run -p vnc-input-capture --example capture_probe -- 20 0 front
+//! ```
+//!
 //! The argument is how many seconds to hold the grab (default 15).
 //! Ctrl+Alt+Shift+Esc is never swallowed, and the grab ends by itself.
 
@@ -22,6 +31,10 @@ fn main() {
         .nth(2)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(3).as_deref() == Some("front") {
+        come_to_front();
+    }
     let (tx, rx) = crossbeam_channel::unbounded();
     let mut capture = vnc_input_capture::create(tx).expect("backend");
     // Optionally arm and release a few times first, the way a window losing
@@ -49,4 +62,30 @@ fn main() {
     }
     capture.stop();
     println!("released");
+}
+
+/// Become an application with a Dock icon and go to the front.
+#[cfg(target_os = "macos")]
+fn come_to_front() {
+    #[repr(C)]
+    struct Psn {
+        high: u32,
+        low: u32,
+    }
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn TransformProcessType(psn: *const Psn, kind: u32) -> i32;
+        fn SetFrontProcess(psn: *const Psn) -> i16;
+    }
+    // kCurrentProcess
+    let me = Psn { high: 0, low: 2 };
+    // SAFETY: both calls only read the serial number passed to them.
+    let status = unsafe {
+        // kProcessTransformToForegroundApplication
+        let turned = TransformProcessType(&me, 1);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        (turned, SetFrontProcess(&me))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    println!("came to the front: {status:?}");
 }

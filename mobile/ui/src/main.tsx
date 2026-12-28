@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { insideTauri } from "./api";
 import "./index.css";
+import { installIme } from "./lib/ime";
 import { installKeyboardRoom } from "./lib/keyboard";
 import { applyTheme, DEFAULT_PREFS, readPrefs, setPrefs, subscribePrefs } from "./lib/prefs";
 import { installSafeArea } from "./lib/safeArea";
@@ -18,6 +19,7 @@ const theme = q.get("theme");
 if (theme === "dark" || theme === "light") setPrefs({ theme });
 applyTheme(readPrefs().theme);
 installSafeArea();
+installIme();
 installSystemBars({
   win: window as unknown as BarsWindow,
   readTheme: () => readPrefs().theme,

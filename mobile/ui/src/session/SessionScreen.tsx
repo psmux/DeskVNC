@@ -7,6 +7,7 @@
  * (input/gestures.ts), zoom and pan (input/viewport.ts), a floating toolbar,
  * a key bar over the phone keyboard and the sign in and certificate sheets.
  */
+import { nativeImeUp, onNativeIme } from "../lib/ime";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Api, ConnectTarget, HostOs, Quality } from "../api/contract";
 import { GestureRecognizer, type GestureAction, type Pt, type TouchInput, type TouchMode } from "./input/gestures";
@@ -410,7 +411,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       // Let go of the field: while it keeps focus, Android brings the
       // keyboard back after every tap or click on the stage.
       const field = inputRef.current;
-      if (intent.current.measured(shown, performance.now()) && field && document.activeElement === field) field.blur();
+      if (intent.current.measured(nativeImeUp() ?? shown, performance.now()) && field && document.activeElement === field) field.blur();
     };
     update();
     kbRead.current = update;
@@ -419,8 +420,10 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     window.addEventListener("resize", update);
     document.addEventListener("focusin", update);
     document.addEventListener("focusout", update);
+    const stopIme = onNativeIme(update);
     return () => {
       kbRead.current = () => {};
+      stopIme();
       window.removeEventListener("resize", update);
       vv.removeEventListener("resize", update);
       vv.removeEventListener("scroll", update);
@@ -549,6 +552,9 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     const el = inputRef.current;
     if (!el) return;
     intent.current.ask(open);
+    // "none" tells the WebView not to show a keyboard for this field, so a
+    // focus nobody asked for cannot bring one up.
+    el.inputMode = open ? "text" : "none";
     if (open) {
       hidden.current.open();
       el.focus({ preventScroll: true });
@@ -673,9 +679,6 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
               runAnim();
             }
             break;
-          case "keyboard":
-            openKeyboard(document.activeElement !== inputRef.current);
-            break;
           case "ring":
             if (a.state === "start") setRing({ x: a.x, y: a.y, key: performance.now() });
             else setRing(null);
@@ -684,7 +687,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [movePointerTo, sendPointer, setView, wheel, runAnim, stopAnim, openKeyboard],
+    [movePointerTo, sendPointer, setView, wheel, runAnim, stopAnim],
   );
 
   const [clickFlash, setClickFlash] = useState<{ key: number; right: boolean } | null>(null);
@@ -1023,6 +1026,16 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     setAskLeave(false);
   }, [s.phase, openKeyboard]);
 
+  // Leaving for another app puts the keyboard away for good. With the field
+  // still focused, Android showed it again on coming back.
+  useEffect(() => {
+    const onVis = (): void => {
+      if (document.hidden) openKeyboard(false);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [openKeyboard]);
+
   // Android Back: see `sessionBackStep`. Back on the Leave prompt closes it
   // and stays; only its Leave button leaves.
   useBack(true, LAYER.session, () => {
@@ -1203,7 +1216,12 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
         aria-label="Type on the computer"
         readOnly={s.phase !== "connected"}
         enterKeyHint="send"
-        onFocus={() => setKeyboardOn(true)}
+        onFocus={(e) => {
+          // Only the keyboard button and the toolbar's Keyboard put the focus
+          // here. Anything else (a WebView restoring focus) is let go again.
+          if (intent.current.want) setKeyboardOn(true);
+          else e.currentTarget.blur();
+        }}
         onBlur={() => {
           setKeyboardOn(false);
           s.sender.current?.flush();

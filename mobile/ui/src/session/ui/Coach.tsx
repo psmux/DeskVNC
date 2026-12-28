@@ -24,7 +24,6 @@ const TIPS: Record<TouchMode, { g: CoachGesture; text: string }[]> = {
     { g: "dt-right", text: "Press and hold, then let go, to right click" },
     { g: "scroll", text: "Slide two fingers to scroll" },
     { g: "pinch", text: "Pinch to zoom in and out" },
-    { g: "keyboard", text: "Tap with three fingers for the keyboard" },
   ],
 };
 

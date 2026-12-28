@@ -62,7 +62,6 @@ export function CredentialSheet({ open, request, hostName, onSubmit, onCancel }:
           label="Password"
           type="password"
           autoComplete="current-password"
-          autoFocus
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           aria-describedby={truncating ? "dv-trunc-warning" : undefined}

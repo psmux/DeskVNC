@@ -332,7 +332,7 @@ export function NameSheet({ open, initial, onClose, onSave }: { open: boolean; i
           if (name.trim()) onSave(name.trim());
         }}
       >
-        <Field label="Your name" value={name} autoFocus maxLength={80} placeholder="Like Sam from IT" onChange={(e) => setName(e.target.value)} />
+        <Field label="Your name" value={name} maxLength={80} placeholder="Like Sam from IT" onChange={(e) => setName(e.target.value)} />
         <Button type="submit" size="xl" block disabled={!name.trim()}>
           Save
         </Button>
