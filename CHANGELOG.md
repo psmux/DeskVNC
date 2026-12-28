@@ -15,6 +15,7 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 * On a Mac, Cmd+Tab, Cmd+W and every other Command shortcut could stop working in all applications. With "Pass system shortcuts to remote" on for a computer, a session to it that connected while another application was in front took the shortcuts anyway, and kept them until DeskVNC had been clicked and left again. DeskVNC now takes them only while its own window is in front, and checks that for every shortcut. The same wait for the window applies on Linux.
 * Ctrl+Alt+Shift+Esc gave the keyboard back but left "Pass system shortcuts to remote" on, so the next connection took it again. It now turns the setting off.
 * Phone app: the keyboard could come up without being asked for. It now opens in a session only from the keyboard button or Keyboard in the toolbar. A three finger tap no longer opens it, going to another app and back does not bring it back, and on Android the app is told by the system when the keyboard closes, so one that floats no longer returns on the next tap. The sign in sheet waits for a tap on the field too.
+* Linux: zbus is updated past RUSTSEC-2026-0724, where one odd message on D-Bus could cut the app off from the desktop's portals and keyring.
 * A session setting turned on and off again in the same session was remembered as on.
 
 ## [0.37.10] (2026-12-26)
