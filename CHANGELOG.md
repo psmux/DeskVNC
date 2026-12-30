@@ -19,6 +19,7 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 * A bare IP address was always tried as VNC on port 5900. A computer with only DeskVNC Support or Remote Desktop timed out, with nothing to say that another way in was open. When nothing answers at all, the bar now says so within two seconds.
 * Switching the protocol button to RDP or SSH for a bare address still dialled port 5900.
+* Linux: zbus and zvariant are updated past RUSTSEC-2026-0740 and RUSTSEC-2026-0741, where a message on D-Bus could use up the app's memory or cut it off from the desktop's portals and keyring.
 
 ## [0.37.11] (2026-12-29)
 
