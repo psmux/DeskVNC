@@ -183,6 +183,7 @@ fn main() {
             "deep_probe",
             "local_subnets",
             "scan_networks",
+            "identify_address",
             "wake_host",
             // sessions
             "connect_session",

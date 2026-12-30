@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-identify-address"
+description = "Enables the identify_address command without any pre-configured scope."
+commands.allow = ["identify_address"]
+
+[[permission]]
+identifier = "deny-identify-address"
+description = "Denies the identify_address command without any pre-configured scope."
+commands.deny = ["identify_address"]

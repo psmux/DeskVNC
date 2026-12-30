@@ -81,6 +81,7 @@
     "allow-deep-probe",
     "allow-local-subnets",
     "allow-scan-networks",
+    "allow-identify-address",
     "allow-wake-host",
 
     "allow-connect-session",
