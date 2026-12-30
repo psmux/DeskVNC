@@ -33,14 +33,14 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 use vnc_discovery::networks::{self, RangeVerdict};
 use vnc_discovery::{
-    DiscoveredHost, Discovery, DiscoveryEvent, DiscoverySource, HostRegistry, LocalNetwork,
-    ScanOptions, Subnet,
+    DiscoveredHost, Discovery, DiscoveryEvent, DiscoverySource, HostRegistry, Identified,
+    LocalNetwork, ScanOptions, Subnet,
 };
 
 use crate::state::AppState;
@@ -348,6 +348,56 @@ fn check_requested(parsed: &[Subnet], allow_large: bool) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// How long each probe of `identify_address` waits. A computer on the same
+/// network answers in milliseconds; this is for a VPN, or one that is waking.
+const IDENTIFY_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// What answers at one typed address: VNC, Remote Desktop, Boundary and SSH,
+/// as rows shaped like the scan's. Empty when nothing answered or the name
+/// does not resolve. `port` limits the probes to that one port.
+///
+/// `first` is for somebody who already pressed Enter: a VNC server on 5900 is
+/// what a bare address has always meant, so when it greets it is returned
+/// alone, without waiting for the ports that never answer.
+#[tauri::command]
+pub async fn identify_address(
+    address: String,
+    port: Option<u16>,
+    first: Option<bool>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let address = address.trim();
+    if address.is_empty() || address.len() > 255 {
+        return Err("Type a name or address".into());
+    }
+    let port = port.filter(|p| *p != 0);
+    let all = vnc_discovery::identify_with_ssh(address, port, IDENTIFY_TIMEOUT);
+    let rows = if first.unwrap_or(false) && port.is_none() {
+        tokio::select! {
+            Some(vnc) = vnc_discovery::usual_vnc(address, IDENTIFY_TIMEOUT) => vec![vnc],
+            rows = all => rows,
+        }
+    } else {
+        all.await
+    };
+    Ok(rows.into_iter().map(identified_json).collect())
+}
+
+/// An `identify_address` row in the shape of a discovered host.
+fn identified_json(row: Identified) -> serde_json::Value {
+    let mut host = DiscoveredHost::new(
+        row.address,
+        row.port,
+        DiscoverySource::Manual,
+        row.server_label,
+    );
+    host.protocol = row.protocol;
+    host.hostname = row.name;
+    host.name_source = row.name_source;
+    host.rdp = row.rdp;
+    host.boundary_id = row.boundary_id;
+    host_json(&host)
 }
 
 /// The networks this computer can scan, for the menu beside "Scan network":
@@ -887,7 +937,7 @@ mod tests {
 
         // What vnc_discovery emits once the NetBIOS rung answers.
         let mut resolved = scanned;
-        resolved.hostname = Some("DESKTOP-646U3OK".to_string());
+        resolved.hostname = Some("DESKTOP-GI87M44".to_string());
         resolved.mac = Some("9c:53:22:6a:36:7c".to_string());
         let second = event_json(&only(reg.observe_event(DiscoveryEvent::Updated(resolved))));
 
@@ -896,7 +946,7 @@ mod tests {
             second["host"]["id"], first["host"]["id"],
             "one id, one tile"
         );
-        assert_eq!(second["host"]["name"], "DESKTOP-646U3OK");
+        assert_eq!(second["host"]["name"], "DESKTOP-GI87M44");
         assert_eq!(second["host"]["mac"], "9c:53:22:6a:36:7c");
         assert_eq!(reg.len(), 1, "resolution must never add a row");
     }
@@ -969,7 +1019,7 @@ mod tests {
     fn a_windows_only_name_service_settles_the_os() {
         for source in [NameSource::NetBios, NameSource::MsrpcEndpoint] {
             let mut h = host("TigerVNC", vec![]);
-            h.hostname = Some("DESKTOP-TFBL07A".to_string());
+            h.hostname = Some("DESKTOP-V9EEXZP".to_string());
             h.name_source = Some(source);
             assert_eq!(
                 os_hint(&h),
@@ -1044,7 +1094,7 @@ mod tests {
         };
         let named = |addr: &str, mac: &str| {
             let mut h = scanned(addr);
-            h.hostname = Some("DESKTOP-TFBL07A".to_string());
+            h.hostname = Some("DESKTOP-V9EEXZP".to_string());
             h.name_source = Some(NameSource::NetBios);
             h.mac = Some(mac.to_string());
             h
@@ -1084,7 +1134,7 @@ mod tests {
             host["id"], wired["host"]["id"],
             "the surviving tile keeps its id, no delete-and-re-add flicker"
         );
-        assert_eq!(host["name"], "DESKTOP-TFBL07A");
+        assert_eq!(host["name"], "DESKTOP-V9EEXZP");
         assert_eq!(host["osHint"], "windows");
         assert_eq!(host["nameSource"], "netbios");
         assert_eq!(host["mac"], "a0:d3:c1:0f:81:e4");

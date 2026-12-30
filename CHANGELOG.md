@@ -10,6 +10,16 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Typing an address in the connect bar now checks what is there. VNC, Remote Desktop, Boundary and SSH are tried on their usual ports, and what answers is listed under the field with the computer's name while you type. Enter uses the first of them, or the saved computer when it is one you already have. Only complete private IPv4 addresses are checked while typing; a name or a public address is checked when you press Enter. The address field in an empty pane does the same.
+* `boundary:`, `rdp:`, `ssh:` and `vnc:` work in front of an address without the two slashes, in the desktop and phone apps, and the protocol button beside the field now includes Boundary.
+
+### Fixed
+
+* A bare IP address was always tried as VNC on port 5900. A computer with only DeskVNC Support or Remote Desktop timed out, with nothing to say that another way in was open. When nothing answers at all, the bar now says so within two seconds.
+* Switching the protocol button to RDP or SSH for a bare address still dialled port 5900.
+
 ## [0.37.11] (2026-12-29)
 
 ### Fixed

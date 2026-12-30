@@ -33,6 +33,7 @@ import {
 import {
   allowsMultipleSessions,
   importRdpFile,
+  identifyAddress,
   inTauri,
   pickRdpFile,
   openSessionWindow,
@@ -1471,6 +1472,7 @@ export function Library({
         onConnectHost={connectHost}
         onConnectAddress={connectAdHoc}
         onRemember={rememberQuickConnect}
+        identify={inTauri() ? identifyAddress : undefined}
         autoSave={settings.autoSaveHosts}
       />
 

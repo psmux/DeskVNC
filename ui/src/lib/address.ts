@@ -18,6 +18,7 @@
  * - `ssh://alice@box`      -> box:22, user alice
  * - `boundary://box`       -> a Boundary computer at box, on its usual port
  * - `boundary://<id>@box`  -> the same, with its machine ID pinned
+ * - `boundary:box`         -> any of these schemes without the slashes
  * - `<64 hex characters>`  -> a Boundary computer by machine ID
  * - `alice@box`            -> box:5900, user alice  (no port typed, so nothing
  *                             names a protocol; see `presetProtocol` for how
@@ -138,6 +139,17 @@ function readScheme(raw: string): { protocol: ProtocolKind | null; rest: string;
   }
   if (/^(?:vncs?|rfb):\/\//i.test(raw)) {
     return { protocol: "vnc", rest: raw.replace(/^(?:vncs?|rfb):\/\//i, ""), url: true };
+  }
+  // The same names without the slashes, which is how people type them. Digits
+  // alone after the colon are a port, so a computer called `rdp` is still
+  // reachable as `rdp:3389`, and `vnc::5901` keeps its explicit port form.
+  const short = /^(vnc|rdp|ssh|boundary):(?!:|\d+$)(?=.)/i.exec(raw);
+  if (short) {
+    return {
+      protocol: short[1].toLowerCase() as ProtocolKind,
+      rest: raw.slice(short[0].length).trim(),
+      url: true,
+    };
   }
   return { protocol: null, rest: raw, url: false };
 }

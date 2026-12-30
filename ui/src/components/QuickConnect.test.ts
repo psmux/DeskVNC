@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QuickConnect } from "./QuickConnect";
-import type { ProtocolKind } from "../lib/types";
+import { blankHostProfile, type DiscoveredHost, type HostProfile, type ProtocolKind } from "../lib/types";
+import type { Identify } from "../lib/identify";
 
 // The two buttons beside the field read app state this test does not need.
 vi.mock("./BoundaryConnect", () => ({ BoundaryConnect: () => null }));
@@ -29,15 +30,20 @@ afterEach(() => {
 });
 
 /** The bar as Library draws it, with these past quick connects. */
-function render(recents: string[], calls: Call[]): HTMLInputElement {
+function render(
+  recents: string[],
+  calls: Call[],
+  more: { hosts?: HostProfile[]; identify?: Identify; onHost?: (h: HostProfile) => void } = {},
+): HTMLInputElement {
   act(() => {
     root.render(
       createElement(QuickConnect, {
-        hosts: [],
+        hosts: more.hosts ?? [],
+        identify: more.identify,
         discovered: [],
         recents,
         inputRef: createRef<HTMLInputElement>(),
-        onConnectHost: () => {},
+        onConnectHost: more.onHost ?? (() => {}),
         onConnectAddress: (protocol, address, port) => calls.push([protocol, address, port]),
         onRemember: () => {},
       }),
@@ -150,6 +156,149 @@ describe("a bare address in the quick connect bar", () => {
     type(input, "192.0.2.5");
     act(() => chip().click());
     act(() => connectButton().click());
-    expect(calls).toEqual([["rdp", "192.0.2.5", 5900]]);
+    // On its own port: this used to dial Remote Desktop on VNC's 5900.
+    expect(calls).toEqual([["rdp", "192.0.2.5", 3389]]);
+  });
+});
+
+describe("an address asked what it offers", () => {
+  const ID = "ab".repeat(32);
+  const PORT: Record<ProtocolKind, number> = { vnc: 5900, rdp: 3389, ssh: 22, boundary: 5940 };
+  const row = (protocol: ProtocolKind, address = "192.168.50.7"): DiscoveredHost => ({
+    id: `${address}:${PORT[protocol]}`,
+    name: "FRONTDESK",
+    address,
+    port: PORT[protocol],
+    osHint: "windows",
+    serverHint: "",
+    securityHint: null,
+    security: "unknown",
+    securityTypes: [],
+    source: "manual",
+    protocol,
+    boundaryId: protocol === "boundary" ? ID : null,
+    savedHostId: null,
+  });
+  const settle = (ms = 0) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("lists a Boundary computer while the address is typed, and Enter opens it", async () => {
+    const calls: Call[] = [];
+    const identify = vi.fn<Identify>(async () => [row("boundary")]);
+    const input = render([], calls, { identify });
+    type(input, "192.168.50.7");
+    await settle(400);
+    expect(identify).toHaveBeenCalledExactlyOnceWith("192.168.50.7", null, false);
+    expect(option("FRONTDESK").textContent).toContain("answering now");
+    expect(chip().textContent?.toLowerCase()).toBe("boundary");
+    key(input, "Enter");
+    expect(calls).toEqual([["boundary", `${ID}@192.168.50.7`, 5940]]);
+  });
+
+  it("opens the saved computer when its machine ID is the one answering", async () => {
+    const saved = { ...blankHostProfile("boundary"), id: "h1", friendlyName: "Desk", address: ID };
+    const opened: string[] = [];
+    const calls: Call[] = [];
+    const input = render([], calls, {
+      hosts: [saved],
+      identify: async () => [row("boundary")],
+      onHost: (h) => opened.push(h.id),
+    });
+    type(input, "192.168.50.7");
+    await settle(400);
+    expect(option("Desk").textContent).toContain("saved host");
+    key(input, "Enter");
+    expect([opened, calls]).toEqual([["h1"], []]);
+  });
+
+  it("asks on Enter when Enter comes before the answer", async () => {
+    const calls: Call[] = [];
+    const identify = vi.fn<Identify>(async () => [row("rdp")]);
+    const input = render([], calls, { identify });
+    type(input, "192.168.50.7");
+    key(input, "Enter");
+    await settle();
+    expect(identify).toHaveBeenCalledExactlyOnceWith("192.168.50.7", null, true);
+    expect(calls).toEqual([["rdp", "192.168.50.7", 3389]]);
+  });
+
+  it("keeps VNC first when several services answer, and lists the rest", async () => {
+    const calls: Call[] = [];
+    const input = render([], calls, { identify: async () => [row("rdp"), row("ssh"), row("vnc"), row("boundary")] });
+    type(input, "192.168.50.7");
+    await settle(400);
+    expect(host.querySelectorAll("[role=option]")).toHaveLength(4);
+    key(input, "Enter");
+    expect(calls).toEqual([["vnc", "192.168.50.7", 5900]]);
+  });
+
+  it("says so when nothing answers, and goes ahead on the second try", async () => {
+    const calls: Call[] = [];
+    const input = render([], calls, { identify: async () => [] });
+    type(input, "192.168.50.7");
+    key(input, "Enter");
+    await settle();
+    expect(calls).toEqual([]);
+    expect(host.textContent).toContain("Nothing answered there.");
+    key(input, "Enter");
+    expect(calls).toEqual([["vnc", "192.168.50.7", 5900]]);
+  });
+
+  it("connects as before when the shell cannot answer", async () => {
+    const calls: Call[] = [];
+    const input = render([], calls, { identify: async () => null });
+    type(input, "192.168.50.7");
+    key(input, "Enter");
+    await settle();
+    expect(calls).toEqual([["vnc", "192.168.50.7", 5900]]);
+  });
+
+  it("drops an answer for an address that has been edited since", async () => {
+    const calls: Call[] = [];
+    let reply: (rows: DiscoveredHost[]) => void = () => {};
+    const input = render([], calls, { identify: () => new Promise((r) => (reply = r)) });
+    type(input, "192.168.50.7");
+    key(input, "Enter");
+    type(input, "192.168.50.71");
+    reply([row("rdp")]);
+    await settle();
+    expect(calls).toEqual([]);
+    expect(host.textContent).not.toContain("FRONTDESK");
+  });
+
+  it("contacts neither a name nor a public address before Enter, and keeps the typed name", async () => {
+    const calls: Call[] = [];
+    const identify = vi.fn<Identify>(async () => [row("rdp")]);
+    const input = render([], calls, { identify });
+    type(input, "8.8.8.8");
+    await settle(1000);
+    type(input, "frontdesk");
+    await settle(1000);
+    expect(identify).not.toHaveBeenCalled();
+    key(input, "Enter");
+    await settle();
+    expect(calls).toEqual([["rdp", "frontdesk", 3389]]);
+  });
+
+  it("does not ask when the protocol was named", async () => {
+    const calls: Call[] = [];
+    const identify = vi.fn<Identify>(async () => [row("vnc")]);
+    const input = render([], calls, { identify });
+    type(input, "rdp:192.168.50.7");
+    await settle(1000);
+    key(input, "Enter");
+    expect(identify).not.toHaveBeenCalled();
+    expect(calls).toEqual([["rdp", "192.168.50.7", 3389]]);
+  });
+
+  it("takes boundary: and pins the machine ID that answers", async () => {
+    const calls: Call[] = [];
+    const input = render([], calls, { identify: async () => [row("vnc"), row("boundary")] });
+    type(input, "boundary:192.168.50.7");
+    key(input, "Enter");
+    await settle();
+    expect(calls).toEqual([["boundary", `${ID}@192.168.50.7`, 5940]]);
   });
 });

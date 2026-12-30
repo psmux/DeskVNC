@@ -303,3 +303,18 @@ describe("discoveredEndpoint", () => {
     expect(discoveredEndpoint({ address: "10.0.0.7", port: 5900 }).protocol).toBe("vnc");
   });
 });
+
+describe("a scheme without its slashes", () => {
+  it("names the protocol", () => {
+    expect(ok("boundary:192.0.2.5")).toMatchObject({ protocol: "boundary", address: "192.0.2.5", port: 0 });
+    expect(ok("Boundary: 192.0.2.5")).toMatchObject({ protocol: "boundary", address: "192.0.2.5" });
+    expect(ok("rdp:frontdesk")).toMatchObject({ protocol: "rdp", address: "frontdesk", port: 3389 });
+    expect(ok("ssh:alice@box:2222")).toMatchObject({ protocol: "ssh", address: "box", port: 2222, username: "alice" });
+    expect(ok("vnc:box:1")).toMatchObject({ protocol: "vnc", address: "box", port: 5901 });
+  });
+
+  it("leaves a computer that has such a name alone", () => {
+    expect(ok("rdp:3389")).toMatchObject({ protocol: null, address: "rdp", port: 3389 });
+    expect(ok("vnc::5901")).toMatchObject({ protocol: null, address: "vnc", port: 5901 });
+  });
+});

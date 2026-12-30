@@ -19,8 +19,9 @@ import { useHosts } from "../state/HostsContext";
 import { useTabs } from "../state/TabsContext";
 import { useToasts } from "../state/ToastContext";
 import { hostProtocol, type ProtocolKind } from "../lib/types";
-import { inTauri, openSessionWindow, safeInvoke } from "../lib/tauri";
-import { parseConnectTarget, presetProtocol } from "../lib/address";
+import { identifyAddress, inTauri, openSessionWindow, safeInvoke } from "../lib/tauri";
+import { discoveredEndpoint, parseConnectTarget, presetProtocol } from "../lib/address";
+import { orderFound, questionFor, savedForFound } from "../lib/identify";
 import { devSessionId } from "../lib/devSession";
 import { classNames } from "../lib/util";
 import { IconMonitor, IconSearch, IconTerminal, IconX } from "./icons";
@@ -128,14 +129,26 @@ export function PanePicker({
     if (busy.current) return;
     busy.current = true;
     try {
-      const outcome = await openSessionWindow({
-        address: parsed.target.address,
-        port: parsed.target.port,
-        // An address that named no protocol is read off its port, the same
-        // way QuickConnect reads one it cannot match to a saved host.
-        protocol: parsed.target.protocol ?? presetProtocol(parsed.target),
-        asTab: true,
-      });
+      // An address that named no protocol is asked what it offers, as
+      // QuickConnect does, and read off its port when nothing answers.
+      let { address, port } = parsed.target;
+      let protocol = parsed.target.protocol ?? presetProtocol(parsed.target);
+      const question = questionFor(parsed.target, null);
+      const rows = question ? await identifyAddress(question.address, question.port, true) : null;
+      const best = orderFound(rows ?? [], parsed.target.protocol)[0];
+      if (best) {
+        const saved = savedForFound(hosts, best);
+        if (saved) {
+          busy.current = false;
+          await connectHost(saved.id, saved.friendlyName);
+          return;
+        }
+        const e = discoveredEndpoint(best);
+        protocol = e.protocol;
+        port = e.port;
+        if (protocol === "boundary") address = e.address;
+      }
+      const outcome = await openSessionWindow({ address, port, protocol, asTab: true });
       if (!outcome) return;
       if (outcome.reused) {
         if (sessions[outcome.sessionId]) adopt(tabId, paneId, outcome.sessionId);

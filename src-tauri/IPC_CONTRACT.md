@@ -590,6 +590,7 @@ in them. The cap of 50 is applied after ranking.
 | `deep_probe` | `invoke("deep_probe", { address, port, protocol? })` | `{ protocol: "vnc", securityTypes: number[] }` or `{ protocol: "rdp", rdp: RdpCaps }` |
 | `local_subnets` | `invoke("local_subnets")` | `string[]` of CIDRs (VPN/tunnel interfaces excluded) |
 | `scan_networks` | `invoke("scan_networks")` | `ScanNetwork[]`: `{ id, name, kind, interface, range, cidrs, addresses, verdict }`, the networks this computer can scan, read from its interfaces and its IPv4 routes. `kind` is `"lan"`, `"vpn"`, `"warp"`, `"routed"` or `"virtual"`, in that order; `verdict` is `"scan"`, `"confirm"`, `"too-large"` or `"public"`. |
+| `identify_address` | `invoke("identify_address", { address, port?, first? })` | `DiscoveredHost[]`, what answers at one typed address (VNC on 5900 and 5901, RDP on 3389, Boundary on 5940, SSH on 22, or only `port`). Nothing authenticates. Empty when nothing answered. With `first: true` and no port, a VNC server on 5900 is returned alone as soon as it greets. |
 | `wake_host` | `invoke("wake_host", { profileId })` | `void`, note **`profileId`**, not `hostId` |
 
 `deep_probe` dispatches on `protocol`, which the caller passes and the shell

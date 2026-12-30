@@ -8,7 +8,7 @@
  * `chooseService` to connect or to ask.
  */
 import type { FoundComputer, Host, Protocol } from "../api/contract";
-import { parsePhoneTarget } from "./address";
+import { SHORT_SCHEME, parsePhoneTarget } from "./address";
 import { CODE_DIGITS, isInvitation } from "./code";
 
 export type QuickInput =
@@ -51,7 +51,7 @@ export function readQuickInput(input: string, hosts: Host[]): QuickInput {
   // The phone parser presets a protocol from a typed port (3389 reads as
   // Remote Desktop, anything else as VNC). Here only a scheme or a machine
   // ID counts as naming one; a typed port is a port to ask.
-  const named = /^[a-z]+:\/\//i.test(text) || t.protocol === "boundary" ? t.protocol : null;
+  const named = /^[a-z]+:\/\//i.test(text) || SHORT_SCHEME.test(text) || t.protocol === "boundary" ? t.protocol : null;
 
   const where = bareAddress(t.address);
   const matches = hosts.filter(

@@ -37,6 +37,8 @@ pub enum Service {
     Rdp,
     /// The one line a Boundary computer sends. Writes nothing.
     Boundary,
+    /// The version line an SSH server sends first. Writes nothing.
+    Ssh,
 }
 
 /// A guess at the operating system, for a picture on a card. Never used to
@@ -99,12 +101,62 @@ pub fn plan(port: Option<u16>) -> Vec<Vec<(u16, Service)>> {
 /// nothing answers, gives an empty list. The list is in a fixed order:
 /// Remote Desktop, then VNC by port, then Boundary.
 pub async fn identify(host: &str, port: Option<u16>, timeout: Duration) -> Vec<Identified> {
+    identify_in(host, plan(port), timeout).await
+}
+
+/// [`identify`], and SSH as well: on 22 when no port is given, or on the
+/// given port. For the desktop, which has a terminal; the phone does not.
+pub async fn identify_with_ssh(
+    host: &str,
+    port: Option<u16>,
+    timeout: Duration,
+) -> Vec<Identified> {
+    identify_in(host, plan_with_ssh(port), timeout).await
+}
+
+fn plan_with_ssh(port: Option<u16>) -> Vec<Vec<(u16, Service)>> {
+    let mut waves = plan(port);
+    waves[0].push((port.unwrap_or(ProtocolKind::Ssh.default_port()), Service::Ssh));
+    waves
+}
+
+/// The VNC server on the usual port, as soon as it greets.
+///
+/// [`identify`] waits for every probe, and a firewall that drops packets
+/// makes that the whole timeout. Somebody who pressed Enter on a machine
+/// with an ordinary VNC server should not wait for ports it does not have.
+pub async fn usual_vnc(host: &str, timeout: Duration) -> Option<Identified> {
+    let ip = lookup(host, timeout).await?;
+    let row = run(ip, 5900, Service::Vnc, timeout).await?;
+    let os = os_hint(&row);
+    Some(row_of(row, os))
+}
+
+fn row_of(h: DiscoveredHost, os: OsHint) -> Identified {
+    Identified {
+        address: h.address,
+        port: h.port,
+        protocol: h.protocol,
+        name: h.hostname,
+        name_source: h.name_source,
+        server_label: h.server_label,
+        os,
+        rdp: h.rdp,
+        boundary_id: h.boundary_id,
+    }
+}
+
+async fn identify_in(
+    host: &str,
+    waves: Vec<Vec<(u16, Service)>>,
+    timeout: Duration,
+) -> Vec<Identified> {
     let Some(ip) = lookup(host, timeout).await else {
         return Vec::new();
     };
     let probes = async {
         let mut rows = Vec::new();
-        for wave in plan(port) {
+        for wave in waves {
             let found =
                 futures::future::join_all(wave.into_iter().map(|(p, s)| run(ip, p, s, timeout)))
                     .await;
@@ -139,17 +191,7 @@ pub async fn identify(host: &str, port: Option<u16>, timeout: Duration) -> Vec<I
     let os = machine_os(rows.iter().map(os_hint));
     let mut out: Vec<Identified> = rows
         .into_iter()
-        .map(|h| Identified {
-            address: h.address,
-            port: h.port,
-            protocol: h.protocol,
-            name: h.hostname,
-            name_source: h.name_source,
-            server_label: h.server_label,
-            os,
-            rdp: h.rdp,
-            boundary_id: h.boundary_id,
-        })
+        .map(|h| row_of(h, os))
         .collect();
     sort(&mut out);
     out
@@ -208,6 +250,12 @@ async fn run(ip: IpAddr, port: u16, service: Service, timeout: Duration) -> Opti
             );
             host.protocol = ProtocolKind::Boundary;
             host.boundary_id = Some(id);
+            Some(host)
+        }
+        Service::Ssh => {
+            let label = probe::ssh_fingerprint_within(addr, timeout, timeout).await?;
+            let mut host = DiscoveredHost::new(ip, port, DiscoverySource::Manual, label);
+            host.protocol = ProtocolKind::Ssh;
             Some(host)
         }
     }
@@ -496,6 +544,36 @@ mod tests {
             }
         });
         port
+    }
+
+    #[tokio::test]
+    async fn an_ssh_server_is_found_only_when_asked_for() {
+        let port = speaker(b"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3\r\n").await;
+        let wait = Duration::from_millis(400);
+        let rows = identify_with_ssh("127.0.0.1", Some(port), wait).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].protocol, ProtocolKind::Ssh);
+        assert_eq!(rows[0].server_label, "OpenSSH_9.6p1 Ubuntu-3");
+        assert!(identify("127.0.0.1", Some(port), wait).await.is_empty());
+    }
+
+    #[test]
+    fn ssh_joins_the_first_wave_on_22_or_the_given_port() {
+        assert!(plan_with_ssh(None)[0].contains(&(22, Service::Ssh)));
+        assert_eq!(plan_with_ssh(None)[0].len(), DEFAULT_PROBES.len() + 1);
+        assert!(plan_with_ssh(Some(2222))[0].contains(&(2222, Service::Ssh)));
+    }
+
+    #[tokio::test]
+    async fn a_boundary_only_computer_is_not_taken_for_vnc_or_ssh() {
+        let port = speaker(
+            b"BOUNDARY1 0300000000000000000000000000000000000000000000000000000000000000\n",
+        )
+        .await;
+        let rows = identify_with_ssh("127.0.0.1", Some(port), Duration::from_millis(400)).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].protocol, ProtocolKind::Boundary);
+        assert!(rows[0].boundary_id.is_some());
     }
 
     #[tokio::test]

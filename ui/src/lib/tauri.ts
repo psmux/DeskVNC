@@ -5,7 +5,7 @@
  */
 import { invoke, isTauri as tauriDetect } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { HostProfile, ProtocolKind } from "./types";
+import type { DiscoveredHost, HostProfile, ProtocolKind } from "./types";
 
 export function inTauri(): boolean {
   try {
@@ -191,6 +191,18 @@ export interface SessionWindowOutcome {
   target: SessionTarget;
   /** Present only for a NEW tab: what to mount the viewer with. */
   params?: SessionTabParams;
+}
+
+/**
+ * What answers at a typed address (`commands::discovery::identify_address`).
+ * Null when the shell could not say, which is not the same as nothing there.
+ */
+export function identifyAddress(
+  address: string,
+  port: number | null,
+  first: boolean,
+): Promise<DiscoveredHost[] | null> {
+  return safeInvoke<DiscoveredHost[] | null>("identify_address", { address, port, first }, null);
 }
 
 export interface OpenSessionOptions {

@@ -146,8 +146,21 @@ function readScheme(raw: string): { protocol: ProtocolKind | null; rest: string;
   if (/^(?:vncs?|rfb):\/\//i.test(raw)) {
     return { protocol: "vnc", rest: raw.replace(/^(?:vncs?|rfb):\/\//i, ""), url: true };
   }
+  // The same names without the slashes, as on the desktop. Digits alone after
+  // the colon are a port, so a computer called `rdp` is still `rdp:3389`.
+  const short = SHORT_SCHEME.exec(raw);
+  if (short) {
+    return {
+      protocol: short[1].toLowerCase() as ProtocolKind,
+      rest: raw.slice(short[0].length).trim(),
+      url: true,
+    };
+  }
   return { protocol: null, rest: raw, url: false };
 }
+
+/** `boundary:box`, a scheme without its slashes. */
+export const SHORT_SCHEME = /^(vnc|rdp|ssh|boundary):(?!:|\d+$)(?=.)/i;
 
 const MACHINE_ID = /^[0-9a-fA-F]{64}$/;
 

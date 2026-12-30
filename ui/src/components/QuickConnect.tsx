@@ -12,21 +12,32 @@
  * Typing an address that a saved host already covers connects through that
  * host, so its quality, view-only and stored password still apply. Anything
  * else connects ad-hoc.
+ *
+ * An address typed without a protocol is asked what it offers, and what
+ * answers is listed under the field and used by Enter (`lib/identify.ts`).
  */
 import { BoundaryConnect } from "./BoundaryConnect";
 import { GetHelp } from "./GetHelp";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DiscoveredHost, HostProfile, ProtocolKind } from "../lib/types";
-import { DEFAULT_PORT, PROTOCOLS, hostProtocol, protocolLabel, protocolName } from "../lib/types";
+import { DEFAULT_PORT, HOST_PROTOCOLS, hostProtocol, protocolLabel, protocolName } from "../lib/types";
 import { discoveredEndpoint, formatTarget, parseConnectTarget, presetProtocol } from "../lib/address";
 import { classNames, fuzzyMatch, modKeyLabel } from "../lib/util";
 import { IconArrowRight, IconClock, IconMonitor, IconZap } from "./icons";
 import { findSavedHost, sameAddress } from "../lib/autoSave";
+import {
+  askWhileTyping,
+  orderFound,
+  questionFor,
+  questionKey,
+  savedForFound,
+  type Identify,
+} from "../lib/identify";
 import { useLanguage, useT } from "../i18n";
 
 /**
- * The protocol the chip flips to on a click, wrapping through `PROTOCOLS` in
- * the order the protocol picker itself uses (vnc -> rdp -> ssh -> vnc).
+ * The protocol the chip flips to on a click, wrapping through `HOST_PROTOCOLS` in
+ * the order the protocol picker itself uses (vnc -> rdp -> ssh -> boundary).
  *
  * A two-state flip stopped making sense once a third protocol existed:
  * "the other protocol" is only well defined between two. A cycle keeps the
@@ -37,8 +48,8 @@ import { useLanguage, useT } from "../i18n";
  * ambiguous among three.
  */
 function nextProtocol(p: ProtocolKind): ProtocolKind {
-  const i = PROTOCOLS.indexOf(p);
-  return PROTOCOLS[(i + 1) % PROTOCOLS.length];
+  const i = HOST_PROTOCOLS.indexOf(p);
+  return HOST_PROTOCOLS[(i + 1) % HOST_PROTOCOLS.length];
 }
 
 interface Suggestion {
@@ -52,6 +63,9 @@ interface Suggestion {
   run: () => void;
 }
 
+/** Typing has to stop this long before an address is asked anything. */
+const ASK_AFTER_MS = 300;
+
 const MAX_HOST_SUGGESTIONS = 4;
 const MAX_NEARBY_SUGGESTIONS = 3;
 const MAX_RECENT_SUGGESTIONS = 5;
@@ -64,6 +78,7 @@ export function QuickConnect({
   onConnectHost,
   onConnectAddress,
   onRemember,
+  identify,
   autoSave = false,
 }: {
   hosts: HostProfile[];
@@ -74,6 +89,8 @@ export function QuickConnect({
   onConnectHost: (host: HostProfile) => void;
   onConnectAddress: (protocol: ProtocolKind, address: string, port: number) => void;
   onRemember: (address: string) => void;
+  /** Ask an address what it offers. Absent in browser dev, where there is no shell. */
+  identify?: Identify;
   /** The "Save computers I connect to" preference, for the hint beside the field. */
   autoSave?: boolean;
 }): ReactNode {
@@ -121,9 +138,53 @@ export function QuickConnect({
     return findSavedHost(hosts, { address, port, protocol, explicitPort });
   }, [parsed, hosts]);
 
+  /** What to ask the typed address, or null when it is already settled. */
+  const question = useMemo(
+    () => (parsed.ok ? questionFor(parsed.target, flipped) : null),
+    [parsed, flipped],
+  );
+  const only = flipped ?? (parsed.ok ? parsed.target.protocol : null);
+  const asked = question ? questionKey(question) : null;
+  /** The question on screen now, for an answer that arrives after an edit. */
+  const askedKey = useRef<string | null>(null);
+  askedKey.current = asked;
+
+  /** What answered, and for which question, so a late answer is never shown
+   *  against another address. */
+  const [answer, setAnswer] = useState<{ key: string; rows: DiscoveredHost[] } | null>(null);
+  /** Enter was pressed and the address is being asked. */
+  const [looking, setLooking] = useState(false);
+  /** Enter was pressed and nothing answered; the next one goes ahead anyway. */
+  const [nothing, setNothing] = useState(false);
+  const found = useMemo(
+    () => (answer !== null && answer.key === asked ? orderFound(answer.rows, only) : []),
+    [answer, asked, only],
+  );
+  const best = found[0] as DiscoveredHost | undefined;
+
+  useEffect(() => {
+    setLooking(false);
+    setNothing(false);
+    if (!identify || !question || asked === null || !askWhileTyping(question.address)) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      identify(question.address, question.port, false).then(
+        (rows) => {
+          if (current && rows) setAnswer({ key: asked, rows });
+        },
+        () => {}, // Enter asks again and falls back to a plain connect
+      );
+    }, ASK_AFTER_MS);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+    // `asked` is the question's identity; the object itself is rebuilt.
+  }, [identify, asked]);
+
   /**
    * The protocol this connect will use: what the input named, then a saved
-   * host's, then the port preset.
+   * host's, then what answered at the address, then the port preset.
    *
    * The hard rule this exists for is that ambiguity never resolves silently
    * to VNC against port 3389. Whatever it resolves to, the chip shows it
@@ -134,74 +195,143 @@ export function QuickConnect({
     return (
       flipped ??
       parsed.target.protocol ??
-      (savedMatch ? hostProtocol(savedMatch) : presetProtocol(parsed.target))
+      (savedMatch
+        ? hostProtocol(savedMatch)
+        : best
+          ? discoveredEndpoint(best).protocol
+          : presetProtocol(parsed.target))
     );
-  }, [parsed, flipped, savedMatch]);
+  }, [parsed, flipped, savedMatch, best]);
+
+  /** The port to dial: the typed one, or the usual one for the protocol the
+   *  chip shows. A bare address parses as VNC's, which is wrong for RDP. */
+  const dialPort = parsed.ok
+    ? parsed.target.explicitPort
+      ? parsed.target.port
+      : DEFAULT_PORT[resolved]
+    : 0;
+
+  const reset = (): void => {
+    setValue("");
+    setAttempted(false);
+    setFlipped(null);
+    setLooking(false);
+    setNothing(false);
+    setOpen(false);
+  };
+
+  /** Dial exactly what the field and the chip say. */
+  const connectDirect = (): void => {
+    if (!parsed.ok) return;
+    const { address, username } = parsed.target;
+    onConnectAddress(resolved, address, dialPort);
+    onRemember(formatTarget(resolved, address, dialPort, username));
+    reset();
+  };
+
+  /** Connect to something that answered, through its saved host if it has one. */
+  const connectFound = (d: DiscoveredHost): void => {
+    const saved = savedForFound(hosts, d);
+    if (saved) {
+      onConnectHost(saved);
+    } else {
+      const { protocol, address: at, port } = discoveredEndpoint(d);
+      // A typed name is kept, since it outlives the address it resolves to.
+      // A Boundary computer keeps the machine ID it answered with instead.
+      const address = protocol !== "boundary" && parsed.ok ? parsed.target.address : at;
+      onConnectAddress(protocol, address, port);
+      onRemember(formatTarget(protocol, address, port, parsed.ok ? parsed.target.username : null));
+    }
+    reset();
+  };
 
   const connectTyped = (): void => {
     if (!parsed.ok) {
       setAttempted(true);
       return;
     }
-    const { address, port, username } = parsed.target;
     if (savedMatch) {
       onConnectHost(savedMatch);
-    } else {
-      onConnectAddress(resolved, address, port);
-      onRemember(formatTarget(resolved, address, port, username));
+      reset();
+      return;
     }
-    setValue("");
-    setAttempted(false);
-    setFlipped(null);
-    setOpen(false);
+    if (!question || !identify || nothing) {
+      connectDirect();
+      return;
+    }
+    if (best) {
+      connectFound(best);
+      return;
+    }
+    if (looking) return;
+    // Nothing known yet, or nothing answered while typing: ask now, since the
+    // computer may have woken up in between.
+    const key = questionKey(question);
+    setLooking(true);
+    void identify(question.address, question.port, true)
+      .catch(() => null)
+      .then((rows) => {
+        if (askedKey.current !== key) return; // edited meanwhile
+        setLooking(false);
+        const first = rows ? orderFound(rows, only)[0] : undefined;
+        if (first) connectFound(first);
+        else if (rows === null || only !== null) connectDirect();
+        else {
+          setNothing(true);
+          setOpen(false);
+        }
+      });
   };
 
   const suggestions = useMemo((): Suggestion[] => {
     const out: Suggestion[] = [];
 
     if (trimmed !== "" && parsed.ok) {
-      const { address, port, username } = parsed.target;
+      const { address, username } = parsed.target;
+      const port = dialPort;
       const typedLabel = formatTarget(resolved, address, port, username);
-      out.push(
-        savedMatch
-          ? {
-              key: "typed",
-              kind: "host",
-              label: t("Connect to {name}", { name: savedMatch.friendlyName }),
-              sub: t("saved host"),
-              protocol: hostProtocol(savedMatch),
-              run: () => {
-                onConnectHost(savedMatch);
-                setValue("");
-                setFlipped(null);
-                setOpen(false);
-              },
-            }
-          : {
-              key: "typed",
-              kind: "address",
-              label: t("Connect to {name}", { name: typedLabel }),
-              // Silent on a protocol's OWN default port (5900 for VNC, 3389
-              // for RDP, 22 for SSH); named otherwise, which is the thing
-              // worth reading there. `resolved === "rdp" ? "" : port === 5900`
-              // used to special-case VNC's default by number, which read an
-              // SSH target on its own default port 22 as "an odd port".
-              sub: port === DEFAULT_PORT[resolved] ? "" : t("port {port}", { port: String(port) }),
-              protocol: resolved,
-              run: () => {
-                onConnectAddress(resolved, address, port);
-                onRemember(typedLabel);
-                setValue("");
-                setFlipped(null);
-                setOpen(false);
-              },
-            },
-      );
+      // Everything that answered gets a row, by name, and the first of them
+      // is what Enter uses. The plain row is for when nothing has.
+      for (const d of found) {
+        const e = discoveredEndpoint(d);
+        const saved = savedForFound(hosts, d);
+        if (saved && saved.id === savedMatch?.id) continue;
+        out.push({
+          key: `found-${d.id}-${e.protocol}`,
+          kind: saved ? "host" : "nearby",
+          label: t("Connect to {name}", { name: saved?.friendlyName ?? d.name }),
+          sub: saved ? t("saved host") : t("answering now"),
+          protocol: e.protocol,
+          run: () => connectFound(d),
+        });
+      }
+      if (savedMatch) {
+        out.unshift({
+          key: "typed",
+          kind: "host",
+          label: t("Connect to {name}", { name: savedMatch.friendlyName }),
+          sub: t("saved host"),
+          protocol: hostProtocol(savedMatch),
+          run: connectTyped,
+        });
+      } else if (found.length === 0) {
+        out.push({
+          key: "typed",
+          kind: "address",
+          label: t("Connect to {name}", { name: typedLabel }),
+          // Silent on a protocol's OWN default port (5900 for VNC, 3389
+          // for RDP, 22 for SSH); named otherwise, which is the thing
+          // worth reading there.
+          sub: port === DEFAULT_PORT[resolved] ? "" : t("port {port}", { port: String(port) }),
+          protocol: resolved,
+          run: connectTyped,
+        });
+      }
     }
 
     if (trimmed !== "") {
       const matches = hosts
-        .filter((h) => h.id !== savedMatch?.id)
+        .filter((h) => h.id !== savedMatch?.id && !found.some((d) => savedForFound(hosts, d)?.id === h.id))
         .map((h) => ({ h, m: fuzzyMatch(trimmed, `${h.friendlyName} ${h.address}`) }))
         .filter((x): x is { h: HostProfile; m: NonNullable<typeof x.m> } => x.m !== null)
         .sort((a, b) => b.m.score - a.m.score)
@@ -227,6 +357,7 @@ export function QuickConnect({
           const e = discoveredEndpoint(d);
           return !hosts.some((h) => sameAddress(h.address, e.address) && h.port === e.port);
         })
+        .filter((d) => !found.some((f) => f.id === d.id))
         .filter((d) => fuzzyMatch(trimmed, `${d.name} ${d.address}`) !== null)
         .slice(0, MAX_NEARBY_SUGGESTIONS);
       for (const d of nearby) {
@@ -279,7 +410,7 @@ export function QuickConnect({
     }
 
     return out;
-  }, [trimmed, parsed, resolved, savedMatch, hosts, discovered, recents, onConnectHost, onConnectAddress, onRemember, t, language]);
+  }, [trimmed, parsed, resolved, dialPort, found, looking, nothing, savedMatch, hosts, discovered, recents, onConnectHost, onConnectAddress, onRemember, t, language]);
 
   useEffect(() => {
     setSelected(-1);
@@ -341,8 +472,8 @@ export function QuickConnect({
           ref={inputRef}
           className="field mono !pl-8"
           placeholder={t("Connect to an address, e.g. {example1} or {example2}  ({shortcut})", {
-            example1: "192.168.1.20:1",
-            example2: "rdp://frontdesk",
+            example1: "192.168.1.20",
+            example2: "boundary:frontdesk",
             shortcut: `${modKeyLabel}T`,
           })}
           aria-label={t("Address to connect to")}
@@ -469,6 +600,12 @@ export function QuickConnect({
           role={attempted ? "alert" : undefined}
         >
           {parsed.error}
+        </span>
+      ) : looking || nothing ? (
+        <span className={classNames("truncate text-xs", nothing ? "text-danger" : "text-tertiary")} role="status">
+          {nothing
+            ? t("Nothing answered there. Press Connect again to try {protocol} anyway.", { protocol: protocolLabel(resolved) })
+            : t("Looking for a way to connect…")}
         </span>
       ) : (
         <span className="truncate text-xs text-tertiary">

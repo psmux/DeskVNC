@@ -61,6 +61,59 @@ pub async fn fingerprint_within(
     // stream dropped here, no bytes ever written back.
 }
 
+/// The software an SSH server names in its version line (RFC 4253 section
+/// 4.2), or `None` for anything else. Reads one line and writes nothing.
+pub async fn ssh_fingerprint_within(
+    addr: SocketAddr,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> Option<String> {
+    let mut stream = timeout(connect_timeout, TcpStream::connect(addr))
+        .await
+        .ok()?
+        .ok()?;
+    let read = async {
+        // The line is at most 255 bytes, CR LF included.
+        let mut line = Vec::with_capacity(255);
+        let mut chunk = [0u8; 255];
+        while line.len() < 255 && !line.contains(&b'\n') {
+            let want = 255 - line.len();
+            let n = stream.read(&mut chunk[..want]).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            line.extend_from_slice(&chunk[..n]);
+            // Something else is talking; do not wait for its line to end.
+            if line.len() >= 4 && !line.starts_with(b"SSH-") {
+                return None;
+            }
+        }
+        Some(line)
+    };
+    ssh_software(&timeout(read_timeout, read).await.ok()??)
+}
+
+/// `SSH-2.0-OpenSSH_9.6 Ubuntu-3` to `OpenSSH_9.6 Ubuntu-3`. The text is the
+/// other machine's, so only printable ASCII is kept, and not much of it.
+fn ssh_software(line: &[u8]) -> Option<String> {
+    let line = line.split(|b| *b == b'\n').next()?;
+    let (_version, software) = std::str::from_utf8(line)
+        .ok()?
+        .strip_prefix("SSH-")?
+        .split_once('-')?;
+    let clean: String = software
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(64)
+        .collect();
+    Some(if clean.is_empty() {
+        "SSH server".into()
+    } else {
+        clean
+    })
+}
+
 /// Deep probe: complete the RFB version handshake and read the server's
 /// security-type list, then close the socket **without authenticating**.
 ///

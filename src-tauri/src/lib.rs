@@ -315,6 +315,7 @@ pub fn run() {
             commands::discovery::deep_probe,
             commands::discovery::local_subnets,
             commands::discovery::scan_networks,
+            commands::discovery::identify_address,
             commands::discovery::wake_host,
             // sessions
             commands::session::connect_session,

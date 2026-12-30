@@ -54,7 +54,7 @@ pub use filter::{
     address_rank, classify, is_listable, pick_best_address, rank_addresses, AddressVerdict,
     LocalNetwork,
 };
-pub use identify::{identify, machine_os, os_hint, Identified, OsHint};
+pub use identify::{identify, identify_with_ssh, machine_os, usual_vnc, os_hint, Identified, OsHint};
 pub use rdpnego::{caps_from_confirm, MAX_NEGO_READ};
 pub use registry::HostRegistry;
 pub use resolve::{
