@@ -116,7 +116,10 @@ pub async fn identify_with_ssh(
 
 fn plan_with_ssh(port: Option<u16>) -> Vec<Vec<(u16, Service)>> {
     let mut waves = plan(port);
-    waves[0].push((port.unwrap_or(ProtocolKind::Ssh.default_port()), Service::Ssh));
+    waves[0].push((
+        port.unwrap_or(ProtocolKind::Ssh.default_port()),
+        Service::Ssh,
+    ));
     waves
 }
 
@@ -189,10 +192,7 @@ async fn identify_in(
         }
     }
     let os = machine_os(rows.iter().map(os_hint));
-    let mut out: Vec<Identified> = rows
-        .into_iter()
-        .map(|h| row_of(h, os))
-        .collect();
+    let mut out: Vec<Identified> = rows.into_iter().map(|h| row_of(h, os)).collect();
     sort(&mut out);
     out
 }
