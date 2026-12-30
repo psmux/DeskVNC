@@ -89,6 +89,35 @@ jobs:
           -p boundary-session -p boundary-codes -p boundary-platform
           -p boundary-provision -p boundary-driver -p boundary -p app-update
 
+  # The desktop shell. The `rust` job above tests the libraries only, so the
+  # shell's own tests never ran here, and a command left out of the
+  # permission list (`src-tauri/tests/acl.rs`) went through every check.
+  desktop:
+    name: Desktop app
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            libssl-dev libdbus-1-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop
+
+      - name: Test
+        # The interface is embedded at compile time and no test looks at it.
+        run: |
+          mkdir -p ui/dist
+          echo '<html></html>' > ui/dist/index.html
+          cargo test -p deskvncviewer
+
   legacy-tls:
     name: legacy-tls (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
