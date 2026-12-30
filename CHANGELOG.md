@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.12] (2026-12-30)
+
 ### Added
 
 * Typing an address in the connect bar now checks what is there. VNC, Remote Desktop, Boundary and SSH are tried on their usual ports, and what answers is listed under the field with the computer's name while you type. Enter uses the first of them, or the saved computer when it is one you already have. Only complete private IPv4 addresses are checked while typing; a name or a public address is checked when you press Enter. The address field in an empty pane does the same.
