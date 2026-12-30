@@ -163,3 +163,15 @@ describe("chooseService", () => {
     expect(chooseService([found("vnc", 5900), row], remembered)).toEqual({ kind: "connect", item: row });
   });
 });
+
+describe("a scheme without its slashes", () => {
+  it("names the protocol, so nothing is asked", () => {
+    expect(readQuickInput("rdp:192.0.2.5", [])).toMatchObject({ kind: "direct", protocol: "rdp", address: "192.0.2.5", port: 3389 });
+    expect(readQuickInput("vnc:192.0.2.5", [])).toMatchObject({ kind: "direct", protocol: "vnc", address: "192.0.2.5", port: 5900 });
+    expect(readQuickInput("boundary:192.0.2.5", [])).toMatchObject({ kind: "direct", protocol: "boundary", address: "192.0.2.5" });
+  });
+
+  it("still asks about a computer called rdp", () => {
+    expect(readQuickInput("rdp:3390", [])).toMatchObject({ kind: "identify", address: "rdp", port: 3390 });
+  });
+});
