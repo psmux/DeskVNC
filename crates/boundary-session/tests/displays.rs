@@ -17,7 +17,7 @@ use tokio::time::timeout;
 /// As in `unattended.rs`: on Windows only when asked for, since listening
 /// there can raise the firewall's question on somebody's screen.
 fn skipped() -> bool {
-    cfg!(windows) && std::env::var_os("BOUNDARY_LISTEN_TESTS").is_none()
+    cfg!(windows) && std::env::var_os("BOUNDARY_LAN_TESTS").is_none()
 }
 fn local() -> HostOptions {
     HostOptions {
