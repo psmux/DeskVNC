@@ -190,6 +190,7 @@ fn main() {
             "connect_boundary",
             "boundary_permission",
             "boundary_sound",
+            "boundary_show_display",
             "boundary_provider_start",
             "boundary_provider_status",
             "boundary_provider_cancel",

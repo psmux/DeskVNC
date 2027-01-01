@@ -47,6 +47,15 @@ pub fn boundary_sound(state: State<'_, AppState>, session_id: String, on: bool) 
     state.protocols.boundary.set_sound(&session_id, on)
 }
 
+/// Ask a Boundary computer to show another of its displays, by the ID it gave
+/// it in the last `boundary-displays` event. True only means the request went
+/// to a session: the next such event says what came of it. False when there
+/// is no such Boundary session.
+#[tauri::command]
+pub fn boundary_show_display(state: State<'_, AppState>, session_id: String, display: u32) -> bool {
+    state.protocols.boundary.show_display(&session_id, display)
+}
+
 /// The app setting behind Preferences, Network, Never use relays. Off
 /// unless it was turned on.
 pub const NEVER_RELAY_KEY: &str = "boundary_never_relay";

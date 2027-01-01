@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-boundary-show-display"
+description = "Enables the boundary_show_display command without any pre-configured scope."
+commands.allow = ["boundary_show_display"]
+
+[[permission]]
+identifier = "deny-boundary-show-display"
+description = "Denies the boundary_show_display command without any pre-configured scope."
+commands.deny = ["boundary_show_display"]

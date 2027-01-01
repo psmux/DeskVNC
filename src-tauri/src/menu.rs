@@ -24,8 +24,8 @@ use crate::i18n::{tr, tr_count};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use tauri::menu::{
-    CheckMenuItem, MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu,
-    SubmenuBuilder,
+    CheckMenuItem, MenuBuilder, MenuItem, MenuItemBuilder, MenuItemKind, PredefinedMenuItem,
+    Submenu, SubmenuBuilder,
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Wry};
 
@@ -160,6 +160,16 @@ pub struct SessionMenuState {
     displays: Vec<DisplayEntry>,
     /// The selected monitor, or `None` for the whole desktop.
     display_id: Option<i64>,
+    /// The computer sends one display at a time (Boundary), so there is no
+    /// All Displays row to offer.
+    #[serde(default)]
+    one_display_at_a_time: bool,
+    /// Another display was asked for and the answer is not in yet.
+    #[serde(default)]
+    display_busy: bool,
+    /// What to say, already translated, when there is nothing to choose.
+    #[serde(default)]
+    displays_note: Option<String>,
     /// `connect`, `follow`, a `WIDTHxHEIGHT` pair, or empty for a session
     /// whose desktop size is not the user's to choose.
     #[serde(default)]
@@ -732,8 +742,11 @@ pub fn sync(app: &AppHandle, update: MenuSync) {
 
     // Cheap identity for the monitor list, so an unchanged one is left alone.
     let sig = format!(
-        "{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
         s.layout_known,
+        s.one_display_at_a_time,
+        s.display_busy,
+        s.displays_note.as_deref().unwrap_or_default(),
         s.display_id.map(|id| id.to_string()).unwrap_or_default(),
         s.displays
             .iter()
@@ -746,7 +759,37 @@ pub fn sync(app: &AppHandle, update: MenuSync) {
             Ok(()) => menu.displays_sig = sig,
             Err(e) => tracing::warn!("could not rebuild the Displays menu: {e}"),
         }
+    } else if let Err(e) = tick_display(&menu.displays, s.display_id) {
+        tracing::warn!("could not tick the Displays menu: {e}");
     }
+}
+
+/// The id of a display's row, or of All Displays for `None`.
+fn display_row_id(display: Option<i64>) -> String {
+    match display {
+        Some(id) => format!("menu:display:{id}"),
+        None => "menu:display:all".into(),
+    }
+}
+
+/// Put the tick back on the display in force. The system ticks a row itself
+/// the moment it is clicked, which is wrong for a display the computer then
+/// does not switch to, and for the one already shown, where the click takes
+/// the tick off.
+fn tick_display(displays: &Submenu<Wry>, shown: Option<i64>) -> tauri::Result<()> {
+    let shown = display_row_id(shown);
+    for item in displays.items()? {
+        if let MenuItemKind::Check(row) = item {
+            row.set_checked(row.id().as_ref() == shown)?;
+        }
+    }
+    Ok(())
+}
+
+/// A name from another computer as menu text, where a lone `&` would vanish
+/// and mark the letter after it as a shortcut.
+fn menu_text(label: &str) -> String {
+    label.replace('&', "&&")
 }
 
 /// Refill the Displays submenu from the webview's list.
@@ -762,24 +805,32 @@ fn rebuild_displays(
 ) -> tauri::Result<()> {
     while displays.remove_at(0)?.is_some() {}
 
-    displays.append(&CheckMenuItem::with_id(
-        app,
-        "menu:display:all",
-        tr("All Displays"),
-        true,
-        state.display_id.is_none(),
-        None::<&str>,
-    )?)?;
-
-    if !state.displays.is_empty() {
-        displays.append(&PredefinedMenuItem::separator(app)?)?;
+    if !state.one_display_at_a_time {
+        displays.append(&CheckMenuItem::with_id(
+            app,
+            display_row_id(None),
+            tr("All Displays"),
+            true,
+            state.display_id.is_none(),
+            None::<&str>,
+        )?)?;
+        if !state.displays.is_empty() {
+            displays.append(&PredefinedMenuItem::separator(app)?)?;
+        }
+    }
+    if let Some(note) = &state.displays_note {
+        displays.append(
+            &MenuItemBuilder::with_id("menu:displays-none", menu_text(note))
+                .enabled(false)
+                .build(app)?,
+        )?;
     }
     for entry in &state.displays {
         displays.append(&CheckMenuItem::with_id(
             app,
-            format!("menu:display:{}", entry.id),
-            &entry.label,
-            true,
+            display_row_id(Some(entry.id)),
+            menu_text(&entry.label),
+            !state.display_busy,
             state.display_id == Some(entry.id),
             None::<&str>,
         )?)?;
@@ -948,5 +999,33 @@ mod tests {
         }))
         .unwrap();
         assert!(!older.terminal);
+        // Nor does it say anything of displays shown one at a time.
+        assert!(!older.one_display_at_a_time && !older.display_busy);
+        assert_eq!(older.displays_note, None);
+    }
+
+    #[test]
+    fn a_boundary_display_list_parses_as_the_webview_sends_it() {
+        let state: SessionMenuState = serde_json::from_value(serde_json::json!({
+            "scalingMode": "fit", "quality": "auto", "grayLevels": 256,
+            "localCursor": "standard", "showRemoteCursor": false, "viewOnly": false,
+            "passthrough": false, "alwaysRefresh": false, "zoomLocked": false,
+            "edgePan": false, "filesAvailable": true, "layoutKnown": true,
+            "displays": [{ "id": 4294967295u32, "label": "Display 1 (1920×1080, main)" }],
+            "displayId": 4294967295u32, "oneDisplayAtATime": true,
+            "displayBusy": true, "displaysNote": null
+        }))
+        .unwrap();
+        assert!(state.one_display_at_a_time && state.display_busy);
+        // The row's id carries the computer's own number whole, and is the
+        // one the tick is looked for under.
+        assert_eq!(state.displays[0].id, 4294967295);
+        assert_eq!(display_row_id(state.display_id), "menu:display:4294967295");
+        assert_eq!(display_row_id(None), "menu:display:all");
+    }
+
+    #[test]
+    fn a_display_name_keeps_its_ampersand() {
+        assert_eq!(menu_text("Desk & Wall"), "Desk && Wall");
     }
 }
