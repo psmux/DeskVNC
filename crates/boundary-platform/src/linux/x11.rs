@@ -36,7 +36,8 @@ fn monitors(conn: &RustConnection, root: xproto::Window) -> Result<Vec<(u32, Str
     let reply = conn.randr_get_monitors(root, true)?.reply();
     let mut all = Vec::new();
     if let Ok(reply) = reply {
-        for (i, m) in reply.monitors.iter().enumerate() {
+        let listed = reply.monitors.iter().enumerate().collect();
+        for (i, m) in crate::main_first(listed, |(_, m)| m.primary) {
             let name = conn
                 .get_atom_name(m.name)
                 .ok()

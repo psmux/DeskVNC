@@ -10,6 +10,10 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* DeskVNC Support: unattended access on a computer with more than one display could show the wrong one. It took the first display the system listed, which on Windows can be a virtual display or a second screen. It now shows the main display.
+
 ## [0.37.12] (2026-12-30)
 
 ### Added

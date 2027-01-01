@@ -108,6 +108,18 @@ fn dpi_aware() {
     }
 }
 
+/// Put the display the system calls its main one at the front, and leave the
+/// rest in the order the system gave.
+///
+/// Everything that needs one display takes the first. Windows lists them in
+/// the order of its adapters, and a virtual display or a second screen can come
+/// before the one with the taskbar, so a helper used to get that one.
+fn main_first<T>(mut all: Vec<T>, main: impl Fn(&T) -> bool) -> Vec<T> {
+    all.sort_by_key(|d| !main(d));
+    all
+}
+
+/// The displays that can be shared, the main one first.
 pub fn displays() -> Result<Vec<Display>> {
     #[cfg(target_os = "linux")]
     return Ok(linux::displays()?
@@ -117,7 +129,7 @@ pub fn displays() -> Result<Vec<Display>> {
     #[cfg(not(target_os = "linux"))]
     dpi_aware();
     #[cfg(not(target_os = "linux"))]
-    Monitor::all()?
+    main_first(Monitor::all()?, |m| m.is_primary().unwrap_or(false))
         .into_iter()
         .map(|m| {
             Ok(Display {
@@ -1569,7 +1581,24 @@ pub fn open_input_settings() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::ansi_key_code;
+    use super::{ansi_key_code, main_first};
+
+    #[test]
+    fn the_main_display_comes_first_and_the_rest_keep_their_order() {
+        let order = |all: &[(u32, bool)]| -> Vec<u32> {
+            main_first(all.to_vec(), |d| d.1)
+                .into_iter()
+                .map(|d| d.0)
+                .collect()
+        };
+        // A small screen listed before the main one.
+        assert_eq!(order(&[(1, false), (10, true)]), [10, 1]);
+        assert_eq!(order(&[(1, false), (2, false), (3, true)]), [3, 1, 2]);
+        // Already first, or none marked: nothing moves.
+        assert_eq!(order(&[(1, true), (2, false)]), [1, 2]);
+        assert_eq!(order(&[(4, false), (2, false)]), [4, 2]);
+        assert!(order(&[]).is_empty());
+    }
 
     #[test]
     fn every_letter_and_digit_has_its_own_key_code() {
