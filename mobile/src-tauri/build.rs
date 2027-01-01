@@ -22,6 +22,7 @@ pub const COMMANDS: &[&str] = &[
     "session_frames_taken",
     "session_credentials",
     "session_choose_mac_session",
+    "session_show_display",
     "session_trust",
     "session_quality",
     "session_clipboard",

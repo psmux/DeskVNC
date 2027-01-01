@@ -149,6 +149,7 @@ pub fn run() {
             commands::session::session_frames_taken,
             commands::session::session_credentials,
             commands::session::session_choose_mac_session,
+            commands::session::session_show_display,
             commands::session::session_trust,
             commands::session::session_quality,
             commands::session::session_clipboard,

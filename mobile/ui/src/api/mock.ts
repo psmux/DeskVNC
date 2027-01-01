@@ -357,6 +357,9 @@ export function createMockSessions(describe: (hostId: string) => { name: string;
     async sessionChooseMacSession(sessionId: string) {
       sessionFor(sessionId);
     },
+    async sessionShowDisplay(sessionId: string) {
+      sessionFor(sessionId);
+    },
     async sessionQuality(sessionId: string) {
       sessionFor(sessionId);
     },

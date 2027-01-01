@@ -61,6 +61,13 @@ export const IconQuality = ({ size }: P) => (
   </Svg>
 );
 
+export const IconDisplay = ({ size }: P) => (
+  <Svg size={size}>
+    <rect x="2.5" y="4" width="19" height="12.5" rx="2.5" />
+    <path d="M12 16.5V20M8 20h8" />
+  </Svg>
+);
+
 export const IconClipboard = ({ size }: P) => (
   <Svg size={size}>
     <rect x="5" y="4.5" width="14" height="16.5" rx="2.5" />

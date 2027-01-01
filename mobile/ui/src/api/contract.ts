@@ -112,6 +112,13 @@ export type SessionEvent =
   /** Why the computer is not taking taps and keys, or null once it does again. */
   | { sessionId: string; type: "boundary-input"; trouble: string | null }
   /**
+   * Boundary only, from a computer with displays to offer: what it has, main
+   * one first, and the id of the one it shows. Sent when first known, on
+   * every change, and as the answer to every `sessionShowDisplay`, where an
+   * unchanged `shown` means it could not. An empty list takes it back.
+   */
+  | { sessionId: string; type: "boundary-displays"; shown: number; displays: HostDisplay[] }
+  /**
    * A Mac with someone at its screen offers a choice: ask them to share it,
    * or a separate session of one's own. Answer with `sessionChooseMacSession`.
    */
@@ -123,6 +130,17 @@ export type SessionEvent =
   | { sessionId: string; type: "ended"; durationS: number };
 
 export type BoundaryRoute = "direct" | "relay";
+
+/** One display of a Boundary computer. `id` holds for one connection only. */
+export interface HostDisplay {
+  id: number;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  primary: boolean;
+}
 
 export type KeyCombo = "ctrl-alt-del" | "win" | "alt-tab" | "cmd-tab" | "ctrl-c" | "ctrl-v" | "esc";
 
@@ -210,6 +228,8 @@ export interface Api {
   sessionTrust(sessionId: string, fingerprint: string, scheme: string, accept: boolean): Promise<void>;
   /** Answer `mac-session-choice`: true shares the screen of the person at the Mac. */
   sessionChooseMacSession(sessionId: string, share: boolean): Promise<void>;
+  /** Show another display of a Boundary computer. The next `boundary-displays` says what came of it. */
+  sessionShowDisplay(sessionId: string, display: number): Promise<void>;
   sessionQuality(sessionId: string, quality: Quality): Promise<void>;
   sessionClipboard(sessionId: string, text: string): Promise<void>;
   sessionSnapshot(sessionId: string, rgba: Uint8Array, width: number, height: number): Promise<void>;

@@ -357,6 +357,17 @@
   }
 }
 
+/* With the Display button there are eight, as two rows of four or one of eight. */
+.dv-s-tools.eight {
+  grid-template-columns: repeat(4, 76px);
+}
+
+@media (min-width: 760px) {
+  .dv-s-tools.eight {
+    grid-template-columns: repeat(8, 76px);
+  }
+}
+
 @keyframes dv-s-drop {
   from {
     opacity: 0;
@@ -1122,6 +1133,12 @@
 
 .dv-s-bars {
   width: 44px;
+  height: 34px;
+  color: var(--s-accent);
+}
+
+.dv-s-layout {
+  width: 72px;
   height: 34px;
   color: var(--s-accent);
 }

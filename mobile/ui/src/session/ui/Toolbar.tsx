@@ -7,9 +7,9 @@
  */
 import type { ReactNode } from "react";
 import type { TouchMode } from "../input/gestures";
-import { IconCamera, IconChevronDown, IconChevronUp, IconClipboard, IconKeyboard, IconKeys, IconPower, IconQuality, IconTouch, IconTrackpad } from "./icons";
+import { IconCamera, IconChevronDown, IconChevronUp, IconClipboard, IconDisplay, IconKeyboard, IconKeys, IconPower, IconQuality, IconTouch, IconTrackpad } from "./icons";
 
-export type ToolbarAction = "keyboard" | "mode" | "keys" | "quality" | "clipboard" | "snapshot" | "disconnect";
+export type ToolbarAction = "keyboard" | "mode" | "keys" | "quality" | "display" | "clipboard" | "snapshot" | "disconnect";
 
 function Btn({ icon, label, on, danger, onClick }: { icon: ReactNode; label: string; on?: boolean; danger?: boolean; onClick(): void }) {
   return (
@@ -27,6 +27,7 @@ export function Toolbar({
   keyboardOn,
   keysOn,
   hasClipboard,
+  hasDisplays,
   quiet,
   onToggle,
   onAction,
@@ -37,6 +38,8 @@ export function Toolbar({
   keyboardOn: boolean;
   keysOn: boolean;
   hasClipboard: boolean;
+  /** The computer has displays to choose from. */
+  hasDisplays?: boolean;
   /** Closed and shrunk to the small tab. */
   quiet?: boolean;
   onToggle(): void;
@@ -49,11 +52,12 @@ export function Toolbar({
         {open ? <IconChevronUp size={20} /> : <IconChevronDown size={quiet ? 16 : 20} />}
       </button>
       {open ? (
-        <div className="dv-s-tools" role="toolbar" aria-label="Session tools">
+        <div className={`dv-s-tools${hasDisplays ? " eight" : ""}`} role="toolbar" aria-label="Session tools">
           <Btn icon={<IconKeyboard />} label="Keyboard" on={keyboardOn} onClick={() => onAction("keyboard")} />
           <Btn icon={mode === "trackpad" ? <IconTrackpad /> : <IconTouch />} label={mode === "trackpad" ? "Trackpad" : "Touch"} onClick={() => onAction("mode")} />
           <Btn icon={<IconKeys />} label="Keys" on={keysOn} onClick={() => onAction("keys")} />
           <Btn icon={<IconQuality />} label="Quality" onClick={() => onAction("quality")} />
+          {hasDisplays ? <Btn icon={<IconDisplay />} label="Display" onClick={() => onAction("display")} /> : null}
           <Btn
             icon={
               <span className="dv-s-badge-wrap">

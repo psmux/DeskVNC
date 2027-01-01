@@ -866,6 +866,22 @@ pub async fn session_choose_mac_session(
         .await
 }
 
+/// Show another display of a Boundary computer, by the id the computer gave
+/// it in `boundary-displays`. Whether it did comes back as the next
+/// `boundary-displays` event, also when it could not.
+#[tauri::command]
+pub async fn session_show_display(
+    state: State<'_, AppState>,
+    session_id: String,
+    display: u32,
+) -> Result<(), String> {
+    if state.drivers.boundary.show_display(&session_id, display) {
+        Ok(())
+    } else {
+        Err(format!("unknown session: {session_id}"))
+    }
+}
+
 #[tauri::command]
 pub async fn session_quality(
     state: State<'_, AppState>,

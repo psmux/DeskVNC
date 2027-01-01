@@ -8,7 +8,7 @@ import type { ConnectTarget, FoundComputer, Host, HostDraft } from "../api/contr
 import type { TabKey } from "../art/Icons";
 import { autoSaveDraft, certCommonName, isSaved, type AutoSave } from "../lib/autosave";
 import { haptic } from "../lib/haptics";
-import { readPrefs } from "../lib/prefs";
+import { forgetDisplayChoice, readPrefs } from "../lib/prefs";
 import { newWizard, type WizardState } from "../lib/wizard";
 import type { ConnectedInfo } from "../session/SessionScreen";
 
@@ -196,6 +196,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const deleteHost = useCallback(async (id: string) => {
     await api.hostsDelete(id);
+    forgetDisplayChoice(id);
     setHosts((list) => list.filter((h) => h.id !== id));
     haptic("warning");
   }, []);

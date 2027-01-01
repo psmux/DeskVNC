@@ -315,6 +315,12 @@
           "markdownDescription": "Enables the session_save_host command without any pre-configured scope."
         },
         {
+          "description": "Enables the session_show_display command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-session-show-display",
+          "markdownDescription": "Enables the session_show_display command without any pre-configured scope."
+        },
+        {
           "description": "Enables the session_snapshot command without any pre-configured scope.",
           "type": "string",
           "const": "allow-session-snapshot",
@@ -481,6 +487,12 @@
           "type": "string",
           "const": "deny-session-save-host",
           "markdownDescription": "Denies the session_save_host command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the session_show_display command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-session-show-display",
+          "markdownDescription": "Denies the session_show_display command without any pre-configured scope."
         },
         {
           "description": "Denies the session_snapshot command without any pre-configured scope.",
