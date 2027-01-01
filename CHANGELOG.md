@@ -10,6 +10,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+## [0.37.13] (2027-01-01)
+
 ### Added
 
 * Boundary: the Displays menu lists the displays of a computer with unattended access and two or more of them, and choosing one shows it. The computer sends one display at a time. The choice is remembered for that computer and put back on the next connection. Both computers need this version.
