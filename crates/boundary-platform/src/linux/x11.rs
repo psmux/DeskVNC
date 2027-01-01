@@ -259,12 +259,6 @@ impl Screen {
         }
     }
     fn look(&mut self) -> Result<Option<Raw>> {
-        let whole = Rect {
-            x: 0,
-            y: 0,
-            width: self.area.width,
-            height: self.area.height,
-        };
         let recheck = self.checked.elapsed() >= RECHECK;
         let rects = match self.damage.as_mut() {
             Some(d) => {
@@ -296,6 +290,13 @@ impl Screen {
             self.checked = Instant::now();
             self.refresh_area()?;
         }
+        // Only now: the monitor may have another size than a moment ago.
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: self.area.width,
+            height: self.area.height,
+        };
         let damage = match rects {
             Some(rects) if !self.first && !recheck && !rects.is_empty() => {
                 // Only the cells whose pixels changed: a program that draws
