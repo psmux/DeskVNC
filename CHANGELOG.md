@@ -10,6 +10,12 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Fixed
+
+* Mac: DeskVNC could freeze when the keyboard was handed to a remote screen and
+  taken back at almost the same moment, for example by clicking into a session
+  and straight out again.
+
 ## [0.37.13] (2027-01-01)
 
 ### Added

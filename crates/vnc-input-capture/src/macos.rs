@@ -441,10 +441,18 @@ impl KeyboardCapture for MacCapture {
         // Stop swallowing *first*: even if the run loop takes a moment to wind
         // down, no further key is taken from the user.
         self.shared.running.store(false, Ordering::Relaxed);
-        if let Some(runloop) = self.shared.runloop.lock().take() {
-            runloop.stop();
-        }
         if let Some(handle) = self.thread.take() {
+            // `CFRunLoopStop` is forgotten when the loop is not running yet, and
+            // the tap thread publishes its run loop a moment before it enters
+            // it. One call could therefore be lost and the join below would
+            // never return, so ask again until the thread has ended.
+            while !handle.is_finished() {
+                let runloop = self.shared.runloop.lock().clone();
+                if let Some(runloop) = runloop {
+                    runloop.stop();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             // Joining is deliberate: `stop()` must not return while a tap could
             // still be alive.
             let _ = handle.join();
@@ -596,6 +604,30 @@ mod tests {
         assert_eq!(capture.status(), CaptureStatus::Inactive);
         capture.stop(); // idempotent
         assert_eq!(capture.status(), CaptureStatus::Inactive);
+    }
+
+    /// Stopping right after starting used to lose the stop now and then, and
+    /// wait for ever. Needs the Accessibility grant to reach the run loop;
+    /// without it every round is the harmless refusal.
+    #[test]
+    fn stopping_right_after_starting_always_returns() {
+        let (done, finished) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                let (tx, _rx) = crossbeam_channel::unbounded();
+                let mut capture = MacCapture::new(tx);
+                let _ = capture.start();
+                capture.stop();
+                assert_eq!(capture.status(), CaptureStatus::Inactive);
+            }
+            let _ = done.send(());
+        });
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .is_ok(),
+            "stop() did not return"
+        );
     }
 
     #[test]
