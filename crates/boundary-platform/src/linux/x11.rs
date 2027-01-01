@@ -7,7 +7,7 @@
 //! the screen is read whole over the socket and compared with the last one.
 use super::{Area, Raw, bgrx_to_rgba};
 use anyhow::{Context, Result, bail, ensure};
-use boundary_session::Rect;
+use boundary_session::{HostDisplay, Rect};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
@@ -28,32 +28,44 @@ pub(crate) fn displays() -> Result<Vec<(u32, String)>> {
     let root = conn.setup().roots[screen].root;
     Ok(monitors(&conn, root)?
         .into_iter()
-        .map(|(id, name, area)| (id, format!("{name} ({} × {})", area.width, area.height)))
+        .map(|m| (m.id, format!("{} ({} × {})", m.name, m.width, m.height)))
         .collect())
 }
 
-fn monitors(conn: &RustConnection, root: xproto::Window) -> Result<Vec<(u32, String, Area)>> {
+fn area_of(m: &HostDisplay) -> Area {
+    Area {
+        x: m.x,
+        y: m.y,
+        width: m.width,
+        height: m.height,
+    }
+}
+
+/// The monitors, the main one first. It asks the server what it knows and
+/// never has it look for monitors, which can take a second.
+fn monitors(conn: &RustConnection, root: xproto::Window) -> Result<Vec<HostDisplay>> {
     let reply = conn.randr_get_monitors(root, true)?.reply();
     let mut all = Vec::new();
     if let Ok(reply) = reply {
-        let listed = reply.monitors.iter().enumerate().collect();
-        for (i, m) in crate::main_first(listed, |(_, m)| m.primary) {
+        for (i, m) in reply.monitors.iter().enumerate() {
             let name = conn
                 .get_atom_name(m.name)
                 .ok()
                 .and_then(|c| c.reply().ok())
                 .map(|r| String::from_utf8_lossy(&r.name).into_owned())
                 .unwrap_or_else(|| format!("Screen {}", i + 1));
-            let area = Area {
+            // The id xcap used, so a choice made before still means the same
+            // monitor; a monitor with no output, as on Xvfb, gets its index.
+            let id = m.outputs.first().copied().unwrap_or(i as u32);
+            all.push(HostDisplay {
+                id,
+                name,
                 x: m.x as i32,
                 y: m.y as i32,
                 width: m.width as u32,
                 height: m.height as u32,
-            };
-            // The id xcap used, so a choice made before still means the same
-            // monitor; a monitor with no output, as on Xvfb, gets its index.
-            let id = m.outputs.first().copied().unwrap_or(i as u32);
-            all.push((id, name, area));
+                primary: m.primary,
+            });
         }
     }
     if all.is_empty() {
@@ -63,18 +75,17 @@ fn monitors(conn: &RustConnection, root: xproto::Window) -> Result<Vec<(u32, Str
             .iter()
             .find(|s| s.root == root)
             .context("No X screen")?;
-        all.push((
-            0,
-            "Screen".into(),
-            Area {
-                x: 0,
-                y: 0,
-                width: s.width_in_pixels as u32,
-                height: s.height_in_pixels as u32,
-            },
-        ));
+        all.push(HostDisplay {
+            id: 0,
+            name: "Screen".into(),
+            x: 0,
+            y: 0,
+            width: s.width_in_pixels as u32,
+            height: s.height_in_pixels as u32,
+            primary: true,
+        });
     }
-    Ok(all)
+    Ok(crate::place::listing(all))
 }
 
 /// A System V shared memory segment attached to this process and the server.
@@ -136,7 +147,10 @@ struct Damage {
 pub(crate) struct Screen {
     conn: RustConnection,
     root: xproto::Window,
+    /// The monitor asked for.
     id: u32,
+    /// The monitor read: another one while the one asked for is unplugged.
+    shown: u32,
     area: Area,
     shm: Option<Shm>,
     damage: Option<Damage>,
@@ -170,16 +184,14 @@ impl Screen {
             "This X display uses a pixel format other than 32 bit BGRX"
         );
         let all = monitors(&conn, root)?;
-        let area = all
-            .iter()
-            .find(|(i, _, _)| *i == id)
-            .or(all.first())
-            .map(|(_, _, a)| *a)
+        let monitor = crate::place::still(&all, id, "")
             .context("The selected display is no longer connected")?;
+        let area = area_of(monitor);
         let mut this = Self {
             conn,
             root,
             id,
+            shown: monitor.id,
             area,
             shm: None,
             damage: None,
@@ -213,6 +225,14 @@ impl Screen {
     pub fn area(&self) -> Area {
         self.area
     }
+    /// The monitors there are, the main one first.
+    pub fn displays(&self) -> Result<Vec<HostDisplay>> {
+        monitors(&self.conn, self.root)
+    }
+    /// The monitor being read.
+    pub fn shown(&self) -> u32 {
+        self.shown
+    }
     pub fn damage(&self) -> bool {
         self.damage.is_some()
     }
@@ -221,13 +241,24 @@ impl Screen {
     }
 
     /// The screen if it changed since the last call.
+    ///
+    /// The server refuses to read where a monitor was before it was unplugged
+    /// or made smaller. Then it is looked up again at once, and read where it
+    /// is now, or the main one in its place. Only a refusal with every
+    /// monitor where it was is an error.
     pub fn next(&mut self) -> Result<Option<Raw>> {
-        let whole = Rect {
-            x: 0,
-            y: 0,
-            width: self.area.width,
-            height: self.area.height,
-        };
+        match self.look() {
+            Err(error) => {
+                if self.refresh_area()? {
+                    self.look()
+                } else {
+                    Err(error)
+                }
+            }
+            looked => looked,
+        }
+    }
+    fn look(&mut self) -> Result<Option<Raw>> {
         let recheck = self.checked.elapsed() >= RECHECK;
         let rects = match self.damage.as_mut() {
             Some(d) => {
@@ -259,6 +290,13 @@ impl Screen {
             self.checked = Instant::now();
             self.refresh_area()?;
         }
+        // Only now: the monitor may have another size than a moment ago.
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: self.area.width,
+            height: self.area.height,
+        };
         let damage = match rects {
             Some(rects) if !self.first && !recheck && !rects.is_empty() => {
                 // Only the cells whose pixels changed: a program that draws
@@ -288,18 +326,17 @@ impl Screen {
         }))
     }
 
-    /// Follow a monitor that moved or changed size.
-    fn refresh_area(&mut self) -> Result<()> {
+    /// Follow a monitor that moved or changed size, and go to the main one
+    /// while it is unplugged. True if what is read changed.
+    fn refresh_area(&mut self) -> Result<bool> {
         let all = monitors(&self.conn, self.root)?;
-        let Some(area) = all
-            .iter()
-            .find(|(i, _, _)| *i == self.id)
-            .or(all.first())
-            .map(|(_, _, a)| *a)
-        else {
-            return Ok(());
+        let Some(monitor) = crate::place::still(&all, self.id, "") else {
+            return Ok(false);
         };
-        if area != self.area {
+        self.shown = monitor.id;
+        let area = area_of(monitor);
+        let moved = area != self.area;
+        if moved {
             self.area = area;
             self.rgba = vec![0; area.width as usize * area.height as usize * 4];
             self.first = true;
@@ -308,7 +345,7 @@ impl Screen {
                 self.shm = Shm::new(&self.conn, self.rgba.len()).ok();
             }
         }
-        Ok(())
+        Ok(moved)
     }
 
     /// Read `rect` of the screen into `rgba` and return what of it differed

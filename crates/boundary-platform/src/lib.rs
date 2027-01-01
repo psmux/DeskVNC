@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, ensure};
-use boundary_session::{Button, Desktop, Frame, Input, InputTrouble, InputUnavailable, Key, Rect};
+use boundary_session::{
+    Button, Desktop, Frame, HostDisplays, Input, InputTrouble, InputUnavailable, Key, Rect,
+};
 use enigo::{Axis, Coordinate, Direction, Enigo, Keyboard, Mouse, NewConError, Settings};
 #[cfg(not(target_os = "linux"))]
 use xcap::Monitor;
@@ -10,6 +12,7 @@ mod damage;
 mod dxgi;
 #[cfg(target_os = "linux")]
 mod linux;
+mod place;
 mod retry;
 #[cfg(target_os = "linux")]
 pub use linux::broker::{kms_frame, kms_probe, kms_serve};
@@ -250,6 +253,15 @@ fn capture_pixels(monitor: &Monitor) -> Result<(u32, u32, Vec<u8>)> {
     Ok((width, height, pixels.into_raw()))
 }
 
+/// The display xcap knows by this ID, if it is still connected.
+#[cfg(not(target_os = "linux"))]
+fn find_monitor(id: u32) -> Result<Monitor> {
+    Monitor::all()?
+        .into_iter()
+        .find(|m| m.id().ok() == Some(id))
+        .context("The selected display is no longer connected")
+}
+
 /// The whole of a screen as a rectangle.
 #[cfg(windows)]
 fn whole_rect(frame: &Frame) -> Rect {
@@ -307,8 +319,16 @@ const SWITCH_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 /// Mac without it the picture is the wallpaper alone, at the same cost, which
 /// is what makes this usable for timing a machine over SSH.
 pub struct Capturer {
+    /// The display shown, or on Windows the one that is shown again once the
+    /// secure desktop is gone (see [`Self::target`]).
     #[cfg(not(target_os = "linux"))]
     monitor: Monitor,
+    /// Its name, to know it by if Windows gives it another handle.
+    #[cfg(windows)]
+    name: String,
+    /// When it was last seen to be connected.
+    #[cfg(windows)]
+    seen: Option<std::time::Instant>,
     /// X11 through shared memory, or a Wayland portal stream.
     #[cfg(target_os = "linux")]
     linux: linux::Screen,
@@ -377,10 +397,7 @@ impl Capturer {
     fn with(id: u32, accelerated: bool, max: (u32, u32)) -> Result<Self> {
         dpi_aware();
         #[cfg(not(target_os = "linux"))]
-        let monitor = Monitor::all()?
-            .into_iter()
-            .find(|m| m.id().ok() == Some(id))
-            .context("The selected display is no longer connected")?;
+        let monitor = find_monitor(id)?;
         Ok(Self {
             #[cfg(target_os = "macos")]
             stream: accelerated
@@ -412,6 +429,10 @@ impl Capturer {
             #[cfg(windows)]
             elevated_allowed: true,
             accelerated,
+            #[cfg(windows)]
+            name: place::at(id).map(|d| d.name).unwrap_or_default(),
+            #[cfg(windows)]
+            seen: None,
             #[cfg(not(target_os = "linux"))]
             monitor,
             #[cfg(target_os = "linux")]
@@ -420,6 +441,143 @@ impl Capturer {
             damage: None,
             last: None,
         })
+    }
+    /// The computer's displays, the main one first, where one of them can be
+    /// chosen here. `None` on Wayland, where the person chose in the
+    /// desktop's own prompt, in a remote desktop session, whose displays are
+    /// the other computer's, and while no display is on.
+    fn displays(&self) -> Option<HostDisplays> {
+        #[cfg(windows)]
+        if system::remote_session() {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        let displays = self.linux.displays()?.ok()?;
+        #[cfg(not(target_os = "linux"))]
+        let displays = place::listed().ok()?;
+        #[cfg(windows)]
+        let name = self.name.as_str();
+        #[cfg(not(windows))]
+        let name = "";
+        // One that was unplugged a moment ago is about to give way, and this
+        // says already to which.
+        let shown = place::still(&displays, self.shown()?, name)?.id;
+        Some(HostDisplays { displays, shown })
+    }
+    /// The display shown, or that is shown again once the secure desktop is
+    /// gone.
+    fn shown(&self) -> Option<u32> {
+        #[cfg(target_os = "linux")]
+        return self.linux.shown();
+        #[cfg(not(target_os = "linux"))]
+        self.monitor.id().ok()
+    }
+    /// Show another display from now on. What a helper may do, the way to
+    /// the SYSTEM copy and whether the secure desktop is up all stay. On an
+    /// error this goes on showing what it did.
+    fn show(&mut self, id: u32) -> Result<()> {
+        let now = self
+            .displays()
+            .context("This computer cannot switch displays")?;
+        place::asked(&now.displays, id)?;
+        #[cfg(target_os = "linux")]
+        {
+            self.linux = linux::Screen::open(id, self.accelerated)?;
+            self.forget();
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.take(find_monitor(id)?)?;
+        Ok(())
+    }
+    /// Nothing of the display shown before is handed over again.
+    fn forget(&mut self) {
+        self.last = None;
+        self.damage = None;
+    }
+    /// Capture `monitor` from now on.
+    #[cfg(windows)]
+    fn take(&mut self, monitor: Monitor) -> Result<()> {
+        self.name = place::at(monitor.id()?).map(|d| d.name).unwrap_or_default();
+        self.monitor = monitor;
+        self.seen = None;
+        // A new one is opened by the next capture, on the thread that does
+        // it. Two displays can be duplicated at once, so the old one going
+        // after the new one was found is soon enough.
+        self.duplication = None;
+        self.retry = None;
+        self.withheld = false;
+        self.away_whole = true;
+        self.forget();
+        Ok(())
+    }
+    /// Capture `monitor` from now on, once there is a picture of it.
+    #[cfg(target_os = "macos")]
+    fn take(&mut self, monitor: Monitor) -> Result<()> {
+        let id = monitor.id()?;
+        let stream = self
+            .accelerated
+            .then(|| sck::Stream::open(id, self.max).ok())
+            .flatten();
+        if stream.is_none() {
+            capture_pixels(&monitor)?;
+        }
+        self.stream = stream;
+        self.monitor = monitor;
+        self.forget();
+        Ok(())
+    }
+    /// The display to capture right now. The secure desktop is shown from
+    /// the main one, which is where Windows puts its prompts, and the chosen
+    /// display comes back after it: moving from one desktop to the other
+    /// drops the duplication, and the next one is opened for this.
+    #[cfg(windows)]
+    fn target(&self) -> Monitor {
+        if system::following()
+            && system::attached_secure()
+            && let Some(main) = place::listed()
+                .ok()
+                .and_then(|all| all.first().map(|d| d.id))
+            && let Ok(monitor) = find_monitor(main)
+        {
+            return monitor;
+        }
+        self.monitor.clone()
+    }
+    /// Move to the main display if the one shown was unplugged. Asked while
+    /// there is no duplication, which an unplugged display loses, and once a
+    /// second otherwise, in case it did not.
+    #[cfg(windows)]
+    fn stay_on_a_display(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+        if self.duplication.is_some() && self.seen.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.seen = Some(std::time::Instant::now());
+        let Ok(id) = self.monitor.id() else { return };
+        if place::at(id).is_some() {
+            return;
+        }
+        let Ok(all) = place::listed() else { return };
+        if let Some(next) = place::still(&all, id, &self.name)
+            && let Ok(monitor) = find_monitor(next.id)
+            && self.take(monitor).is_ok()
+        {
+            eprintln!("The display shown is gone. Showing {} now", next.name);
+        }
+    }
+    /// Move to the main display if the one shown was unplugged, which ends
+    /// its stream. With every display asleep there is none to move to.
+    #[cfg(target_os = "macos")]
+    fn stay_on_a_display(&mut self) {
+        let Ok(id) = self.monitor.id() else { return };
+        let Ok(all) = place::listed() else { return };
+        if let Some(next) = place::still(&all, id, "")
+            && next.id != id
+            && let Ok(monitor) = find_monitor(next.id)
+            && self.take(monitor).is_ok()
+        {
+            eprintln!("The display shown is gone. Showing {} now", next.name);
+        }
     }
     /// Whether screens come from a ScreenCaptureKit stream or Desktop
     /// Duplication, which hand over only changed screens.
@@ -490,6 +648,7 @@ impl Capturer {
                 _ => return Ok(self.secure_frame()),
             }
         }
+        self.stay_on_a_display();
         // Held back a black screen and nothing better came: take the
         // screen the slow way, which is drawn by now.
         if self.withheld && !self.switching() {
@@ -574,6 +733,15 @@ impl Capturer {
                 // Stopped, as when the display went away: ask for pictures
                 // instead, which says what is wrong if that fails too.
                 Ok(None) | Err(_) => self.stream = None,
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.stay_on_a_display();
+            // A new stream starts with a screen of its own.
+            if let Some(Ok(Some(frame))) = self.stream.as_ref().map(sck::Stream::next) {
+                self.last = Some(frame.clone());
+                return Ok(Some(frame));
             }
         }
         #[cfg(target_os = "linux")]
@@ -779,6 +947,25 @@ impl Capturer {
             }
             route::Way::Lent => {
                 let away = self.away;
+                // A SYSTEM copy this old points at the main display only, so
+                // a click would land there and not on the display shown.
+                // Keys go where the focus is, and letting go is never
+                // refused.
+                let points = matches!(
+                    input,
+                    Input::Move { .. } | Input::Button { down: true, .. } | Input::Scroll { .. }
+                );
+                if !away
+                    && points
+                    && self
+                        .monitor
+                        .id()
+                        .ok()
+                        .and_then(place::at)
+                        .is_some_and(|d| !d.primary)
+                {
+                    return refused(ELEVATED_OLD_SERVICE);
+                }
                 let link = self.link.as_mut()?;
                 match link.input(input.clone()) {
                     Ok(()) => Some(Ok(())),
@@ -837,7 +1024,7 @@ impl Capturer {
                 self.trouble = Some("A remote desktop session".into());
                 return None;
             }
-            let id = self.monitor.id().ok()?;
+            let id = self.target().id().ok()?;
             match dxgi::Duplication::open(id, self.max) {
                 Ok(duplication) => self.duplication = Some(duplication),
                 Err(e) => {
@@ -877,6 +1064,9 @@ impl Capturer {
     }
     #[cfg(not(target_os = "linux"))]
     fn grab(&mut self) -> Result<Frame> {
+        #[cfg(windows)]
+        let (width, height, rgba) = capture_pixels(&self.target())?;
+        #[cfg(target_os = "macos")]
         let (width, height, rgba) = capture_pixels(&self.monitor)?;
         self.shrink(Frame {
             width,
@@ -929,6 +1119,8 @@ struct Shared {
     secure_allowed: std::sync::atomic::AtomicBool,
     elevated_allowed: std::sync::atomic::AtomicBool,
     away: std::sync::atomic::AtomicBool,
+    /// The display captured, which changes by itself when it is unplugged.
+    shown: std::sync::atomic::AtomicU32,
 }
 
 /// A capturer on a thread of its own, which follows the input desktop as
@@ -953,6 +1145,9 @@ impl boundary_session::Capture for Threaded {
         self.shared
             .away
             .store(self.capturer.away, Ordering::Release);
+        if let Some(id) = self.capturer.shown() {
+            self.shared.shown.store(id, Ordering::Release);
+        }
         captured
     }
     fn capture_damage(&self) -> Option<Vec<Rect>> {
@@ -1037,9 +1232,7 @@ impl NativeDesktop {
     /// Where a pointer at `x`, `y` across the shared screen goes, in the
     /// coordinates the injector takes.
     fn pointer_at(&mut self, x: f32, y: f32) -> Result<(i32, i32)> {
-        let at = |origin: i32, size: u32, f: f32| {
-            origin + (f * size.saturating_sub(1) as f32).round() as i32
-        };
+        use place::along as at;
         #[cfg(target_os = "linux")]
         {
             if let Some(area) = self.screen.linux.area() {
@@ -1049,12 +1242,45 @@ impl NativeDesktop {
             let (w, h) = self.injector()?.main_display()?;
             Ok((at(0, w.max(0) as u32, x), at(0, h.max(0) as u32, y)))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            // The secure desktop is shown from the main display, whichever
+            // one was chosen (see `Capturer::target`).
+            let secure = system::following() && system::attached_secure();
+            let shown = self.screen.monitor.id()?;
+            let here = match place::at(shown).filter(|_| !secure) {
+                Some(here) => here,
+                None => {
+                    let all = place::listed()?;
+                    let here = if secure {
+                        all.first()
+                    } else {
+                        place::still(&all, shown, &self.screen.name)
+                    };
+                    here.cloned().context("No display to point at")?
+                }
+            };
+            Ok((at(here.x, here.width, x), at(here.y, here.height, y)))
+        }
+        #[cfg(target_os = "macos")]
         {
             // xcap reports macOS display bounds in points, matching CGEvent coordinates.
             let m = &self.screen.monitor;
             Ok((at(m.x()?, m.width()?, x), at(m.y()?, m.height()?, y)))
         }
+    }
+    /// Put the pointer on this pixel of the desktop.
+    fn move_pointer(&mut self, x: i32, y: i32) -> Result<()> {
+        let injector = self.injector()?;
+        #[cfg(windows)]
+        {
+            let (width, height) = injector.main_display()?;
+            if !(0..width).contains(&x) || !(0..height).contains(&y) {
+                return place::move_pointer(x, y);
+            }
+        }
+        injector.move_mouse(x, y, Coordinate::Abs)?;
+        Ok(())
     }
     /// On Wayland the clipboard goes through the portal session or not at
     /// all: `Some(None)` there when the desktop has no RemoteDesktop portal
@@ -1179,8 +1405,10 @@ impl NativeDesktop {
     /// Where capture runs on a thread of its own, take over whether it found
     /// the secure desktop, so input goes where the screen is. Coming back
     /// lets go of whatever was held down there, as the capturer itself does.
+    /// The display goes the same way: the capture thread is the first to
+    /// know that the one shown was unplugged.
     #[cfg(windows)]
-    fn sync_away(&mut self) {
+    fn sync_capture(&mut self) {
         let Some(shared) = self.threaded.as_ref() else {
             return;
         };
@@ -1192,6 +1420,12 @@ impl NativeDesktop {
             link.leave();
         }
         self.screen.away = away;
+        let shown = shared.shown.load(std::sync::atomic::Ordering::Acquire);
+        if self.screen.shown() != Some(shown)
+            && let Ok(monitor) = find_monitor(shown)
+        {
+            let _ = self.screen.take(monitor);
+        }
     }
 }
 impl Desktop for NativeDesktop {
@@ -1218,25 +1452,31 @@ impl Desktop for NativeDesktop {
     /// kept for where the display is, which pointer moves need.
     #[cfg(windows)]
     fn capture_thread(&mut self) -> Option<boundary_session::CaptureMaker> {
-        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
         let id = self.screen.monitor.id().ok()?;
         let shared = std::sync::Arc::new(Shared {
             secure_allowed: AtomicBool::new(self.screen.secure_allowed),
             elevated_allowed: AtomicBool::new(self.screen.elevated_allowed),
             away: AtomicBool::new(self.screen.away),
+            shown: AtomicU32::new(id),
         });
         self.threaded = Some(shared.clone());
         Some(Box::new(move || {
-            Ok(Box::new(Threaded {
-                capturer: Capturer::new(id)?,
-                shared,
-            }) as Box<dyn boundary_session::Capture>)
+            // Unplugged since it was chosen: the main one instead.
+            let capturer = match Capturer::new(id) {
+                Ok(capturer) => capturer,
+                Err(_) => Capturer::new(primary_display()?)?,
+            };
+            if let Some(id) = capturer.shown() {
+                shared.shown.store(id, Ordering::Release);
+            }
+            Ok(Box::new(Threaded { capturer, shared }) as Box<dyn boundary_session::Capture>)
         }))
     }
     fn input(&mut self, input: Input) -> Result<()> {
         input.validate()?;
         #[cfg(windows)]
-        self.sync_away();
+        self.sync_capture();
         #[cfg(windows)]
         if let Some(done) = self.screen.secure_input(&input) {
             return done;
@@ -1264,7 +1504,7 @@ impl Desktop for NativeDesktop {
         match input {
             Input::Move { x, y } => {
                 let (px, py) = self.pointer_at(x, y)?;
-                self.injector()?.move_mouse(px, py, Coordinate::Abs)?;
+                self.move_pointer(px, py)?;
             }
             Input::Button { button, down } => {
                 self.injector()?
@@ -1276,6 +1516,22 @@ impl Desktop for NativeDesktop {
             Input::Text(text) => self.injector()?.text(&text)?,
             Input::Scroll { lines } => self.injector()?.scroll(lines, Axis::Vertical)?,
             Input::Release => self.release(),
+        }
+        Ok(())
+    }
+    fn displays(&mut self) -> Option<HostDisplays> {
+        #[cfg(windows)]
+        self.sync_capture();
+        self.screen.displays()
+    }
+    fn show_display(&mut self, id: u32) -> Result<()> {
+        // Nothing stays pressed on the display being left.
+        self.release();
+        self.screen.show(id)?;
+        // What the last capture thread said is about the display just left.
+        #[cfg(windows)]
+        {
+            self.threaded = None;
         }
         Ok(())
     }
@@ -1338,7 +1594,7 @@ impl Desktop for NativeDesktop {
     }
     fn release(&mut self) {
         #[cfg(windows)]
-        self.sync_away();
+        self.sync_capture();
         #[cfg(windows)]
         self.screen.secure_release();
         #[cfg(target_os = "linux")]
@@ -1598,6 +1854,30 @@ mod tests {
         assert_eq!(order(&[(1, true), (2, false)]), [1, 2]);
         assert_eq!(order(&[(4, false), (2, false)]), [4, 2]);
         assert!(order(&[]).is_empty());
+    }
+
+    /// Needs a screen, which a build machine reached over SSH has not.
+    #[cfg(windows)]
+    #[test]
+    fn a_switch_keeps_what_the_helper_may_do_and_refuses_an_unknown_display() {
+        let Ok(mut screen) = super::primary_display().and_then(super::Capturer::new) else {
+            eprintln!("No display here: not checked");
+            return;
+        };
+        let Some(now) = screen.displays() else {
+            eprintln!("A remote desktop session: not checked");
+            return;
+        };
+        screen.limit(false, false);
+        screen.away = true;
+        assert!(screen.show(u32::MAX).is_err());
+        assert_eq!(screen.shown(), Some(now.shown));
+        for display in &now.displays {
+            screen.show(display.id).unwrap();
+            assert_eq!(screen.shown(), Some(display.id));
+            assert_eq!(screen.displays().unwrap().shown, display.id);
+            assert!(!screen.secure_allowed && !screen.elevated_allowed && screen.away);
+        }
     }
 
     #[test]
