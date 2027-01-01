@@ -36,7 +36,11 @@ import { SessionScreen } from "../SessionScreen";
 
 const g = globalThis as unknown as Record<string, unknown>;
 g.IS_REACT_ACT_ENVIRONMENT = true;
-g.ResizeObserver ??= class {
+let stageChanged: () => void = () => {};
+g.ResizeObserver = class {
+  constructor(cb: () => void) {
+    stageChanged = cb;
+  }
   observe(): void {}
   disconnect(): void {}
 };
@@ -197,6 +201,29 @@ describe("switching", () => {
       expect(seen.transform!.scaleX).toBeCloseTo((400 * (window.devicePixelRatio || 1)) / w);
       expect(seen.cursor).toEqual({ x: w / 2, y: 360 });
     }
+  });
+
+  it("does not bring the old view back when the phone keyboard closes after a switch", async () => {
+    const vv = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0 });
+    vi.stubGlobal("visualViewport", vv);
+    await open();
+    await list(1);
+    const start = seen.transform;
+    await zoomIn();
+    const keyboard = (px: number) =>
+      act(async () => {
+        vv.height = window.innerHeight - px;
+        vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({ left: 0, top: 0, width: 400, height: 800 - px } as DOMRect);
+        vv.dispatchEvent(new Event("resize"));
+        stageChanged();
+      });
+    await keyboard(320);
+    expect(host.querySelector(".kb-open")).not.toBeNull();
+    await list(2);
+    await keyboard(0);
+    expect(host.querySelector(".kb-open")).toBeNull();
+    expect(seen.transform).toEqual(start);
+    vi.unstubAllGlobals();
   });
 
   it("leaves a zoomed view alone when the list only repeats", async () => {
