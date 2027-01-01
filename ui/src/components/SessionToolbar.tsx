@@ -24,6 +24,7 @@ import type {
   SessionState,
   SessionStats,
 } from "../lib/types";
+import { switchingText } from "../lib/boundaryDisplays";
 import { displayLabel } from "../lib/displays";
 import type { LocalCursor } from "../state/SettingsContext";
 import type { CaptureStatus } from "../lib/tauri";
@@ -164,6 +165,10 @@ export interface SessionToolbarProps {
   /** Selected option id, or null for the whole desktop. */
   displayId: number | null;
   onDisplay: (id: number | null) => void;
+  /** Boundary only: the display asked for, until the computer answers. */
+  displayBusyId?: number | null;
+  /** Boundary only: what to say when there is no display to choose. */
+  displaysNote?: string | null;
   /** Scrollbars over a desktop bigger than the window (issue #139). */
   scrollbars: boolean;
   onScrollbars: (on: boolean) => void;
@@ -241,6 +246,7 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
 
   const [collapsed, setCollapsed] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const switchingDisplay = props.displayBusyId != null;
   const idleTimer = useRef(0);
   const dragging = useRef(false);
   /** Read inside callbacks that must not collapse an already-collapsed bar. */
@@ -698,7 +704,10 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
         <ToolButton label="Displays" active={openMenu === "displays"} onClick={() => setOpenMenu(openMenu === "displays" ? null : "displays")}>
           <IconMonitor size={15} />
           {props.displayId !== null ? (
-            <span className="text-xs text-secondary">
+            <span
+              className={classNames("text-xs text-secondary", switchingDisplay && "animate-pulse")}
+              aria-busy={switchingDisplay || undefined}
+            >
               {displayBadge(props.screens, props.displayId)}
             </span>
           ) : null}
@@ -969,7 +978,28 @@ export function SessionToolbar(props: SessionToolbarProps): ReactNode {
               ))}
             </div>
           ) : null}
-          {openMenu === "displays" ? (
+          {openMenu === "displays" && props.protocol === "boundary" ? (
+            // One display at a time, as the computer lists them: no whole
+            // desktop to go back to, and nothing to detect or guess.
+            <div>
+              {props.screens.map((s, i) => (
+                <MenuRow
+                  key={s.id}
+                  selected={props.displayId === s.id}
+                  disabled={switchingDisplay}
+                  onClick={() => props.onDisplay(s.id)}
+                >
+                  {displayLabel(s, i)}
+                  {props.displayBusyId === s.id ? (
+                    <span className="ml-auto pl-3 text-2xs text-tertiary">{switchingText()}</span>
+                  ) : null}
+                </MenuRow>
+              ))}
+              {props.displaysNote ? (
+                <p className="px-2.5 py-1 text-2xs text-tertiary">{props.displaysNote}</p>
+              ) : null}
+            </div>
+          ) : openMenu === "displays" ? (
             <div>
               <MenuRow selected={props.displayId === null} onClick={() => props.onDisplay(null)}>
                 All displays

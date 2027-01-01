@@ -101,7 +101,14 @@ function sanitize(base: ViewPrefs, raw: Partial<ViewPrefs> | null): ViewPrefs {
     [d.id, d.x, d.y, d.width, d.height].every((n) => typeof n === "number" && Number.isFinite(n)) &&
     d.width > 0 &&
     d.height > 0
-      ? { id: d.id, x: d.x, y: d.y, width: d.width, height: d.height }
+      ? {
+          id: d.id,
+          x: d.x,
+          y: d.y,
+          width: d.width,
+          height: d.height,
+          ...(typeof d.name === "string" ? { name: d.name } : {}),
+        }
       : base.display;
 
   return {
@@ -208,6 +215,7 @@ export function sameViewPrefs(a: ViewPrefs, b: ViewPrefs): boolean {
     (a.display !== null &&
       b.display !== null &&
       a.display.id === b.display.id &&
+      a.display.name === b.display.name &&
       a.display.x === b.display.x &&
       a.display.y === b.display.y &&
       a.display.width === b.display.width &&

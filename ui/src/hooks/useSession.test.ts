@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
   invoke: async (cmd: string, args?: Record<string, unknown>) => {
     calls.push({ cmd, args: args ?? {} });
+    if (cmd === "boundary_show_display") return true;
     if (cmd === "connect_session") return { status: "connected", sessionId: "s1" };
     return null;
   },
@@ -16,8 +17,12 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: ((data: unknown) => void) | null = null;
   },
 }));
+const listeners: ((ev: { payload: unknown }) => void)[] = [];
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async () => () => {},
+  listen: async (name: string, handler: (ev: { payload: unknown }) => void) => {
+    if (name === "session://event") listeners.push(handler);
+    return () => {};
+  },
   emit: async () => {},
 }));
 
@@ -117,5 +122,37 @@ describe("the name a Boundary tab shows", () => {
 
   it("leaves other protocols to the server", () => {
     expect(tabNameFor("vnc", "h1", "192.0.2.10", "Studio")).toBe("Studio");
+  });
+});
+
+describe("a Boundary computer's displays", () => {
+  it("go to the view in the order they came, and are taken back with the link", async () => {
+    const told: [number, unknown[]][] = [];
+    const listening = { ...bridge, onBoundaryDisplays: (shown: number, list: unknown[]) => told.push([shown, list]) };
+    function Listening(): ReactNode {
+      api = useSession({ ...adHoc, protocol: "boundary" }, listening);
+      return null;
+    }
+    listeners.length = 0;
+    act(() => root.render(createElement(Listening)));
+    await flush();
+    const say = (payload: object): void =>
+      act(() => listeners.forEach((l) => l({ payload: { sessionId: "s1", ...payload } })));
+    const display = { id: 7, name: "Left", x: 0, y: 0, width: 1920, height: 1080, primary: true };
+    told.length = 0;
+    act(() => {
+      say({ type: "boundary-displays", shown: 0, displays: [] });
+      say({ type: "boundary-displays", shown: 7, displays: [display, { id: "no" }] });
+    });
+    expect(told).toEqual([
+      [0, []],
+      [7, [display]],
+    ]);
+
+    say({ type: "state-changed", state: { state: "connecting" } });
+    expect(told.at(-1)).toEqual([0, []]);
+
+    expect(await api.showBoundaryDisplay(7)).toBe(true);
+    expect(calls.at(-1)).toEqual({ cmd: "boundary_show_display", args: { sessionId: "s1", display: 7 } });
   });
 });

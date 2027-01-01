@@ -10,6 +10,14 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 
 ## [Unreleased]
 
+### Added
+
+* Boundary: the Displays menu lists the displays of a computer with unattended access and two or more of them, and choosing one shows it. The computer sends one display at a time. The choice is remembered for that computer and put back on the next connection. Both computers need this version.
+
+### Changed
+
+* Boundary: the Displays menu no longer offers guessed cuts of the picture, which is always one whole display.
+
 ### Fixed
 
 * DeskVNC Support: unattended access on a computer with more than one display could show the wrong one. It took the first display the system listed, which on Windows can be a virtual display or a second screen. It now shows the main display.

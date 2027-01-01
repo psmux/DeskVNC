@@ -240,3 +240,63 @@ describe("displayBadge", () => {
     expect(displayBadge(guessed, null)).toBe("");
   });
 });
+
+describe("the Displays menu", () => {
+  const two = [
+    { id: 11, x: 0, y: 0, width: 1920, height: 1080, label: "Display 1 (1920×1080, main)" },
+    { id: 12, x: 1920, y: 0, width: 1280, height: 1024, label: "Display 2 (1280×1024)" },
+  ];
+  const button = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>('[aria-label="Displays"]')!;
+  const rows = (): HTMLButtonElement[] => [
+    ...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+  ];
+  const open = (more: Partial<SessionToolbarProps>): void => {
+    act(() => root.render(createElement(SessionToolbar, { ...props(), ...more })));
+    act(() => button().click());
+    expect(errors).toEqual([]);
+  };
+  const ticked = (): (string | null)[] =>
+    rows().filter((r) => r.getAttribute("aria-checked") === "true").map((r) => r.textContent);
+
+  it("lists a Boundary computer's displays and nothing else", () => {
+    const onDisplay = vi.fn();
+    open({ protocol: "boundary", screens: two, displayId: 11, onDisplay });
+    expect(rows().map((r) => r.textContent)).toEqual([
+      "✓Display 1 (1920×1080, main)",
+      "Display 2 (1280×1024)",
+    ]);
+    expect(button().textContent).toContain("1/2");
+    act(() => rows()[1].click());
+    expect(onDisplay).toHaveBeenCalledWith(12);
+    // Picking is only asking: the tick waits for the computer.
+    expect(ticked()).toEqual(["✓Display 1 (1920×1080, main)"]);
+  });
+
+  it("waits while a Boundary computer switches", () => {
+    const onDisplay = vi.fn();
+    open({ protocol: "boundary", screens: two, displayId: 11, displayBusyId: 12, onDisplay });
+    expect(rows()[1].textContent).toBe("Display 2 (1280×1024)Switching…");
+    expect(rows().every((r) => r.disabled)).toBe(true);
+    expect(ticked()).toEqual(["✓Display 1 (1920×1080, main)"]);
+  });
+
+  it("offers no guesses for a Boundary computer with nothing to choose", () => {
+    open({ protocol: "boundary", screens: [], displayId: null, displaysNote: "This computer has one display." });
+    expect(rows()).toEqual([]);
+    expect(document.body.textContent).toContain("This computer has one display.");
+    expect(document.body.textContent).not.toContain("Detect displays again");
+    expect(document.body.textContent).not.toContain("All displays");
+  });
+
+  it("is what it was for VNC", () => {
+    open({ protocol: "vnc", screens: two, layoutKnown: true, displayId: 12 });
+    expect(rows().map((r) => r.textContent)).toEqual([
+      "All displays",
+      "Display 1 (1920×1080, main)",
+      "✓Display 2 (1280×1024)",
+    ]);
+    act(() => button().click());
+    open({ protocol: "vnc", screens: [], layoutKnown: false, displayId: null });
+    expect(rows().map((r) => r.textContent)).toEqual(["✓All displays", "Detect displays again"]);
+  });
+});

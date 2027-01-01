@@ -39,6 +39,8 @@ import { useSettings } from "../state/SettingsContext";
 import { t } from "../i18n";
 import { classNames } from "../lib/util";
 import { emit } from "@tauri-apps/api/event";
+import { useBoundaryDisplays } from "../hooks/useBoundaryDisplays";
+import { switchFailedText } from "../lib/boundaryDisplays";
 import { EDIT_HOST_EVENT } from "../lib/editHost";
 import { Dialog, escapeIsForModal } from "../components/primitives";
 import { detectMonitors, type MonitorRect } from "../render/seams";
@@ -422,6 +424,19 @@ function SessionView({
    * offering.
    */
   const [desiredDisplay, setDesiredDisplay] = useState<DisplayChoice | null>(stored.display);
+  /**
+   * A Boundary computer sends one display at a time, so choosing one is a
+   * request to it and never a crop of the picture here. `desiredDisplay` is
+   * then only what is remembered; the tick follows the computer.
+   */
+  const boundary = params.protocol === "boundary";
+  const boundaryDisplays = useBoundaryDisplays(boundary ? stored.display : null, {
+    send: (id) => sessionRef.current.showBoundaryDisplay(id),
+    remember: setDesiredDisplay,
+    failed: (number) => pushRef.current("info", switchFailedText(number)),
+    switched: () => rendererRef.current?.resetPan(),
+  });
+  const toldBoundaryDisplays = boundaryDisplays.told;
   const [scrimFading, setScrimFading] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   /** null while the SSH probe runs; false disables the Files button. */
@@ -455,6 +470,9 @@ function SessionView({
       },
       onDesktopResize: (w, h) => {
         rendererRef.current?.setRemoteSize(w, h);
+        // A switch to a smaller display must not leave the view scrolled past
+        // the edge of it, whichever of the two messages comes first.
+        if (boundary) rendererRef.current?.clampPan();
         remoteSizeRef.current = { w, h };
         resizeWatchRef.current?.resized();
         setRemoteSize({ w, h });
@@ -465,8 +483,9 @@ function SessionView({
       // below, which renders `SshSession` instead), so the framebuffer-and-
       // cursor renderer here never receives msg_type 3.
       onPty: () => undefined,
+      onBoundaryDisplays: toldBoundaryDisplays,
     }),
-    [],
+    [boundary, toldBoundaryDisplays],
   );
 
   const session = useSession(params, bridge, frame);
@@ -930,9 +949,12 @@ function SessionView({
     wideDefaultDoneRef.current = true;
     if (hasStoredViewPref(prefsKey, "scalingMode")) return;
     if (stored.scalingMode !== "aspect-fit" || stored.display) return;
+    // A Boundary picture is one display, however wide, and the next one
+    // chosen may be an ordinary one.
+    if (boundary) return;
     if (!isMultiMonitorShape(remoteSize.w, remoteSize.h)) return;
     setScalingModeState((m) => (m === "aspect-fit" ? "fit-height" : m));
-  }, [remoteSize, prefsKey, stored]);
+  }, [remoteSize, prefsKey, stored, boundary]);
 
   /**
    * Monitor detection: when the server sends no layout, read the current
@@ -1068,7 +1090,8 @@ function SessionView({
     };
   }, [params.profileId, params.protocol, params.sessionId, prefsKey, armQuietly]);
 
-  const guessDisplays = params.protocol !== "rdp";
+  // Nor for Boundary, whose picture is always one whole display.
+  const guessDisplays = params.protocol !== "rdp" && !boundary;
   useEffect(() => {
     if (!guessDisplays || layoutKnown || session.state.state !== "connected") return;
     const t = window.setTimeout(detectDisplays, THUMBNAIL_SETTLE_MS);
@@ -1078,7 +1101,7 @@ function SessionView({
   /** What the Displays menus offer (see `lib/displays`). */
   const displayOptions = useMemo(
     () =>
-      guessDisplays || session.screens.length >= 2
+      guessDisplays || (!boundary && session.screens.length >= 2)
         ? buildDisplayOptions(
             session.screens,
             remoteSize,
@@ -1087,7 +1110,7 @@ function SessionView({
               : null,
           )
         : [],
-    [guessDisplays, session.screens, remoteSize, detected],
+    [guessDisplays, boundary, session.screens, remoteSize, detected],
   );
 
   /**
@@ -1106,15 +1129,20 @@ function SessionView({
     () => matchDisplay(desiredDisplay, displayOptions),
     [desiredDisplay, displayOptions],
   );
-  const displayId = activeDisplay?.id ?? null;
+  const displayId = boundary ? boundaryDisplays.shownId : (activeDisplay?.id ?? null);
 
+  const chooseBoundaryDisplay = boundaryDisplays.choose;
   const chooseDisplay = useCallback(
     (id: number | null): void => {
+      if (boundary) {
+        if (id !== null) chooseBoundaryDisplay(id);
+        return;
+      }
       setDesiredDisplay(
         id === null ? null : toChoice(displayOptions.find((o) => o.id === id)),
       );
     },
-    [displayOptions],
+    [boundary, chooseBoundaryDisplay, displayOptions],
   );
 
   // Push the monitor view into the renderer. `remoteSize` is a dependency on
@@ -1942,8 +1970,8 @@ function SessionView({
 
   /** The rows both Displays menus show, in the order both of them show them. */
   const orderedDisplays = useMemo(
-    () => orderDisplays(displayOptions, layoutKnown),
-    [displayOptions, layoutKnown],
+    () => (boundary ? boundaryDisplays.rows : orderDisplays(displayOptions, layoutKnown)),
+    [boundary, boundaryDisplays.rows, displayOptions, layoutKnown],
   );
 
   /**
@@ -2024,7 +2052,7 @@ function SessionView({
         chooseDisplay(null);
         break;
       case "menu:detect-displays":
-        detectDisplays();
+        if (guessDisplays) detectDisplays();
         break;
       case "menu:remote-cursor":
         update({ showRemoteCursor: !settings.showRemoteCursor });
@@ -2098,6 +2126,9 @@ function SessionView({
           setBwLevelsState(Number(id.slice("menu:gray:".length)));
         } else if (id.startsWith("menu:display:")) {
           chooseDisplay(Number(id.slice("menu:display:".length)));
+          // The system moved the tick on the click. Put it back until the
+          // computer says which display it shows.
+          if (boundary) pushMenuRef.current();
         } else {
           // The fixed sizes share one shape, so they are matched rather than
           // listed a second time here.
@@ -2130,9 +2161,13 @@ function SessionView({
       edgePan,
       scrollbars,
       filesAvailable: sshAvailable === true,
-      layoutKnown,
+      // Nothing to detect in a picture that is one display.
+      layoutKnown: layoutKnown || boundary,
       displays: orderedDisplays.map((o, i) => ({ id: o.id, label: displayLabel(o, i) })),
       displayId,
+      oneDisplayAtATime: boundary,
+      displayBusy: boundaryDisplays.busyId !== null,
+      displaysNote: boundary ? boundaryDisplays.note : null,
       // Empty for VNC, whose remote size follows the scaling mode and is not a
       // choice of its own.
       resolution: resolution ? encodeResolution(resolution) : "",
@@ -2154,6 +2189,9 @@ function SessionView({
       layoutKnown,
       orderedDisplays,
       displayId,
+      boundary,
+      boundaryDisplays.busyId,
+      boundaryDisplays.note,
     ],
   );
 
@@ -2284,6 +2322,8 @@ function SessionView({
           layoutKnown={layoutKnown}
           displayId={displayId}
           onDisplay={chooseDisplay}
+          displayBusyId={boundaryDisplays.busyId}
+          displaysNote={boundary ? boundaryDisplays.note : null}
           scrollbars={scrollbars}
           onScrollbars={toggleScrollbars}
           onDetectDisplays={detectDisplays}

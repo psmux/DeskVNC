@@ -937,5 +937,14 @@
   "Fit Height": "高さに合わせる",
   "Show scrollbars": "スクロールバーを表示",
   "Show Scrollbars": "スクロールバーを表示",
-  "Scrollbars along the right and bottom when the remote desktop is bigger than the window, such as at 1:1 or on a row of monitors. Ctrl+Shift+wheel scrolls the view too.": "リモートデスクトップがウインドウより大きい場合（1:1 表示や複数モニタを並べた場合など）、右側と下部にスクロールバーを表示します。Ctrl+Shift+ホイールでも表示をスクロールできます。"
+  "Scrollbars along the right and bottom when the remote desktop is bigger than the window, such as at 1:1 or on a row of monitors. Ctrl+Shift+wheel scrolls the view too.": "リモートデスクトップがウインドウより大きい場合（1:1 表示や複数モニタを並べた場合など）、右側と下部にスクロールバーを表示します。Ctrl+Shift+ホイールでも表示をスクロールできます。",
+  "Display {n}: {name} ({size}, main)": "ディスプレイ {n}: {name}（{size}、メイン）",
+  "Display {n}: {name} ({size})": "ディスプレイ {n}: {name}（{size}）",
+  "Display {n} ({size}, main)": "ディスプレイ {n}（{size}、メイン）",
+  "Display {n} ({size})": "ディスプレイ {n}（{size}）",
+  "This computer has one display.": "このコンピュータのディスプレイは1台です。",
+  "This computer does not offer a choice of displays.": "このコンピュータではディスプレイを選択できません。",
+  "The computer could not switch to that display.": "コンピュータはそのディスプレイに切り替えられませんでした。",
+  "The computer could not switch to display {n}.": "コンピュータはディスプレイ {n} に切り替えられませんでした。",
+  "Switching…": "切り替え中…"
 }

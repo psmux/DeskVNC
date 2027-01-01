@@ -1451,6 +1451,18 @@ export class WebGLRenderer {
     this.markDirty();
   }
 
+  /**
+   * Another picture altogether is coming (a Boundary computer sends another
+   * of its displays): start where a fresh session would, centred, or at the
+   * left edge for "Fit height". The scaling mode and the zoom stay.
+   */
+  resetPan(): void {
+    this.panX = 0;
+    this.panY = 0;
+    this.startAtLeftEdge();
+    this.markDirty();
+  }
+
   /** Back to the whole desktop. */
   clearViewRect(): void {
     if (this.viewW === 0 && this.viewH === 0) return;
@@ -1570,7 +1582,8 @@ export class WebGLRenderer {
     for (const cb of this.viewListeners) cb(s);
   }
 
-  private clampPan(): void {
+  /** Keep the scroll position inside the picture, for one that got smaller. */
+  clampPan(): void {
     const t = this.contentTransform();
     const v = this.viewRect();
     const cw = v.w * t.scaleX;

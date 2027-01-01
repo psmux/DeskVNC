@@ -320,3 +320,42 @@ describe("H.264 for part of the screen, made smaller (Boundary)", () => {
     r.dispose();
   });
 });
+
+describe("another display's picture in place of this one", () => {
+  function scrolled(): WebGLRenderer {
+    const r = new WebGLRenderer(canvas());
+    r.setRemoteSize(1920, 1080);
+    r.setCanvasSize(800, 600);
+    r.setScalingMode("actual");
+    r.scrollTo(1120, 480);
+    expect(r.contentTransform()).toMatchObject({ x: -1120, y: -480 });
+    return r;
+  }
+
+  it("starts centred, at the same scale, when it has the same size", () => {
+    const r = scrolled();
+    r.setRemoteSize(1920, 1080);
+    r.resetPan();
+    expect(r.contentTransform()).toMatchObject({ x: -560, y: -240, scaleX: 1, scaleY: 1 });
+    r.dispose();
+  });
+
+  it("starts at its left edge under Fit height", () => {
+    const r = new WebGLRenderer(canvas());
+    r.setCanvasSize(800, 600);
+    r.setRemoteSize(1920, 1080);
+    r.setScalingMode("fit-height");
+    r.scrollTo(200, null);
+    r.resetPan();
+    expect(r.contentTransform().x).toBeCloseTo(0);
+    r.dispose();
+  });
+
+  it("is not left scrolled past the edge of a smaller one", () => {
+    const r = scrolled();
+    r.setRemoteSize(1024, 768);
+    r.clampPan();
+    expect(r.contentTransform()).toMatchObject({ x: -224, y: -168 });
+    r.dispose();
+  });
+});
