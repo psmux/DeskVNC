@@ -9,6 +9,7 @@ import { useSyncExternalStore } from "react";
 import type { Quality } from "../api/contract";
 import type { PointerStyle } from "../session/pointerStyle";
 import type { ScreenFit } from "../session/screenFit";
+import type { DisplayChoice } from "../session/displays";
 import type { FullScreen, KeyBarShow } from "../session/chrome";
 
 export type ThemeChoice = "system" | "light" | "dark";
@@ -27,6 +28,9 @@ export interface Prefs {
   /** The service picked last time at an address the quick field found
    *  several at, as `protocol:port` keyed by the address. */
   quickChoices: Record<string, string>;
+  /** The display picked last on a Boundary computer with several, keyed by
+   *  the saved computer's id (session/displays.ts). */
+  displayChoices: Record<string, DisplayChoice>;
   /** Boundary never uses a relay or the address directory. */
   neverRelay: boolean;
   /** The round keyboard button on the session screen. */
@@ -54,6 +58,7 @@ export const DEFAULT_PREFS: Prefs = {
   showDemo: true,
   autoSave: true,
   quickChoices: {},
+  displayChoices: {},
   neverRelay: false,
   keyButton: true,
   keyButtonPos: { edge: "right", y: 1 },
@@ -90,6 +95,12 @@ export function setPrefs(patch: Partial<Prefs>): void {
   }
   applyTheme(current.theme);
   listeners.forEach((fn) => fn());
+}
+
+/** What is remembered about a saved computer goes when the computer does. */
+export function forgetDisplayChoice(hostId: string): void {
+  const { [hostId]: gone, ...rest } = current.displayChoices ?? {};
+  if (gone) setPrefs({ displayChoices: rest });
 }
 
 /** Call `fn` after every change to the settings. Returns the function that stops it. */

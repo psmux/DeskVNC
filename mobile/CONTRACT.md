@@ -55,6 +55,7 @@ that does not resolve, gives `[]`, not an error. It never authenticates.
 | `session_credentials` | `{ sessionId, username?, password?, save }` | nothing. Answers `credentials-required` |
 | `session_trust` | `{ sessionId, fingerprint, scheme, accept }` | nothing. Answers `certificate-prompt` |
 | `session_choose_mac_session` | `{ sessionId, share }` | nothing. Answers `mac-session-choice`: `share` asks the person at the Mac to share their screen, otherwise a separate session |
+| `session_show_display` | `{ sessionId, display }` | nothing. Boundary only: shows another of the computer's displays, by its id in `boundary-displays`. The next `boundary-displays` says what came of it |
 | `session_quality` | `{ sessionId, quality: "auto" \| "speed" \| "balanced" \| "quality" }` | nothing |
 | `session_clipboard` | `{ sessionId, text }` | nothing |
 | `session_snapshot` | RGBA body (raw, or base64 text on Android), headers `x-session-id`, `x-width`, `x-height` | nothing. Saves the thumbnail for the host card |
@@ -100,7 +101,12 @@ flat, with `sessionId` and `type`. The phone UI handles at least:
 `mac-session-waiting`, `{ consoleUser }` (the Mac waits for that person to
 accept) and `mac-session-granted`, and for Boundary `boundary-route`, `{ route: "direct" | "relay", addr: string | null }` (`addr` is where a direct route reaches the computer),
 and `boundary-input`, `{ trouble: string | null }`: why the computer is not taking
-taps and keys (a Mac at its lock screen, say), or null once it does again.
+taps and keys (a Mac at its lock screen, say), or null once it does again,
+and `boundary-displays`, `{ shown, displays: [{ id, name, x, y, width, height, primary }] }`:
+the displays of a computer that offers a choice, main one first, and the id of
+the one it shows. It comes when first known, on every change and as the answer
+to every `session_show_display`, where an unchanged `shown` means the computer
+could not. An empty list takes it back. The ids hold for one connection only.
 
 ## App lifecycle
 

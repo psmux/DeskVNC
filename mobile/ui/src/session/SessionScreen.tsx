@@ -64,6 +64,7 @@ import { ConnectingScreen, ErrorScreen, ReconnectCard } from "./ui/ConnectingScr
 import { IconRotate, IconZoomOut } from "./ui/icons";
 import { KeyBar, type KeyBarPress } from "./ui/KeyBar";
 import { ClipboardSheet, ModeSheet, QualitySheet, StatsSheet } from "./ui/Panels";
+import { DisplaySheet } from "./ui/DisplaySheet";
 import { Sheet as SessionSheet } from "./ui/Sheet";
 import { CertificateSheet } from "../components/sheets/CertificateSheet";
 import { CredentialSheet } from "../components/sheets/CredentialSheet";
@@ -114,7 +115,7 @@ export function targetName(target: ConnectTarget): string {
   }
 }
 
-type SheetKind = "mode" | "quality" | "clipboard" | "stats" | null;
+type SheetKind = "mode" | "quality" | "display" | "clipboard" | "stats" | null;
 
 const NO_MODS: Record<ModifierKey, ModState> = { ctrl: "off", alt: "off", meta: "off", shift: "off" };
 /** Screen pixels of finger travel per mouse wheel notch. */
@@ -302,18 +303,74 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     [applyView],
   );
 
+  const stopAnim = useCallback(() => {
+    cancelAnimationFrame(anim.current.raf);
+    anim.current = { raf: 0, kind: "none", vx: 0, vy: 0 };
+  }, []);
+
+  /**
+   * Put the picture where it starts, for a desktop, a display or a screen fit
+   * that is new. With the phone keyboard up that is the view to go back to
+   * when it closes, and until then the keyboard's rules place the picture
+   * around the pointer (input/viewport.ts).
+   */
+  const goHome = useCallback(() => {
+    const f = fb.current;
+    const st = stageSize.current;
+    stopAnim();
+    const start = homeView();
+    const home = st.w > 0 ? clampView(start, st, f) : start;
+    if (kbMeasured.current && st.w > 0) {
+      const k = kbNow.current;
+      const next = viewForStage({
+        view: home,
+        from: st,
+        to: st,
+        fb: f,
+        kbBefore: false,
+        kbAfter: true,
+        saved: null,
+        spot: pointer.current,
+        topInset: k.tight ? k.safeTop : 0,
+        margin: FOLLOW_MARGIN,
+      });
+      viewBeforeKb.current = next.saved;
+      view.current = next.view;
+    } else {
+      view.current = home;
+    }
+    applyView();
+    // homeView reads refs only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyView, stopAnim]);
+
+  /** Another picture altogether: the pointer in its middle, seen from the start. */
+  const startOver = useCallback(() => {
+    const f = fb.current;
+    pointer.current = { x: Math.round(f.w / 2), y: Math.round(f.h / 2), movedAt: 0 };
+    pointerRest.current = { x: 0, y: 0 };
+    scrollAcc.current = { x: 0, y: 0 };
+    s.renderer.current?.setCursorPosition(pointer.current.x, pointer.current.y);
+    goHome();
+  }, [goHome, s.renderer]);
+
   // Desktop size from the session.
   useEffect(() => {
     if (s.desktop.w === 0) return;
     const changed = fb.current.w !== s.desktop.w || fb.current.h !== s.desktop.h;
     fb.current = { w: s.desktop.w, h: s.desktop.h };
-    if (changed) {
-      view.current = homeView();
-      pointer.current = { x: Math.round(s.desktop.w / 2), y: Math.round(s.desktop.h / 2), movedAt: 0 };
-      s.renderer.current?.setCursorPosition(pointer.current.x, pointer.current.y);
-    }
-    applyView();
-  }, [s.desktop, applyView, s.renderer]);
+    if (changed) startOver();
+    else applyView();
+  }, [s.desktop, applyView, startOver]);
+
+  // Another display of the same computer. Two of the same size bring no new
+  // desktop size, so the switch itself has to start the picture over. The
+  // computer let go of whatever was held down on the display before.
+  useEffect(() => {
+    if (s.displaySwitches === 0 || fb.current.w === 0) return;
+    mask.current = 0;
+    startOver();
+  }, [s.displaySwitches, startOver]);
 
   // Stage size, and the canvas backing store in device pixels.
   useLayoutEffect(() => {
@@ -472,11 +529,6 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
 
   // ------------------------------------------------------------ animation
 
-  const stopAnim = useCallback(() => {
-    cancelAnimationFrame(anim.current.raf);
-    anim.current = { raf: 0, kind: "none", vx: 0, vy: 0 };
-  }, []);
-
   const runAnim = useCallback(() => {
     const step = (now: number): void => {
       const a = anim.current;
@@ -517,34 +569,9 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
   useEffect(() => {
     if (fitApplied.current === screenFit) return;
     fitApplied.current = screenFit;
-    const f = fb.current;
-    const st = stageSize.current;
-    if (f.w === 0 || st.w === 0) return;
-    stopAnim();
-    const home = clampView(homeView(), st, f);
-    if (kbMeasured.current) {
-      const k = kbNow.current;
-      const next = viewForStage({
-        view: home,
-        from: st,
-        to: st,
-        fb: f,
-        kbBefore: false,
-        kbAfter: true,
-        saved: null,
-        spot: pointer.current,
-        topInset: k.tight ? k.safeTop : 0,
-        margin: FOLLOW_MARGIN,
-      });
-      viewBeforeKb.current = next.saved;
-      view.current = next.view;
-    } else {
-      view.current = home;
-    }
-    applyView();
-    // homeView reads refs only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screenFit, applyView, stopAnim]);
+    if (fb.current.w === 0 || stageSize.current.w === 0) return;
+    goHome();
+  }, [screenFit, goHome]);
 
   // ------------------------------------------------------------ gestures
 
@@ -953,6 +980,18 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.inputFailure]);
 
+  // A display was picked and the computer still shows another.
+  useEffect(() => {
+    if (s.displayFailure) showToast(`Could not switch to ${s.displayFailure.label}`, 5000);
+  }, [s.displayFailure, showToast]);
+
+  // One display is nothing to choose from, and a list can shrink or go while
+  // its sheet is open.
+  const displays = s.displays && s.displays.list.length > 1 ? s.displays : null;
+  useEffect(() => {
+    if (!displays) setSheet((open) => (open === "display" ? null : open));
+  }, [displays]);
+
   useEffect(() => {
     if (s.remoteClipboard && s.remoteClipboard !== clipSeen && s.phase === "connected") showToast("Something was copied on the computer");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1071,6 +1110,9 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
         case "quality":
           setSheet("quality");
           break;
+        case "display":
+          setSheet("display");
+          break;
         case "clipboard":
           setClipSeen(s.remoteClipboard);
           setSheet("clipboard");
@@ -1169,6 +1211,7 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
             keyboardOn={keyboardOn}
             keysOn={keysOn}
             hasClipboard={!!s.remoteClipboard && s.remoteClipboard !== clipSeen}
+            hasDisplays={displays !== null}
             quiet={quiet}
             onToggle={() => setToolbarOpen((v) => !v)}
             onAction={onTool}
@@ -1378,6 +1421,16 @@ export function SessionScreen({ api, target, title, onExit, onConnected }: Sessi
           onPick={(q) => {
             setQualityState(q);
             s.setQuality(q);
+            setSheet(null);
+          }}
+          onClose={() => setSheet(null)}
+        />
+      ) : null}
+      {sheet === "display" && displays ? (
+        <DisplaySheet
+          displays={displays}
+          onPick={(id) => {
+            s.showDisplay(id);
             setSheet(null);
           }}
           onClose={() => setSheet(null)}

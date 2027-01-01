@@ -25,6 +25,7 @@
     "allow-session-frames-taken",
     "allow-session-credentials",
     "allow-session-choose-mac-session",
+    "allow-session-show-display",
     "allow-session-trust",
     "allow-session-quality",
     "allow-session-clipboard",

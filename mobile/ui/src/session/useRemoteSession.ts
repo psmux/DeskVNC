@@ -23,6 +23,8 @@ import { MSG_CURSOR, MSG_FRAMEBUFFER, messageType, parseCursorMessage, parseFram
 import { WebGLRenderer } from "./render/WebGLRenderer";
 import { FrameReceipts } from "./frameReceipts";
 import { InputSender, SendLane } from "./input/packets";
+import { DisplaySwitcher, sanitizeChoice, type DisplayChoice, type Displays } from "./displays";
+import { readPrefs, setPrefs } from "../lib/prefs";
 import { InputFailures, errorText } from "./input/failures";
 import { endKind, isLocalNetworkRefusal, isSignInRefusal, isUnreachable, mergeEnd, type EndKind } from "./status";
 
@@ -74,6 +76,12 @@ export interface RemoteSession {
    * Mac at its lock screen, in words to show. Null while they land.
    */
   inputTrouble: string | null;
+  /** A Boundary computer's displays, once it has said. Null when it never does. */
+  displays: Displays | null;
+  /** Counts up each time the picture becomes that of another display. */
+  displaySwitches: number;
+  /** Set, as a new object each time, when a picked display is not shown. */
+  displayFailure: { label: string } | null;
   credentials: CredentialRequest | null;
   /** A Mac with someone at its screen asks which session to take. */
   macChoice: MacChoice | null;
@@ -102,6 +110,8 @@ export interface RemoteSession {
   cancelCredentials(): void;
   /** Answer the Mac's choice: true asks its user to share their screen. */
   chooseMacSession(share: boolean): void;
+  /** Ask for another display. `displays` changes only once the computer shows it. */
+  showDisplay(id: number): void;
   answerCert(accept: boolean): void;
   setQuality(q: Quality): void;
   snapshot(): Promise<boolean>;
@@ -135,6 +145,9 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [route, setRoute] = useState<BoundaryRoute | null>(null);
   const [inputTrouble, setInputTrouble] = useState<string | null>(null);
+  const [displays, setDisplays] = useState<Displays | null>(null);
+  const [displaySwitches, setDisplaySwitches] = useState(0);
+  const [displayFailure, setDisplayFailure] = useState<{ label: string } | null>(null);
   const [credentials, setCredentials] = useState<CredentialRequest | null>(null);
   const [macChoice, setMacChoice] = useState<MacChoice | null>(null);
   const [macWaiting, setMacWaiting] = useState<string | null>(null);
@@ -156,6 +169,9 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
   const sender = useRef<InputSender | null>(null);
   const textOut = useRef<((text: string) => void) | null>(null);
   const sid = useRef<string | null>(null);
+  const switcher = useRef<DisplaySwitcher | null>(null);
+  // The display picked on this screen, for a computer that is not saved.
+  const picked = useRef<{ target: ConnectTarget; choice: DisplayChoice } | null>(null);
   const phaseRef = useRef<Phase>("connecting");
   const quality = useRef<Quality>(initialQuality);
   const hidden = useRef(false);
@@ -239,9 +255,29 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
     setCert(null);
     setStats(null);
     setInputTrouble(null);
+    setDisplays(null);
+    setDisplayFailure(null);
     setLanBlocked(false);
     endedWhileHidden.current = false;
     exiting.current = false;
+
+    // The first list can come before `sessionConnect` has said the id.
+    let eventSid = "";
+    const choose = new DisplaySwitcher({
+      ask: (id) => api.sessionShowDisplay(mySid ?? eventSid, id),
+      onDisplays: setDisplays,
+      onSwitched: () => setDisplaySwitches((n) => n + 1),
+      onFailed: (label) => setDisplayFailure({ label }),
+      recall: () => {
+        if (target.kind === "saved") return sanitizeChoice(readPrefs().displayChoices?.[target.hostId]);
+        return picked.current?.target === target ? picked.current.choice : null;
+      },
+      remember: (choice) => {
+        if (target.kind === "saved") setPrefs({ displayChoices: { ...readPrefs().displayChoices, [target.hostId]: choice } });
+        else picked.current = { target, choice };
+      },
+    });
+    switcher.current = choose;
 
     const onFrame = (buf: ArrayBuffer): void => {
       if (cancelled) return;
@@ -285,6 +321,7 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
           if (e.state.state === "connected") {
             go("connected");
           } else if (e.state.state === "disconnected") {
+            choose.clear();
             if (exiting.current) return;
             if (hidden.current) endedWhileHidden.current = true;
             if (isSignInRefusal(e.state.reason)) onSignInRefused();
@@ -347,12 +384,17 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
         case "boundary-input":
           setInputTrouble(typeof e.trouble === "string" ? e.trouble : null);
           break;
+        case "boundary-displays":
+          eventSid = e.sessionId;
+          choose.onList(e.displays, e.shown);
+          break;
         case "error":
           if (isSignInRefusal(e.message)) onSignInRefused();
           setError(e.message);
           if (phaseRef.current !== "connected") go("error");
           break;
         case "ended":
+          choose.clear();
           if (exiting.current) return;
           if (hidden.current) endedWhileHidden.current = true;
           setEnded((prev) => prev ?? { kind: endedWhileHidden.current ? "paused" : "lost", reason: null });
@@ -441,6 +483,8 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
 
     return () => {
       cancelled = true;
+      choose.clear();
+      if (switcher.current === choose) switcher.current = null;
       if (frameFlush) cancelAnimationFrame(frameFlush);
       const s = sender.current;
       if (s && mySid) s.releaseAll();
@@ -560,6 +604,8 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
     [api],
   );
 
+  const showDisplay = useCallback((id: number) => switcher.current?.pick(id), []);
+
   const answerCert = useCallback(
     (accept: boolean) => {
       const c = cert;
@@ -619,12 +665,16 @@ export function useRemoteSession(api: Api, target: ConnectTarget, initialQuality
     answerCredentials,
     cancelCredentials,
     chooseMacSession,
+    showDisplay,
     answerCert,
     setQuality,
     snapshot,
     notice,
     inputFailure,
     inputTrouble,
+    displays,
+    displaySwitches,
+    displayFailure,
     lanBlocked,
     openSettings,
   };

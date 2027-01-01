@@ -262,6 +262,39 @@ mod tests {
     }
 
     #[test]
+    fn displays_go_out_with_the_contract_keys() {
+        let displays = vec![remote_core::HostDisplay {
+            id: 7,
+            name: "Left".into(),
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            primary: false,
+        }];
+        let event = |displays, shown| {
+            event_json(
+                "s1",
+                &SessionEvent::Protocol(ProtocolEvent::BoundaryDisplays { displays, shown }),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            event(displays, 7),
+            json!({
+                "sessionId": "s1",
+                "type": "boundary-displays",
+                "shown": 7,
+                "displays": [{
+                    "id": 7, "name": "Left", "x": -1920, "y": 0,
+                    "width": 1920, "height": 1080, "primary": false,
+                }],
+            })
+        );
+        assert_eq!(event(vec![], 0)["displays"], json!([]));
+    }
+
+    #[test]
     fn a_mac_session_choice_uses_the_desktop_keys() {
         let v = event_json(
             "s1",
