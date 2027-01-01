@@ -101,6 +101,7 @@ fn abilities(clipboard: bool) -> Abilities {
         clipboard,
         notices: false,
         desktop: false,
+        displays: false,
     }
 }
 

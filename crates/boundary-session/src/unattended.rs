@@ -893,6 +893,7 @@ where
         clipboard,
         notices: host_notices,
         desktop: host_desktop,
+        displays: host_displays,
     } = message
     else {
         refuse(connection, send, "This computer accepts only unattended connections on this ID. Ask for an invitation instead".into());
@@ -1100,7 +1101,7 @@ where
         let result = tokio::select! {
             _ = stop.cancelled() => Ok(()),
             _ = ended.cancelled() => Ok(()),
-            result = session::serve(&mut worker, &connection, send, recv, peer, session::Offer { control, tools, clipboard, notices: host_notices, desktop_notices: host_notices && host_desktop }, wire::Screens::from_hello(jpeg, tiles, &video), move || desktop().map(|mut desktop| {
+            result = session::serve(&mut worker, &connection, send, recv, peer, session::Offer { control, tools, clipboard, notices: host_notices, desktop_notices: host_notices && host_desktop, displays: host_displays }, wire::Screens::from_hello(jpeg, tiles, &video), move || desktop().map(|mut desktop| {
                 desktop.limit(secure_desktop, elevated);
                 desktop
             })) => result,
@@ -1389,6 +1390,7 @@ pub fn connect_with_tools(
             clipboard: false,
             notices: false,
             desktop: false,
+            displays: false,
         },
     )
 }
@@ -1543,6 +1545,7 @@ pub fn connect_to_with_tools(
             clipboard: false,
             notices: false,
             desktop: false,
+            displays: false,
         },
     )
 }
@@ -1635,6 +1638,7 @@ async fn visit(
             clipboard: abilities.clipboard,
             notices: abilities.notices,
             desktop: abilities.desktop,
+            displays: abilities.displays,
         },
     )
     .await
@@ -1646,6 +1650,7 @@ async fn visit(
         recv,
         session::UNATTENDED_WAIT,
         abilities.notices,
+        abilities.displays,
     )
     .await;
     connection.close(0u8.into(), b"Session ended");

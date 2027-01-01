@@ -1,6 +1,6 @@
 use crate::pace::Pace;
 use crate::{
-    ClipboardRights, Desktop, DesktopKind, Frame, HostNotice, Input, InputTrouble,
+    ClipboardRights, Desktop, DesktopKind, Frame, HostDisplays, HostNotice, Input, InputTrouble,
     InputUnavailable, Invitation, audio,
     screen::{self, Rect},
     tools,
@@ -70,6 +70,10 @@ pub enum Event {
     /// the computer. [`HostNotice::text`] is what to show, and `None` there
     /// means take down what was shown.
     Notice(HostNotice),
+    /// On the helper's side, for one that said [`Abilities::displays`]: the
+    /// computer's displays and the one shown, when they are first known,
+    /// whenever they change, and after every [`Session::show_display`].
+    Displays(HostDisplays),
     /// On the host's side: one line for each command or file request the
     /// helper ran, and for each clipboard text that went either way (its
     /// length, never the text), so the person can see what was done.
@@ -140,6 +144,8 @@ pub struct Session {
     pairing: mpsc::Sender<(String, String)>,
     /// Bumped to ask the host for the whole screen again.
     refresh: watch::Sender<u64>,
+    /// On the helper's side, the display last asked for.
+    display: watch::Sender<Option<u32>>,
     /// On the host's side, whether the person lets the helper see what they
     /// copy.
     clipboard_read: watch::Sender<bool>,
@@ -185,6 +191,11 @@ pub struct Abilities {
     /// Hear which desktop the screen is on as [`HostNotice::Desktop`], such
     /// as a Windows UAC prompt. Only with `notices`.
     pub desktop: bool,
+    /// Hear which displays an unattended computer has as
+    /// [`Event::Displays`], and ask for one with [`Session::show_display`].
+    /// A person who shares one screen chose it, so an invitation never
+    /// offers others.
+    pub displays: bool,
 }
 impl Abilities {
     /// The video codecs to name in the first message.
@@ -374,6 +385,12 @@ impl Session {
     pub fn sound_sending(&self) -> watch::Receiver<bool> {
         self.audio.sending.subscribe()
     }
+    /// On the helper's side: show another of the computer's displays. Asked
+    /// only of a computer that said which it has; [`Event::Displays`] says
+    /// what came of it. Of several asked for at once the last counts.
+    pub fn show_display(&self, id: u32) {
+        self.display.send_replace(Some(id));
+    }
     /// On the helper's side: listen to the computer's sound, or stop. While
     /// not listening the computer sends none and captures none. Packets go
     /// to the sink set with [`Session::set_audio_sink`], which should be set
@@ -454,6 +471,7 @@ pub(crate) struct Worker {
     client: watch::Sender<Option<tools::Client>>,
     pairing: mpsc::Receiver<(String, String)>,
     refresh: watch::Receiver<u64>,
+    display: watch::Receiver<Option<u32>>,
     pub(crate) clipboard_read: watch::Sender<bool>,
     clipboard_rights: watch::Sender<ClipboardRights>,
     clipboard_out: mpsc::Receiver<String>,
@@ -471,6 +489,7 @@ pub(crate) fn channels() -> (Session, Worker) {
     let (input, input_rx) = mpsc::channel(128);
     let (pairing, pairing_rx) = mpsc::channel(4);
     let (refresh, refresh_rx) = watch::channel(0u64);
+    let (display, display_rx) = watch::channel(None);
     let (control, control_rx) = watch::channel(Permission {
         allowed: false,
         generation: 0,
@@ -499,6 +518,7 @@ pub(crate) fn channels() -> (Session, Worker) {
             client,
             pairing,
             refresh,
+            display,
             clipboard_read: clipboard_read.clone(),
             clipboard_rights,
             clipboard_out,
@@ -519,6 +539,7 @@ pub(crate) fn channels() -> (Session, Worker) {
             client: client_tx,
             pairing: pairing_rx,
             refresh: refresh_rx,
+            display: display_rx,
             clipboard_read,
             clipboard_rights: clipboard_rights_tx,
             clipboard_out: clipboard_out_rx,
@@ -599,6 +620,7 @@ pub fn viewer_with_tools(
             clipboard: false,
             notices: false,
             desktop: false,
+            displays: false,
         },
     )
 }
@@ -1020,6 +1042,8 @@ where
             clipboard,
             notices,
             desktop_notices,
+            // The person here chose the screen they share.
+            displays: false,
         },
         screens,
         desktop,
@@ -1214,6 +1238,7 @@ where
         clipboard,
         notices,
         desktop_notices,
+        displays,
     } = offer;
     let mut tools_rx = worker.tools_tx.subscribe();
     if !tools {
@@ -1254,6 +1279,9 @@ where
     // first from a desktop just switched to.
     let (kind_tx, mut kind_rx) = watch::channel(DesktopKind::Normal);
     let switched = Arc::new(AtomicBool::new(false));
+    // The displays there are and the one shown, for a helper that can ask
+    // for another.
+    let (displays_tx, mut displays_rx) = watch::channel(None::<HostDisplays>);
     // Sound, if this app can capture it, and the clock it and video are
     // stamped with.
     let sound = audio::captures().is_some();
@@ -1281,6 +1309,7 @@ where
                 switch,
                 clipboard_link,
                 InputWatch::new(input_told),
+                displays.then_some(displays_tx),
                 cancel,
             )
         }
@@ -1476,6 +1505,18 @@ where
                         .map_err(|_| anyhow!("Session ended"))?;
                     }
                 }
+                // Which display is shown is the helper's own view, so it
+                // needs no control, as scrolling its window needs none.
+                Message::ShowDisplay(id) if displays => {
+                    let epoch = input_permission.borrow().generation;
+                    tokio::time::timeout(
+                        INPUT_STALL,
+                        input_tx.send((epoch, ToDesktop::Display(id))),
+                    )
+                    .await
+                    .context("This computer stopped taking input. Session stopped")?
+                    .map_err(|_| anyhow!("Session ended"))?;
+                }
                 _ => bail!("Unexpected helper message"),
             }
         }
@@ -1486,6 +1527,7 @@ where
         // Until the desktop loop ends, which says nothing more about input.
         let mut input_open = true;
         let mut kind_open = true;
+        let mut displays_open = true;
         loop {
             tokio::select! {
                 changed = worker.control.changed() => {
@@ -1567,6 +1609,16 @@ where
                     }
                     let kind = *kind_rx.borrow_and_update();
                     wire::write(&mut send, &Message::Notice(HostNotice::Desktop(kind))).await?;
+                }
+                changed = displays_rx.changed(), if displays && displays_open => {
+                    if changed.is_err() {
+                        displays_open = false;
+                        continue;
+                    }
+                    let now = displays_rx.borrow_and_update().clone();
+                    if let Some(now) = now {
+                        wire::write(&mut send, &Message::Displays(now)).await?;
+                    }
                 }
                 changed = tools_rx.changed(), if tools => {
                     changed?;
@@ -1674,6 +1726,9 @@ pub(crate) struct Offer {
     pub(crate) notices: bool,
     /// The helper reads [`HostNotice::Desktop`] too.
     pub(crate) desktop_notices: bool,
+    /// The helper may be told of this computer's displays and ask for
+    /// another: it said it can, and nobody here chose the one it is shown.
+    pub(crate) displays: bool,
 }
 
 /// What the person reads when they let a helper see what they copy on a
@@ -1695,6 +1750,9 @@ enum ToDesktop {
     /// Text for the person's clipboard. It goes in line with input, since a
     /// helper pastes by sending the text and then the paste keys.
     Paste(String),
+    /// Show the display with this ID. In line with input, so a click sent
+    /// before it lands on the display it was meant for.
+    Display(u32),
 }
 
 /// The clipboard's side of the desktop loop, for a helper that carries it.
@@ -1855,6 +1913,9 @@ const BUSY_CAPTURE: Duration = Duration::from_millis(16);
 const POLL_CAPTURE: Duration = Duration::from_millis(2);
 /// How soon to capture again on a screen that has stayed still for a while.
 const IDLE_CAPTURE: Duration = Duration::from_millis(100);
+/// How often the computer's displays are looked at, for a helper that can
+/// choose between them.
+const DISPLAY_POLL: Duration = Duration::from_secs(3);
 /// How long a still screen stays on the busy pace after it last changed.
 const BUSY_FOR: Duration = Duration::from_secs(1);
 
@@ -1908,6 +1969,7 @@ fn desktop_loop<F>(
     switch: Switch,
     clipboard: Option<ClipboardLink>,
     mut input_watch: InputWatch,
+    displays: Option<watch::Sender<Option<HostDisplays>>>,
     cancel: CancellationToken,
 ) -> Result<()>
 where
@@ -1932,33 +1994,15 @@ where
     let _ = opened.send((desktop.0.controllable(), has_clipboard));
     // Capture goes to a thread of its own where the desktop has one, and
     // the screens with it. Stopped with this loop, whichever way it ends.
-    let stop = cancel.child_token();
-    let stopping = stop.clone().drop_guard();
     let poked = Arc::new(AtomicBool::new(false));
-    let mut screens = Some(screens);
-    // Which desktop the screen is on is seen where the screen is captured.
+    // Which desktop the screen is on is seen where the screen is captured,
+    // so the thread has `switch` while there is one.
     let mut switch = Some(switch);
-    let mut thread = match capture_thread_wanted()
-        .then(|| desktop.0.capture_thread())
-        .flatten()
-    {
-        Some(make) => {
-            let (screens, changes, switch, poked, stop) = (
-                screens.take().context("Screens taken twice")?,
-                changes.clone(),
-                switch.take().context("Switch taken twice")?,
-                poked.clone(),
-                stop.clone(),
-            );
-            Some(
-                std::thread::Builder::new()
-                    .name("boundary-capture".into())
-                    .spawn(move || capture_loop(make, screens, changes, switch, poked, stop))
-                    .context("Could not start the capture thread")?,
-            )
-        }
-        None => None,
+    let start = |desktop: &mut dyn Desktop, switch: &mut Option<Switch>| {
+        CaptureThread::start(desktop, &screens, &changes, switch, &poked, &cancel)
     };
+    let mut thread = start(desktop.0.as_mut(), &mut switch)?;
+    let mut displays = displays.map(DisplayWatch::new);
     let mut capturing = Capturing::new();
     let mut last_input = Instant::now();
     let mut generation = permission.borrow().generation;
@@ -1968,11 +2012,8 @@ where
     let mut text_at = Instant::now();
     while !cancel.is_cancelled() {
         // A capture that failed ends the session, as on one thread.
-        if thread.as_ref().is_some_and(|t| t.is_finished()) {
-            let finished = thread.take().context("Capture thread lost")?;
-            finished
-                .join()
-                .map_err(|_| anyhow!("The capture thread failed"))??;
+        if thread.as_ref().is_some_and(CaptureThread::finished) {
+            thread.take().context("Capture thread lost")?.end()?;
             break;
         }
         let current = *permission.borrow();
@@ -2011,6 +2052,35 @@ where
                     last_input = Instant::now();
                     continue;
                 }
+                ToDesktop::Display(id) => {
+                    // Nothing stays pressed on the display being left.
+                    desktop.0.release();
+                    // The old display's capture ends before the new one's
+                    // begins: two at once on one thread's desktop is more
+                    // than some systems allow.
+                    if let Some(thread) = thread.take() {
+                        switch = Some(thread.end()?);
+                    }
+                    match desktop.0.show_display(id) {
+                        Ok(()) => {
+                            // The next screen has nothing to do with the
+                            // last one: all of it goes, sharp at once.
+                            note_changes(&changes, None);
+                            if let Some(switch) = switch.as_mut() {
+                                switch.pending = true;
+                            }
+                        }
+                        Err(error) => eprintln!("Could not switch displays: {error:#}"),
+                    }
+                    thread = start(desktop.0.as_mut(), &mut switch)?;
+                    capturing = Capturing::new();
+                    // Said whether or not it worked: the helper asked, and
+                    // `shown` is the answer.
+                    if let Some(displays) = displays.as_mut() {
+                        displays.tell(desktop.0.as_mut());
+                    }
+                    continue;
+                }
             };
             if matches!(event, Input::Release) {
                 desktop.0.release();
@@ -2044,10 +2114,13 @@ where
         if let Some(clipboard) = clipboard.as_mut() {
             clipboard.turn(desktop.0.as_mut());
         }
-        if let (Some(screens), Some(switch)) = (screens.as_ref(), switch.as_mut()) {
+        if let Some(displays) = displays.as_mut() {
+            displays.turn(desktop.0.as_mut());
+        }
+        if let Some(switch) = switch.as_mut() {
             capturing.turn(
                 &mut OnDesktop(desktop.0.as_mut()),
-                screens,
+                &screens,
                 &changes,
                 switch,
                 &cancel,
@@ -2061,13 +2134,96 @@ where
         }
         std::thread::sleep(wait.max(Duration::from_micros(500)));
     }
-    drop(stopping);
     if let Some(thread) = thread {
-        thread
-            .join()
-            .map_err(|_| anyhow!("The capture thread failed"))??;
+        thread.end()?;
     }
     Ok(())
+}
+
+/// Capture on a thread of its own, and the way to end it and have back what
+/// it was lent. Dropping it stops the thread too.
+struct CaptureThread {
+    thread: std::thread::JoinHandle<Result<Switch>>,
+    stop: tokio_util::sync::DropGuard,
+}
+impl CaptureThread {
+    /// Start one if the desktop has a capture that can go there, which then
+    /// has `switch` until [`Self::end`].
+    fn start(
+        desktop: &mut dyn Desktop,
+        screens: &watch::Sender<Option<Arc<Frame>>>,
+        changes: &Changes,
+        switch: &mut Option<Switch>,
+        poked: &Arc<AtomicBool>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>> {
+        let Some(make) = capture_thread_wanted()
+            .then(|| desktop.capture_thread())
+            .flatten()
+        else {
+            return Ok(None);
+        };
+        let (screens, changes, switch, poked, stop) = (
+            screens.clone(),
+            changes.clone(),
+            switch.take().context("Switch taken twice")?,
+            poked.clone(),
+            cancel.child_token(),
+        );
+        Ok(Some(Self {
+            stop: stop.clone().drop_guard(),
+            thread: std::thread::Builder::new()
+                .name("boundary-capture".into())
+                .spawn(move || capture_loop(make, screens, changes, switch, poked, stop))
+                .context("Could not start the capture thread")?,
+        }))
+    }
+    fn finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+    /// Stop it, wait for it, and say why it failed if it did.
+    fn end(self) -> Result<Switch> {
+        drop(self.stop);
+        self.thread
+            .join()
+            .map_err(|_| anyhow!("The capture thread failed"))?
+    }
+}
+
+/// The computer's displays as the helper was last told of them.
+struct DisplayWatch {
+    told: watch::Sender<Option<HostDisplays>>,
+    look_at: Instant,
+}
+impl DisplayWatch {
+    fn new(told: watch::Sender<Option<HostDisplays>>) -> Self {
+        Self {
+            told,
+            look_at: Instant::now(),
+        }
+    }
+    /// Look now and then, and tell the helper what changed.
+    fn turn(&mut self, desktop: &mut dyn Desktop) {
+        if Instant::now() < self.look_at {
+            return;
+        }
+        let now = desktop.displays().map(HostDisplays::tidy);
+        self.look_at = Instant::now() + DISPLAY_POLL;
+        self.told.send_if_modified(|told| {
+            let changed = now.is_some() && *told != now;
+            if changed {
+                *told = now;
+            }
+            changed
+        });
+    }
+    /// Look now, and tell the helper even if nothing changed.
+    fn tell(&mut self, desktop: &mut dyn Desktop) {
+        if let Some(now) = desktop.displays() {
+            self.told.send_replace(Some(now.tidy()));
+        }
+        self.look_at = Instant::now() + DISPLAY_POLL;
+    }
 }
 
 /// Whether capture may have a thread of its own. `BOUNDARY_CAPTURE_THREAD=0`
@@ -2101,7 +2257,7 @@ fn capture_loop(
     mut switch: Switch,
     poked: Arc<AtomicBool>,
     stop: CancellationToken,
-) -> Result<()> {
+) -> Result<Switch> {
     let mut capture = make()?;
     let mut capturing = Capturing::new();
     while !stop.is_cancelled() {
@@ -2111,7 +2267,7 @@ fn capture_loop(
         capturing.turn(capture.as_mut(), &screens, &changes, &mut switch, &stop)?;
         std::thread::sleep(capturing.wait().max(Duration::from_micros(500)));
     }
-    Ok(())
+    Ok(switch)
 }
 
 /// When to capture next, and what was captured last.
@@ -3146,6 +3302,7 @@ async fn run_viewer(
         recv,
         ATTENDED_WAIT,
         abilities.notices,
+        false,
     )
     .await;
     drop(guard);
@@ -3172,8 +3329,9 @@ pub(crate) async fn watch_session(
     recv: iroh::endpoint::RecvStream,
     waiting: &str,
     notices: bool,
+    displays: bool,
 ) -> Result<()> {
-    let result = watch(worker, connection, send, recv, waiting, notices).await;
+    let result = watch(worker, connection, send, recv, waiting, notices, displays).await;
     if result.is_err() && connection.close_reason().is_none() {
         // A stream can end a moment before the close that explains it, so
         // give the reason a moment to land rather than report the symptom.
@@ -3266,6 +3424,7 @@ async fn watch(
     mut recv: iroh::endpoint::RecvStream,
     waiting: &str,
     notices: bool,
+    displays: bool,
 ) -> Result<()> {
     worker.emit(Event::Status(waiting.into())).await?;
     let grant: Message = within(
@@ -3336,6 +3495,11 @@ async fn watch(
     let (video_tx, video_rx) = watch::channel(false);
     let refresh = &mut worker.refresh;
     refresh.borrow_and_update();
+    // Whether the host said which displays it has, the only kind of host
+    // that is asked for another.
+    let (offered_tx, offered_rx) = watch::channel(false);
+    let display = &mut worker.display;
+    display.borrow_and_update();
     let read_control = async {
         loop {
             match wire::read_message(&mut recv).await? {
@@ -3370,6 +3534,10 @@ async fn watch(
                 }
                 Message::Sound(allowed) if sound.is_some() => {
                     audio_link.offered.send_replace(Some(allowed));
+                }
+                Message::Displays(now) if displays => {
+                    offered_tx.send_replace(true);
+                    events.send(Event::Displays(now.tidy())).await?;
                 }
                 _ => bail!("Unexpected host message"),
             }
@@ -3411,6 +3579,13 @@ async fn watch(
                         continue;
                     }
                     Message::Refresh
+                }
+                Ok(()) = display.changed() => {
+                    let wanted = *display.borrow_and_update();
+                    match wanted {
+                        Some(id) if *offered_rx.borrow() => Message::ShowDisplay(id),
+                        _ => continue,
+                    }
                 }
                 event = worker.input.recv() => Message::Input(event.context("Window closed")?),
                 _ = tick.tick() => Message::Ping,
@@ -4141,6 +4316,7 @@ mod capture_thread_tests {
                     ),
                     None,
                     InputWatch::new(watch::channel(None).0),
+                    None,
                     cancel,
                 )
             }
@@ -4223,6 +4399,7 @@ mod capture_thread_tests {
             ),
             None,
             InputWatch::new(watch::channel(None).0),
+            None,
             CancellationToken::new(),
         );
         let error = ended.unwrap_err();
@@ -4310,6 +4487,7 @@ mod typing_tests {
                     ),
                     None,
                     InputWatch::new(watch::channel(None).0),
+                    None,
                     cancel,
                 )
             }

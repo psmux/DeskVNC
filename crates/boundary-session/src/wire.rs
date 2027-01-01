@@ -80,6 +80,63 @@ pub enum DesktopKind {
     Other,
 }
 
+/// One display of the computer being helped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostDisplay {
+    /// Names the display for as long as this session lasts. It can be
+    /// another number the next time, so a helper that remembers a choice
+    /// goes by `name` and the size.
+    pub id: u32,
+    /// What the system calls it, such as `DISPLAY1`. May be empty.
+    pub name: String,
+    /// Where it is on the whole desktop, in the system's own coordinates,
+    /// which are negative left of or above the main display.
+    pub x: i32,
+    pub y: i32,
+    /// Its own size. The screen sent may be smaller.
+    pub width: u32,
+    pub height: u32,
+    /// The system's main display.
+    pub primary: bool,
+}
+
+/// The displays of the computer being helped, and which one is shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostDisplays {
+    /// The main display first. At most [`MAX_DISPLAYS`].
+    pub displays: Vec<HostDisplay>,
+    /// The ID of the one the screen shows.
+    pub shown: u32,
+}
+
+/// The most displays a host tells a helper about.
+pub const MAX_DISPLAYS: usize = 16;
+/// The longest display name, in characters.
+pub const MAX_DISPLAY_NAME: usize = 64;
+
+impl HostDisplays {
+    /// Cut to what fits in a control message and is safe to show: a host
+    /// does it before sending, and a helper to whatever it was sent.
+    pub fn tidy(mut self) -> Self {
+        // The one shown is never the one left out.
+        if let Some(at) = self.displays.iter().position(|d| d.id == self.shown)
+            && at >= MAX_DISPLAYS
+        {
+            self.displays.swap(at, MAX_DISPLAYS - 1);
+        }
+        self.displays.truncate(MAX_DISPLAYS);
+        for display in &mut self.displays {
+            display.name = display
+                .name
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_DISPLAY_NAME)
+                .collect();
+        }
+        self
+    }
+}
+
 /// The longest reason a host puts in a notice, in bytes.
 pub const MAX_NOTICE_REASON: usize = 400;
 
@@ -347,6 +404,11 @@ pub enum Message {
         /// never sent one.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         desktop: bool,
+        /// The helper reads [`Message::Displays`] and can ask for another
+        /// display. An older helper leaves it out and is never sent them,
+        /// since it ends the session on a message it does not know.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        displays: bool,
     },
     /// Sent during an attended session when the person being helped chooses
     /// to let this helper connect any time. `machine` is the ID the helper
@@ -376,6 +438,14 @@ pub enum Message {
     /// The person changed whether the helper may hear the computer. Sent
     /// only to a helper that has sent [`Message::Listen`].
     Sound(bool),
+    /// The displays of an unattended computer and the one being shown. Sent
+    /// only to a helper that declared `displays`: once the screen is shared,
+    /// whenever a display comes, goes or moves, and as the answer to every
+    /// [`Message::ShowDisplay`], whether or not it could be done.
+    Displays(HostDisplays),
+    /// The helper asks to be shown the display with this ID. Sent only to a
+    /// host that has sent [`Message::Displays`].
+    ShowDisplay(u32),
 }
 pub async fn write<T: Serialize>(stream: &mut SendStream, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
@@ -635,6 +705,7 @@ mod tests {
             clipboard: false,
             notices: false,
             desktop: false,
+            displays: false,
         })
         .unwrap();
         assert!(matches!(
@@ -807,6 +878,7 @@ mod tests {
             tools: false,
             jpeg: true,
             tiles: true,
+            displays: false,
         })
         .unwrap();
         let Message::Knock { clipboard, .. } = serde_json::from_slice(&old).unwrap() else {
@@ -825,6 +897,7 @@ mod tests {
             clipboard: true,
             notices: false,
             desktop: false,
+            displays: false,
         })
         .unwrap();
         assert!(matches!(
@@ -955,6 +1028,7 @@ mod tests {
             tools: false,
             jpeg: true,
             tiles: true,
+            displays: false,
         })
         .unwrap();
         let Message::Knock { notices, .. } = serde_json::from_slice(&old).unwrap() else {
@@ -973,6 +1047,7 @@ mod tests {
             clipboard: false,
             notices: true,
             desktop: false,
+            displays: false,
         })
         .unwrap();
         assert!(String::from_utf8_lossy(&knock).contains("\"notices\":true"));

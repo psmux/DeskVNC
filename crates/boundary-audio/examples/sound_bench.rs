@@ -401,6 +401,7 @@ mod bench {
                 clipboard: false,
                 notices: false,
                 desktop: false,
+                displays: false,
             },
         );
         let began = Instant::now();

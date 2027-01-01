@@ -133,6 +133,7 @@ async fn connect_with(encoders: Option<VideoEncoders>, video: bool, part: bool) 
             clipboard: false,
             notices: false,
             desktop: false,
+            displays: false,
         },
     );
     loop {

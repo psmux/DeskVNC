@@ -366,6 +366,7 @@ async fn main() -> anyhow::Result<()> {
                     clipboard: false,
                     notices: false,
                     desktop: false,
+                    displays: false,
                 },
             );
             loop {

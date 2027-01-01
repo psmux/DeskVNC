@@ -31,8 +31,8 @@ const JPEG_QUALITY: u8 = 70;
 pub use screen::Rect;
 pub use video::{Update, VideoUnit};
 pub use wire::{
-    Button, ClipboardRights, DesktopKind, HostNotice, Input, InputTrouble, Invitation, Key,
-    MAX_CLIPBOARD,
+    Button, ClipboardRights, DesktopKind, HostDisplay, HostDisplays, HostNotice, Input,
+    InputTrouble, Invitation, Key, MAX_CLIPBOARD,
 };
 
 /// Why [`Desktop::input`] could not deliver an event, for a backend that
@@ -140,6 +140,21 @@ pub trait Desktop {
     /// backend that has only one.
     fn desktop_kind(&self) -> DesktopKind {
         DesktopKind::Normal
+    }
+    /// The computer's displays, and which one this desktop shows. Asked when
+    /// the desktop opens, every few seconds and after every switch. `None`,
+    /// the default, for a backend that has one or cannot switch: the helper
+    /// is then offered no choice.
+    fn displays(&mut self) -> Option<HostDisplays> {
+        None
+    }
+    /// Show the display with this ID from now on, and put the pointer there.
+    /// Everything else stays as it was: what [`Desktop::limit`] set, the
+    /// clipboard, and the session. On an error the display shown before goes
+    /// on being shown. [`Desktop::capture_thread`] is asked for again after.
+    fn show_display(&mut self, id: u32) -> Result<()> {
+        let _ = id;
+        anyhow::bail!("This computer cannot switch displays")
     }
     /// Text the person copied since the last call, or None if nothing changed.
     /// The first call only records where the clipboard stands and returns None,

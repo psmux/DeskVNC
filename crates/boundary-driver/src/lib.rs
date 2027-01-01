@@ -1,18 +1,17 @@
 #![forbid(unsafe_code)]
 
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{Result, anyhow, bail, ensure};
 use boundary_session::{
-    direct,
+    Abilities, Button, ClipboardRights, Event, HostOptions, Input, Invitation, Key, LinkLost,
+    Route, Session, Update, direct,
     tools::{Client, Reply, Request},
     unattended::{self, SecretKey},
-    Abilities, Button, ClipboardRights, Event, HostOptions, Input, Invitation, Key, LinkLost,
-    Route, Session, Update,
 };
 use parking_lot::Mutex;
 use remote_core::{
-    reconnect::STABLE_UPTIME, ClientCommand, ConnectOptions, DecodedRect, OptionsMismatch,
-    ProtocolDriver, ProtocolKind, ReconnectPolicy, Rect, RectPayload, SessionEvent, SessionHandle,
-    SessionState,
+    ClientCommand, ConnectOptions, DecodedRect, OptionsMismatch, ProtocolDriver, ProtocolKind,
+    ReconnectPolicy, Rect, RectPayload, SessionEvent, SessionHandle, SessionState,
+    reconnect::STABLE_UPTIME,
 };
 use std::{
     collections::HashMap,
@@ -45,6 +44,7 @@ fn abilities(video_area: bool) -> Abilities {
         clipboard: true,
         notices: true,
         desktop: true,
+        displays: true,
     }
 }
 struct Pending {
