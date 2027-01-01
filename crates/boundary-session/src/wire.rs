@@ -878,7 +878,6 @@ mod tests {
             tools: false,
             jpeg: true,
             tiles: true,
-            displays: false,
         })
         .unwrap();
         let Message::Knock { clipboard, .. } = serde_json::from_slice(&old).unwrap() else {
@@ -1028,7 +1027,6 @@ mod tests {
             tools: false,
             jpeg: true,
             tiles: true,
-            displays: false,
         })
         .unwrap();
         let Message::Knock { notices, .. } = serde_json::from_slice(&old).unwrap() else {
