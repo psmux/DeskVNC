@@ -249,6 +249,9 @@ async fn run(pair: &mut Pair, window: &mut Window) -> Vec<(VideoUnit, u64)> {
 async fn pictures_for_part_of_the_screen_draw_its_pixels_there() {
     timeout(Duration::from_secs(90), async {
         // Whole size: pictures of the part alone, at its size.
+        // Asked for, since a slow machine rightly halves them by itself.
+        // SAFETY: the only test in this binary, and no session runs yet.
+        unsafe { std::env::set_var("BOUNDARY_VIDEO_SCALE", "1") };
         let mut pair = connect().await;
         let mut window = Window::new();
         let seen = run(&mut pair, &mut window).await;
