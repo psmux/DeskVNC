@@ -363,6 +363,11 @@ pub struct Capturer {
     /// over is new all over.
     #[cfg(windows)]
     withheld: bool,
+    /// No screen of this display was handed over yet. Windows can hand a new
+    /// duplication a black one before the first that is drawn, which showed
+    /// as a flash when a helper switched displays.
+    #[cfg(windows)]
+    first: bool,
     /// The helper may see and use the secure desktop through the SYSTEM
     /// copy. When not, the last picture stays up while it shows.
     #[cfg(windows)]
@@ -424,6 +429,8 @@ impl Capturer {
             switched: None,
             #[cfg(windows)]
             withheld: false,
+            #[cfg(windows)]
+            first: true,
             #[cfg(windows)]
             secure_allowed: true,
             #[cfg(windows)]
@@ -506,6 +513,7 @@ impl Capturer {
         self.duplication = None;
         self.retry = None;
         self.withheld = false;
+        self.first = true;
         self.away_whole = true;
         self.forget();
         Ok(())
@@ -663,8 +671,11 @@ impl Capturer {
                 self.damage = Some(Vec::new());
                 return Ok(None);
             };
-            if self.switching() && secure_wire::black(&frame) {
-                // Captured before the desktop switched to was drawn.
+            let first = std::mem::take(&mut self.first);
+            if (first || self.switching()) && secure_wire::black(&frame) {
+                // Captured before the desktop or display switched to was
+                // drawn. Held back once for a display: the next one is taken
+                // the slow way, and is the truth even if it is black.
                 self.hold_black();
                 return Ok(None);
             }
