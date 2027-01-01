@@ -8,7 +8,7 @@
 //! Wayland goes through the ScreenCast portal once, with a PipeWire stream
 //! handing over each new screen and the RemoteDesktop portal taking input.
 use anyhow::{Result, bail};
-use boundary_session::Rect;
+use boundary_session::{HostDisplay, Rect};
 use std::sync::Arc;
 
 pub(crate) mod broker;
@@ -130,6 +130,21 @@ impl Screen {
     pub fn area(&self) -> Option<Area> {
         match self {
             Self::X11(s) => Some(s.area()),
+            Self::Portal(_) => None,
+        }
+    }
+    /// The displays one can be chosen from, or `None` on Wayland, where only
+    /// the desktop's own prompt chooses.
+    pub fn displays(&self) -> Option<Result<Vec<HostDisplay>>> {
+        match self {
+            Self::X11(s) => Some(s.displays()),
+            Self::Portal(_) => None,
+        }
+    }
+    /// The display being read, where it has an ID.
+    pub fn shown(&self) -> Option<u32> {
+        match self {
+            Self::X11(s) => Some(s.shown()),
             Self::Portal(_) => None,
         }
     }

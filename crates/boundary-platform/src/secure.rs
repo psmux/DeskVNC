@@ -799,7 +799,11 @@ impl Screen {
             Some(false) => self.desktop().and_then(|d| d.input(input)),
             // The person's own desktop, where Windows drops the client's
             // input while an elevated window has the foreground, for every
-            // window. Typed from here only then.
+            // window. Typed from here only then. This request says nothing of
+            // which display is shown, so pointer moves are across the main
+            // one: a client that shows another sends none of them this way
+            // (see `Capturer::deliver`), and one that finds this copy sends
+            // [`Request::InputAlways`], which names the display.
             Some(true) if foreground_above(self.level) => {
                 if self.typist.is_none() {
                     match crate::open_primary() {
