@@ -83,7 +83,7 @@ field. One of those puts two extra bytes on every slow path bitmap update.
 
 The code followed `04` and it was wrong, which a capture has now settled.
 
-A Windows 11 host (DESKTOP-H21K47C, 2026-08-24) begins its first fast path
+A Windows 11 host (DESKTOP-A1B2C3D, 2026-08-24) begins its first fast path
 bitmap update `01 00 a2 00`: `UPDATETYPE_BITMAP`, then 162 rectangles. The
 argument for `04` was that the fast path update codes `0x0` to `0x3` are
 numerically identical to the slow path `updateType` values, so the field only
@@ -255,7 +255,7 @@ asking for a vector to settle it. It leaves the width of the arithmetic
 unstated as well. Both were got wrong, in two separate releases, and each
 mistake produced a picture that looked almost right.
 
-A Windows 11 host (DESKTOP-H21K47C, 2026-08-25) sends every 32 bpp tile with
+A Windows 11 host (DESKTOP-A1B2C3D, 2026-08-25) sends every 32 bpp tile with
 `FormatHeader` `0x33`: `cll = 3`, no chroma subsampling, run length coded, no
 alpha.
 

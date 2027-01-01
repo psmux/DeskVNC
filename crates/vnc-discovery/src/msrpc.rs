@@ -7,7 +7,7 @@
 //! verifier of any kind. This is the same unauthenticated query `rpcdump` makes.
 //!
 //! Why it earns a place in the ladder: many of the endpoints it returns are
-//! *named pipes*, and an `ncacn_np` tower spells its pipe out in full, //! `\\SUPERFLOW\PIPE\lsass`. That leading `\\NAME` is the machine's NetBIOS
+//! *named pipes*, and an `ncacn_np` tower spells its pipe out in full, //! `\\FRONTDESK\PIPE\lsass`. That leading `\\NAME` is the machine's NetBIOS
 //! computer name, which is exactly what [`crate::netbios`] would have told us
 //! had the host not firewalled UDP 137. On a current Windows box with NetBIOS
 //! blocked, LLMNR off, no local DNS and no mDNS, this and the RDP certificate
@@ -254,15 +254,15 @@ mod tests {
     #[test]
     fn the_machine_name_is_read_out_of_a_named_pipe_tower() {
         let mut reply = vec![0u8; 512];
-        reply.extend_from_slice(&real_tower_fragment("SUPERFLOW"));
+        reply.extend_from_slice(&real_tower_fragment("FRONTDESK"));
         reply.extend_from_slice(&[0u8; 64]);
-        assert_eq!(find_server_name(&reply).as_deref(), Some("SUPERFLOW"));
+        assert_eq!(find_server_name(&reply).as_deref(), Some("FRONTDESK"));
     }
 
     #[test]
     fn a_hyphenated_name_survives_intact() {
-        let reply = real_tower_fragment("DESKTOP-646U3OK");
-        assert_eq!(find_server_name(&reply).as_deref(), Some("DESKTOP-646U3OK"));
+        let reply = real_tower_fragment("DESKTOP-6N2H65X");
+        assert_eq!(find_server_name(&reply).as_deref(), Some("DESKTOP-6N2H65X"));
     }
 
     #[test]
@@ -279,9 +279,9 @@ mod tests {
     fn an_unterminated_name_is_refused() {
         // Runs to the end of the buffer with no NUL: we are reading into the
         // middle of a structure, not at a string.
-        assert_eq!(find_server_name(b"\\\\SUPERFLOW"), None);
+        assert_eq!(find_server_name(b"\\\\FRONTDESK"), None);
         // Terminated by something that is not a NUL.
-        assert_eq!(find_server_name(b"\\\\SUPERFLOW\xff\xff"), None);
+        assert_eq!(find_server_name(b"\\\\FRONTDESK\xff\xff"), None);
     }
 
     #[test]

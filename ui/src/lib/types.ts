@@ -499,7 +499,7 @@ export interface DiscoveredHost {
   source: "mdns" | "scan" | "manual";
   /**
    * Hardware address learned during discovery (NetBIOS), e.g.
-   * `"9c:53:22:6a:36:7c"`. Optional as well as nullable: an event emitted by an
+   * `"9c:53:22:00:00:01"`. Optional as well as nullable: an event emitted by an
    * older shell build carries no such field at all, and a host found by mDNS
    * only never learns one. Read it through `hostMac()`.
    */

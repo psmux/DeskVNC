@@ -937,8 +937,8 @@ mod tests {
 
         // What vnc_discovery emits once the NetBIOS rung answers.
         let mut resolved = scanned;
-        resolved.hostname = Some("DESKTOP-GI87M44".to_string());
-        resolved.mac = Some("9c:53:22:6a:36:7c".to_string());
+        resolved.hostname = Some("DESKTOP-MQPCERV".to_string());
+        resolved.mac = Some("9c:53:22:00:00:01".to_string());
         let second = event_json(&only(reg.observe_event(DiscoveryEvent::Updated(resolved))));
 
         assert_eq!(second["type"], "updated", "not a second `found`");
@@ -946,8 +946,8 @@ mod tests {
             second["host"]["id"], first["host"]["id"],
             "one id, one tile"
         );
-        assert_eq!(second["host"]["name"], "DESKTOP-GI87M44");
-        assert_eq!(second["host"]["mac"], "9c:53:22:6a:36:7c");
+        assert_eq!(second["host"]["name"], "DESKTOP-MQPCERV");
+        assert_eq!(second["host"]["mac"], "9c:53:22:00:00:01");
         assert_eq!(reg.len(), 1, "resolution must never add a row");
     }
 
@@ -975,11 +975,11 @@ mod tests {
             "macOS Screen Sharing".to_string(),
         );
         resolved.hostname = Some("studio-imac".to_string());
-        resolved.mac = Some("9c:53:22:6a:36:7c".to_string());
+        resolved.mac = Some("9c:53:22:00:00:01".to_string());
         let ev = only(reg.observe_event(DiscoveryEvent::Updated(resolved)));
         let host = &event_json(&ev)["host"];
         assert_eq!(host["name"], "Studio iMac", "the friendly name survives");
-        assert_eq!(host["mac"], "9c:53:22:6a:36:7c", "but the MAC is kept");
+        assert_eq!(host["mac"], "9c:53:22:00:00:01", "but the MAC is kept");
         assert_eq!(reg.len(), 1);
     }
 
@@ -1019,7 +1019,7 @@ mod tests {
     fn a_windows_only_name_service_settles_the_os() {
         for source in [NameSource::NetBios, NameSource::MsrpcEndpoint] {
             let mut h = host("TigerVNC", vec![]);
-            h.hostname = Some("DESKTOP-V9EEXZP".to_string());
+            h.hostname = Some("DESKTOP-GFWD96R".to_string());
             h.name_source = Some(source);
             assert_eq!(
                 os_hint(&h),
@@ -1094,7 +1094,7 @@ mod tests {
         };
         let named = |addr: &str, mac: &str| {
             let mut h = scanned(addr);
-            h.hostname = Some("DESKTOP-V9EEXZP".to_string());
+            h.hostname = Some("DESKTOP-GFWD96R".to_string());
             h.name_source = Some(NameSource::NetBios);
             h.mac = Some(mac.to_string());
             h
@@ -1111,12 +1111,12 @@ mod tests {
 
         only(reg.observe_event(DiscoveryEvent::Updated(named(
             "192.168.50.92",
-            "a0:d3:c1:0f:81:e4",
+            "a0:d3:c1:00:00:02",
         ))));
         let events: Vec<serde_json::Value> = reg
             .observe_event(DiscoveryEvent::Updated(named(
                 "192.168.50.129",
-                "d0:37:45:af:7a:61",
+                "d0:37:45:00:00:03",
             )))
             .iter()
             .map(event_json)
@@ -1134,13 +1134,13 @@ mod tests {
             host["id"], wired["host"]["id"],
             "the surviving tile keeps its id, no delete-and-re-add flicker"
         );
-        assert_eq!(host["name"], "DESKTOP-V9EEXZP");
+        assert_eq!(host["name"], "DESKTOP-GFWD96R");
         assert_eq!(host["osHint"], "windows");
         assert_eq!(host["nameSource"], "netbios");
-        assert_eq!(host["mac"], "a0:d3:c1:0f:81:e4");
+        assert_eq!(host["mac"], "a0:d3:c1:00:00:02");
         assert_eq!(
             host["alternateMacs"],
-            serde_json::json!(["d0:37:45:af:7a:61"]),
+            serde_json::json!(["d0:37:45:00:00:03"]),
             "Wake-on-LAN may need either adapter"
         );
         assert_eq!(reg.len(), 1, "one machine, one tile");

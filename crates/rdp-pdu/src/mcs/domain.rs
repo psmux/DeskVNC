@@ -40,7 +40,7 @@ const SEND_DATA_PRIORITY_SEGMENTATION: u8 = 0x70;
 /// `dataPriority` is deliberately not checked. It is the sender's scheduling
 /// hint and means nothing to a decoder. Comparing the whole octet against
 /// `0x70` also pinned the priority to `high`, and a real Windows 11 host
-/// (DESKTOP-H21K47C, 2026-08-24) sends `top`, so its first Send Data
+/// (DESKTOP-A1B2C3D, 2026-08-24) sends `top`, so its first Send Data
 /// Indication after the Demand Active was refused as an unsupported
 /// segmentation when nothing was fragmented at all.
 const SEGMENTATION_MASK: u8 = 0x30;

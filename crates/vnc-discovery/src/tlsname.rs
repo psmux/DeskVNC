@@ -6,7 +6,7 @@
 //! consumer router registers no DNS. Such a host answers *no* name service at
 //! all, every rung in [`crate::resolve`] above this one comes back empty, //! yet it will happily complete a TLS handshake on 3389 and hand over a
 //! self-signed certificate whose subject `CN` is the machine name
-//! (`CN=DESKTOP-H21K47C`). Windows generates that certificate itself; the name
+//! (`CN=DESKTOP-A1B2C3D`). Windows generates that certificate itself; the name
 //! in it is the computer name.
 //!
 //! **Nothing here authenticates.** We send a TLS `ClientHello`, read the
@@ -296,13 +296,13 @@ fn decode_string(value: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The genuine self-signed RDP certificate served by the Windows host at
+    /// A self-signed RDP certificate as a Windows host serves it, at
     /// 192.168.50.133, the machine that answers no name service at all and
     /// which this rung exists to name.
     const RDP_CERT_HEX: &str = concat!(
         "308202e2308201caa00302010202102cc65f988a12bcb9454d73d4cdab52c9300d06092a864886f70d01010b0500301a",
-        "311830160603550403130f4445534b544f502d4832314b343743301e170d3236303632393231303735335a170d323631",
-        "3232393231303735335a301a311830160603550403130f4445534b544f502d4832314b34374330820122300d06092a86",
+        "311830160603550403130f4445534b544f502d41314232433344301e170d3236303632393231303735335a170d323631",
+        "3232393231303735335a301a311830160603550403130f4445534b544f502d4131423243334430820122300d06092a86",
         "4886f70d01010105000382010f003082010a0282010100d11a996ae44ec1e46aae74a975bc9a398d1ba757445e745cd4",
         "5239024df65cde69b96898078a00430048bfd53a22c37ef641af1c2abab65bf1990ed66c51476640a12b259d3f418c6f",
         "9120553e0760c20aef79a37e5bf8e6a294e1bf5eec8458a6bf51e742bbbdea580cba14249a6b8b41d71a2a439dcc7cf1",
@@ -348,7 +348,7 @@ mod tests {
     fn the_real_windows_certificate_yields_the_machine_name() {
         assert_eq!(
             subject_common_name(&cert()).as_deref(),
-            Some("DESKTOP-H21K47C")
+            Some("DESKTOP-A1B2C3D")
         );
     }
 
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(found, cert());
         assert_eq!(
             subject_common_name(&found).as_deref(),
-            Some("DESKTOP-H21K47C")
+            Some("DESKTOP-A1B2C3D")
         );
     }
 

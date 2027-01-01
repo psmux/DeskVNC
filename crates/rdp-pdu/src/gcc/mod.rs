@@ -274,7 +274,7 @@ fn read_connect_data<'a>(r: &mut Reader<'a>, context: &'static str) -> PduResult
     // The declared length is read and then deliberately not used as the bound.
     //
     // A real Windows host understates it. Measured against Windows 11
-    // (DESKTOP-H21K47C, 2026-08-24) the server's `connectPDU` said 42 where
+    // (DESKTOP-A1B2C3D, 2026-08-24) the server's `connectPDU` said 42 where
     // the content was 60, and the missing 18 are exactly its own
     // `TS_UD_SC_NET` (12) and `TS_UD_SC_MCS_MSGCHANNEL` (6): the length covers
     // the response up to the security block and not the two blocks appended

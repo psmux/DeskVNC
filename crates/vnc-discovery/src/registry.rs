@@ -40,7 +40,7 @@
 //!
 //! * **Different MACs are not counter-evidence.** They are the *expected*
 //!   result for a dual-homed host (this LAN: `192.168.50.92` is
-//!   `a0:d3:c1:0f:81:e4`, `192.168.50.129` is `d0:37:45:af:7a:61`, one
+//!   `a0:d3:c1:00:00:02`, `192.168.50.129` is `d0:37:45:00:00:03`, one
 //!   machine). So a shared MAC merges, and disjoint MACs simply say nothing.
 //! * **A missing name is never a join.** Two rows that are both unnamed are
 //!   two rows; `None == None` is not evidence of anything.
@@ -831,7 +831,7 @@ mod tests {
     /// The reported bug, with this LAN's real numbers: `192.168.50.92` and
     /// `192.168.50.129` are one Windows box on two adapters. Both answer the
     /// scan unnamed, nothing at that point says they are one machine, and
-    /// the NetBIOS rung then names both `DESKTOP-TFBL07A`, each with its own
+    /// the NetBIOS rung then names both `DESKTOP-XJWY29V`, each with its own
     /// adapter MAC. That late name is what collapses the two rows.
     #[test]
     fn a_late_name_collapses_the_dual_homed_machine_into_one_row() {
@@ -847,8 +847,8 @@ mod tests {
         // The first name is only an update: nothing yet contradicts two rows.
         let first = updated(reg.observe(named_by_netbios(
             "192.168.50.92",
-            "DESKTOP-TFBL07A",
-            "a0:d3:c1:0f:81:e4",
+            "DESKTOP-XJWY29V",
+            "a0:d3:c1:00:00:02",
         )));
         assert_eq!(first.address, ip("192.168.50.92"));
         assert_eq!(reg.len(), 2);
@@ -856,8 +856,8 @@ mod tests {
         // The second name is the evidence. One row must go.
         let (lost, survivor) = collapsed(reg.observe(named_by_netbios(
             "192.168.50.129",
-            "DESKTOP-TFBL07A",
-            "d0:37:45:af:7a:61",
+            "DESKTOP-XJWY29V",
+            "d0:37:45:00:00:03",
         )));
 
         assert_eq!(reg.len(), 1, "one machine, one row");
@@ -874,10 +874,10 @@ mod tests {
         );
         assert_eq!(
             survivor.macs().collect::<Vec<_>>(),
-            vec!["a0:d3:c1:0f:81:e4", "d0:37:45:af:7a:61"],
+            vec!["a0:d3:c1:00:00:02", "d0:37:45:00:00:03"],
             "both adapters are kept: Wake-on-LAN may need either"
         );
-        assert_eq!(survivor.hostname.as_deref(), Some("DESKTOP-TFBL07A"));
+        assert_eq!(survivor.hostname.as_deref(), Some("DESKTOP-XJWY29V"));
         assert_eq!(survivor.name_source, Some(NameSource::NetBios));
     }
 
@@ -895,13 +895,13 @@ mod tests {
             reg.observe(windows_scan(second));
             reg.observe(named_by_netbios(
                 first,
-                "DESKTOP-TFBL07A",
-                "a0:d3:c1:0f:81:e4",
+                "DESKTOP-XJWY29V",
+                "a0:d3:c1:00:00:02",
             ));
             let (lost, survivor) = collapsed(reg.observe(named_by_netbios(
                 second,
-                "DESKTOP-TFBL07A",
-                "d0:37:45:af:7a:61",
+                "DESKTOP-XJWY29V",
+                "d0:37:45:00:00:03",
             )));
             assert_eq!(survivor.address, ip("192.168.50.92"), "named {first} first");
             assert_eq!(lost.0, ip("192.168.50.129"));
@@ -918,13 +918,13 @@ mod tests {
         reg.observe(windows_scan("192.168.50.92")); // on our wire: rank 0
         reg.observe(named_by_netbios(
             "10.1.1.5",
-            "DESKTOP-TFBL07A",
-            "a0:d3:c1:0f:81:e4",
+            "DESKTOP-XJWY29V",
+            "a0:d3:c1:00:00:02",
         ));
         let (lost, survivor) = collapsed(reg.observe(named_by_netbios(
             "192.168.50.92",
-            "DESKTOP-TFBL07A",
-            "d0:37:45:af:7a:61",
+            "DESKTOP-XJWY29V",
+            "d0:37:45:00:00:03",
         )));
         assert_eq!(survivor.address, ip("192.168.50.92"));
         assert_eq!(lost.0, ip("10.1.1.5"));
@@ -964,11 +964,11 @@ mod tests {
         // Same machine, same name, and even the same MAC on both rows.
         reg.observe(named_by_netbios(
             "192.168.50.92",
-            "DESKTOP-TFBL07A",
-            "a0:d3:c1:0f:81:e4",
+            "DESKTOP-XJWY29V",
+            "a0:d3:c1:00:00:02",
         ));
         let mut other_port =
-            named_by_netbios("192.168.50.92", "DESKTOP-TFBL07A", "a0:d3:c1:0f:81:e4");
+            named_by_netbios("192.168.50.92", "DESKTOP-XJWY29V", "a0:d3:c1:00:00:02");
         other_port.port = 5901;
         let events = reg.observe(other_port);
         assert!(
@@ -987,10 +987,10 @@ mod tests {
     fn a_shared_mac_collapses_rows_without_any_name() {
         let mut reg = registry();
         let mut old = windows_scan("192.168.50.92");
-        old.mac = Some("A0-D3-C1-0F-81-E4".to_string()); // a different spelling
+        old.mac = Some("A0-D3-C1-00-00-02".to_string()); // a different spelling
         reg.observe(old);
         let mut moved = windows_scan("192.168.50.129");
-        moved.mac = Some("a0:d3:c1:0f:81:e4".to_string());
+        moved.mac = Some("a0:d3:c1:00:00:02".to_string());
         reg.observe(moved);
 
         assert_eq!(reg.len(), 1, "one adapter cannot be two machines");
@@ -1012,10 +1012,10 @@ mod tests {
         reg.observe(windows_scan("192.168.50.92"));
         reg.observe(windows_scan("192.168.50.129"));
         let mut a = windows_scan("192.168.50.92");
-        a.mac = Some("a0:d3:c1:0f:81:e4".to_string());
+        a.mac = Some("a0:d3:c1:00:00:02".to_string());
         reg.observe(a);
         let mut b = windows_scan("192.168.50.129");
-        b.mac = Some("a0:d3:c1:0f:81:e4".to_string());
+        b.mac = Some("a0:d3:c1:00:00:02".to_string());
         let (lost, survivor) = collapsed(reg.observe(b));
         assert_eq!(lost, (ip("192.168.50.129"), 5900));
         assert_eq!(survivor.address, ip("192.168.50.92"));
@@ -1029,11 +1029,11 @@ mod tests {
     fn one_name_on_two_banners_is_two_machines() {
         let mut reg = registry();
         let mut windows = windows_scan("192.168.50.92"); // RFB 003.008
-        windows.hostname = Some("DESKTOP-TFBL07A".to_string());
+        windows.hostname = Some("DESKTOP-XJWY29V".to_string());
         reg.observe(windows);
 
         let mut mac_mini = scanned("192.168.50.129"); // RFB 003.889, macOS
-        mac_mini.hostname = Some("DESKTOP-TFBL07A".to_string());
+        mac_mini.hostname = Some("DESKTOP-XJWY29V".to_string());
         reg.observe(mac_mini);
 
         assert_eq!(
@@ -1050,8 +1050,8 @@ mod tests {
         assert_eq!(canonical_mac(""), None);
         assert_eq!(canonical_mac("a0:d3:c1:0f:81"), None, "five octets");
         assert_eq!(
-            canonical_mac("A0-D3-C1-0F-81-E4"),
-            canonical_mac("a0:d3:c1:0f:81:e4"),
+            canonical_mac("A0-D3-C1-00-00-02"),
+            canonical_mac("a0:d3:c1:00:00:02"),
             "separators and case are not part of a MAC"
         );
 
@@ -1093,11 +1093,11 @@ mod tests {
     #[test]
     fn a_confirming_rung_supplies_the_missing_provenance() {
         let mut reg = registry();
-        found(reg.observe(mdns("192.168.50.92", "DESKTOP-TFBL07A")));
+        found(reg.observe(mdns("192.168.50.92", "DESKTOP-XJWY29V")));
         let row = updated(reg.observe(named_by_netbios(
             "192.168.50.92",
-            "DESKTOP-TFBL07A",
-            "a0:d3:c1:0f:81:e4",
+            "DESKTOP-XJWY29V",
+            "a0:d3:c1:00:00:02",
         )));
         assert_eq!(row.name_source, Some(NameSource::NetBios));
     }
@@ -1121,11 +1121,11 @@ mod tests {
         // scan's resolution bookkeeping keys on the address rather than the
         // port.
         let mut named_vnc = windows_scan("192.168.50.20");
-        named_vnc.hostname = Some("DESKTOP-H21K47C".into());
+        named_vnc.hostname = Some("DESKTOP-A1B2C3D".into());
         named_vnc.name_source = Some(NameSource::NetBios);
         reg.observe(named_vnc);
         let mut named_rdp = rdp_scan("192.168.50.20");
-        named_rdp.hostname = Some("DESKTOP-H21K47C".into());
+        named_rdp.hostname = Some("DESKTOP-A1B2C3D".into());
         named_rdp.name_source = Some(NameSource::NetBios);
         reg.observe(named_rdp);
 
@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(rows.len(), 2, "naming them must not merge them: {rows:?}");
         assert!(rows
             .iter()
-            .all(|h| h.hostname.as_deref() == Some("DESKTOP-H21K47C")));
+            .all(|h| h.hostname.as_deref() == Some("DESKTOP-A1B2C3D")));
     }
 
     /// Forced into the state the port normally prevents: one name, one MAC and
@@ -1144,12 +1144,12 @@ mod tests {
     fn a_vnc_row_and_an_rdp_row_never_merge() {
         let mut reg = registry();
         let mut vnc = windows_scan("192.168.50.21");
-        vnc.hostname = Some("DESKTOP-H21K47C".into());
+        vnc.hostname = Some("DESKTOP-A1B2C3D".into());
         vnc.mac = Some("aa:bb:cc:dd:ee:ff".into());
 
         let mut rdp = rdp_scan("192.168.50.22");
         rdp.port = 5900;
-        rdp.hostname = Some("DESKTOP-H21K47C".into());
+        rdp.hostname = Some("DESKTOP-A1B2C3D".into());
         rdp.mac = Some("aa:bb:cc:dd:ee:ff".into());
 
         reg.observe(vnc);
@@ -1177,7 +1177,7 @@ mod tests {
             h.implies_windows()
         };
 
-        assert!(windows_cn("DESKTOP-H21K47C"), "a real Windows machine name");
+        assert!(windows_cn("DESKTOP-A1B2C3D"), "a real Windows machine name");
         assert!(windows_cn("PC-1"));
         assert!(
             windows_cn("A123456789012345".get(..15).unwrap()),

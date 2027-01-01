@@ -2330,7 +2330,7 @@ impl<'a> Decode<'a> for BitmapCodecsCapabilitySet<'a> {
                 // Zero is exempt because it is not an id. The client assigns
                 // the ids and the server's Demand Active echoes the set with
                 // every `codecID` set to zero (MS-RDPBCGR 2.2.7.2.10.1.1).
-                // Measured against Windows 11 (DESKTOP-H21K47C, 2026-08-24):
+                // Measured against Windows 11 (DESKTOP-A1B2C3D, 2026-08-24):
                 // four codecs, RemoteFX, NSCodec, Ignore and ClearCodec, all
                 // with id zero, and the capability set's own length arithmetic
                 // agrees to the byte. Treating that as a conflict refused the

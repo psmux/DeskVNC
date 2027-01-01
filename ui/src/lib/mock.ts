@@ -153,7 +153,7 @@ export const MOCK_DISCOVERED: DiscoveredHost[] = [
     id: "192.168.1.70:5900", name: "FRONTDESK-01", address: "192.168.1.70", port: 5900,
     osHint: "unknown", serverHint: "VNC server (RFB 3.8)", securityHint: "VncAuth",
     security: "unencrypted", securityTypes: [2], source: "scan",
-    mac: "9c:53:22:6a:36:7c", nameSource: "netbios",
+    mac: "9c:53:22:00:00:01", nameSource: "netbios",
     savedHostId: null,
   },
   {

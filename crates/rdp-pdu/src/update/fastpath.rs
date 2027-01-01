@@ -574,7 +574,7 @@ impl<'a> FastPathUpdate<'a> {
                 // and the update types are numerically identical so the field
                 // only looked doubled. The identity is real and the field is
                 // on the wire anyway. A Windows 11 host's first bitmap update
-                // (DESKTOP-H21K47C, 2026-08-24) begins `01 00 a2 00`, which is
+                // (DESKTOP-A1B2C3D, 2026-08-24) begins `01 00 a2 00`, which is
                 // `UPDATETYPE_BITMAP` and then 162 rectangles; reading it as
                 // 1 rectangle at `destLeft = 162` made the first tile of every
                 // session a malformed one. `docs/RDP_SPEC_NOTES.md` §1.4
@@ -739,7 +739,7 @@ mod tests {
 
     /// The first bitmap update a real Windows 11 host sends, header included,
     /// transcribed from the frame that broke this decoder
-    /// (DESKTOP-H21K47C, 2026-08-24).
+    /// (DESKTOP-A1B2C3D, 2026-08-24).
     ///
     /// It is `01 00` then `a2 00`: the two octet `updateType` the fast path
     /// body was assumed not to carry, then 162 rectangles. Read without the
