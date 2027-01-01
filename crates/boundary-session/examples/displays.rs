@@ -93,32 +93,45 @@ async fn told(session: &mut Session) -> Result<HostDisplays> {
     .context("Nothing was said about displays")?
 }
 
-/// Say what the picture is, once a new one came or there is one at all.
+/// Say what the pictures are, once a new one came or there is one at all: the
+/// first, how long until one that is not black, and the settled one.
 async fn look(session: &mut Session, id: u32, since: Instant, new: bool) -> Result<()> {
-    let frame = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if (!new || session.frames.has_changed()?)
-                && let Some(frame) = session.frames.borrow_and_update().clone()
-            {
-                return anyhow::Ok(frame);
+    let until = Instant::now() + Duration::from_secs(10);
+    let (mut first, mut drawn) = (None, None);
+    let mut waiting = new;
+    while Instant::now() < until {
+        if !waiting || session.frames.has_changed()? {
+            waiting = true;
+            if let Some(frame) = session.frames.borrow_and_update().clone() {
+                let after = since.elapsed().as_millis();
+                let (mean, _) = light(&frame.rgba);
+                first.get_or_insert((after, mean));
+                if mean >= 1.0 {
+                    drawn = Some(after);
+                    break;
+                }
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-    })
-    .await
-    .context("No picture came")??;
-    let after = since.elapsed().as_millis();
-    // Whatever the first picture was, the one a moment later is settled.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let (after, mean) = first.context("No picture came")?;
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let settled = session.frames.borrow_and_update().clone().unwrap_or(frame);
-    let luma = |p: &[u8; 4]| (p[0] as f64 + p[1] as f64 + p[2] as f64) / 3.0;
-    let pixels = settled.rgba.as_chunks::<4>().0;
-    let mean = pixels.iter().map(luma).sum::<f64>() / pixels.len() as f64;
-    let spread =
-        (pixels.iter().map(|p| (luma(p) - mean).powi(2)).sum::<f64>() / pixels.len() as f64).sqrt();
+    let settled = session.frames.borrow_and_update().clone();
+    let settled = settled.context("No picture stayed")?;
+    let (brightness, spread) = light(&settled.rgba);
     println!(
-        "  display {id}: picture {}x{} after {after} ms, brightness {mean:.1}, spread {spread:.1}",
+        "  display {id}: first picture after {after} ms (brightness {mean:.1}), drawn after {drawn:?} ms, settled {}x{} brightness {brightness:.1} spread {spread:.1}",
         settled.width, settled.height
     );
     Ok(())
+}
+
+/// The mean brightness of a picture, and how far its pixels are from it.
+fn light(rgba: &[u8]) -> (f64, f64) {
+    let pixels = rgba.as_chunks::<4>().0;
+    let luma = |p: &[u8; 4]| (p[0] as f64 + p[1] as f64 + p[2] as f64) / 3.0;
+    let count = pixels.len().max(1) as f64;
+    let mean = pixels.iter().map(luma).sum::<f64>() / count;
+    let var = pixels.iter().map(|p| (luma(p) - mean).powi(2)).sum::<f64>() / count;
+    (mean, var.sqrt())
 }
