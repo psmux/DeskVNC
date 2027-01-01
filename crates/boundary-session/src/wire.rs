@@ -1155,4 +1155,36 @@ mod tests {
         assert!(Invitation::decode(&"x".repeat(20000)).is_err());
         assert!(Invitation::decode("boundary1:AAAA").is_err());
     }
+
+    #[test]
+    fn a_list_of_displays_always_fits_and_keeps_the_one_shown() {
+        let one = |id| HostDisplay {
+            id,
+            name: "\u{1}\u{1F5A5}".repeat(200),
+            x: i32::MIN,
+            y: i32::MIN,
+            width: u32::MAX,
+            height: u32::MAX,
+            primary: false,
+        };
+        let now = HostDisplays {
+            displays: (u32::MAX - 40..u32::MAX).map(one).collect(),
+            shown: u32::MAX - 1,
+        }
+        .tidy();
+        assert_eq!(now.displays.len(), MAX_DISPLAYS);
+        assert!(now.displays.iter().any(|d| d.id == now.shown));
+        assert!(now.displays.iter().all(|d| !d.name.contains('\u{1}')));
+        let sent = serde_json::to_vec(&Message::Displays(now)).unwrap();
+        assert!(sent.len() <= MAX_CONTROL, "{} bytes", sent.len());
+    }
+
+    #[test]
+    fn a_knock_from_before_displays_says_it_cannot_choose() {
+        let old = r#"{"Knock":{"version":2,"name":"Alex","password":null}}"#;
+        let Message::Knock { displays, .. } = serde_json::from_str(old).unwrap() else {
+            panic!("not a knock");
+        };
+        assert!(!displays);
+    }
 }
