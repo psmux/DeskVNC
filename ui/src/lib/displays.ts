@@ -37,6 +37,8 @@ export interface DisplayChoice {
   y: number;
   width: number;
   height: number;
+  /** A Boundary computer's display only (see `boundaryDisplays.ts`). */
+  name?: string;
 }
 
 /**

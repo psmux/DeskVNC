@@ -35,6 +35,12 @@ export interface SessionMenuState {
   layoutKnown: boolean;
   displays: { id: number; label: string }[];
   displayId: number | null;
+  /** True for a Boundary session: one display at a time, so no All Displays. */
+  oneDisplayAtATime?: boolean;
+  /** Another display was asked for and the answer is not in yet. */
+  displayBusy?: boolean;
+  /** What to say, already translated, when there is nothing to choose. */
+  displaysNote?: string | null;
   /** `connect`, `follow`, a `WIDTHxHEIGHT` pair, or empty when the session's
    *  desktop size is not the user's to choose, which greys the submenu. */
   resolution: string;

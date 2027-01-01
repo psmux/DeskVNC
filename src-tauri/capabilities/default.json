@@ -88,6 +88,7 @@
     "allow-connect-boundary",
     "allow-boundary-permission",
     "allow-boundary-sound",
+    "allow-boundary-show-display",
     "allow-boundary-provider-start",
     "allow-boundary-provider-status",
     "allow-boundary-provider-cancel",

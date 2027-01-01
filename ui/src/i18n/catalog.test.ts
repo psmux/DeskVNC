@@ -51,6 +51,7 @@ export const TRANSLATED = [
   "components/SaveTabHostDialog.tsx",
   "components/MacSessionPrompt.tsx",
   "lib/macSession.ts",
+  "lib/boundaryDisplays.ts",
   "components/SavedCredentials.tsx",
   "lib/savedCredentials.ts",
   "lib/updates.ts",

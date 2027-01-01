@@ -631,6 +631,7 @@ Results stream as events; these commands do not return hosts.
 | `refresh_session` | `invoke("refresh_session", { sessionId })` | `void` |
 | `set_view_only` | `invoke("set_view_only", { sessionId, viewOnly })` | `void` |
 | `boundary_sound` | `invoke("boundary_sound", { sessionId, on })` | `boolean`, false when there is no such Boundary session. Unmutes or mutes its sound; see `boundary-sound` below |
+| `boundary_show_display` | `invoke("boundary_show_display", { sessionId, display })` | `boolean`, false when there is no such Boundary session. Asks its computer to show the display with that `id`. True means only that it was asked; the next `boundary-displays` is the answer |
 | `send_clipboard` | `invoke("send_clipboard", { sessionId, text })` | `void` |
 | `reconnect_now` | `invoke("reconnect_now", { sessionId })` | `void` |
 | `release_all_keys` | `invoke("release_all_keys", { sessionId })` | `void` |
@@ -1045,6 +1046,7 @@ discriminator, there is no nested `event` object.
 | `license-warning` | `message`. RDP only |
 | `audio-format` | `sampleRate`, `channels`. Emitted once, and again only when the server changes format, never per packet |
 | `boundary-sound` | `available`, `allowed`, `on`. Boundary only, sent when the computer first says and on every change. `available`: the computer sends sound and this build plays it (Windows and macOS). `allowed`: the person there lets this helper hear it. `on`: unmuted here. Every session starts muted, and while muted the computer captures and sends nothing. A computer whose support app predates sound never sends it, and the toolbar shows no sound button |
+| `boundary-displays` | `shown`, `displays` (`[{ id, name, x, y, width, height, primary }]`). Boundary only. A Boundary computer sends one display at a time, so this is a list to choose from and never a layout to crop: `shown` is the `id` of the one in the picture. Sent when first known, on every change, and as the answer to every `boundary_show_display`, including one that could not be done, where `shown` is unchanged. The main display is first. `x` and `y` are on that computer's own desktop and may be negative; `width` and `height` are the display's own size, and the picture may be smaller. A switch to a display of another size is followed by a `desktop-resize`. An `id` names a display only until the next empty list: a remembered choice goes by `name`, size and position. An empty `displays` takes the list back (the link was lost), and then `shown` means nothing. `name` comes from the other computer and is **untrusted**, render as text only. Never sent by an older computer, nor in a session where the person there chose what to share |
 
 **Unknown `type` values must be ignored.** The webview's handler already ends
 in a `default: break`, so a shell emitting an event a given UI build predates

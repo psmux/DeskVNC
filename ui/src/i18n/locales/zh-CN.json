@@ -937,5 +937,14 @@
   "Fit Height": "适应高度",
   "Show scrollbars": "显示滚动条",
   "Show Scrollbars": "显示滚动条",
-  "Scrollbars along the right and bottom when the remote desktop is bigger than the window, such as at 1:1 or on a row of monitors. Ctrl+Shift+wheel scrolls the view too.": "当远程桌面大于窗口时（例如 1:1 显示或多台显示器并排），在右侧和底部显示滚动条。Ctrl+Shift+滚轮也可以滚动视图。"
+  "Scrollbars along the right and bottom when the remote desktop is bigger than the window, such as at 1:1 or on a row of monitors. Ctrl+Shift+wheel scrolls the view too.": "当远程桌面大于窗口时（例如 1:1 显示或多台显示器并排），在右侧和底部显示滚动条。Ctrl+Shift+滚轮也可以滚动视图。",
+  "Display {n}: {name} ({size}, main)": "显示器 {n}：{name}（{size}，主显示器）",
+  "Display {n}: {name} ({size})": "显示器 {n}：{name}（{size}）",
+  "Display {n} ({size}, main)": "显示器 {n}（{size}，主显示器）",
+  "Display {n} ({size})": "显示器 {n}（{size}）",
+  "This computer has one display.": "这台电脑只有一台显示器。",
+  "This computer does not offer a choice of displays.": "这台电脑不提供显示器选择。",
+  "The computer could not switch to that display.": "电脑无法切换到该显示器。",
+  "The computer could not switch to display {n}.": "电脑无法切换到显示器 {n}。",
+  "Switching…": "正在切换…"
 }

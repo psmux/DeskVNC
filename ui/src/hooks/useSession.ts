@@ -34,6 +34,7 @@ import { initTrace, traceMark } from "../render/trace";
 import { PREF_BOUNDARY_SOUND, readBoolPref } from "../lib/prefs";
 import type {
   BoundaryRoute,
+  BoundaryDisplay,
   BoundarySound,
   CertificateDigests,
   CredentialRequest,
@@ -47,6 +48,7 @@ import type {
   SessionStats,
 } from "../lib/types";
 import { DEFAULT_PORT, isProtocolKind } from "../lib/types";
+import { readDisplays } from "../lib/boundaryDisplays";
 import { macShareWithdrawn, type MacSessionPrompt } from "../lib/macSession";
 
 export interface SessionBridge {
@@ -62,6 +64,12 @@ export interface SessionBridge {
    * it is not losing anything.
    */
   onPty: (stream: number, bytes: Uint8Array) => void;
+  /**
+   * A Boundary computer's displays and the `id` of the one in the picture; an
+   * empty list once the connection they belong to is gone. A callback because
+   * the order matters and state updates may merge (`lib/boundaryDisplays`).
+   */
+  onBoundaryDisplays?: (shown: number, displays: BoundaryDisplay[]) => void;
 }
 
 /**
@@ -210,6 +218,11 @@ export interface SessionApi {
   setViewOnly: (viewOnly: boolean) => void;
   /** Unmute or mute a Boundary session's sound. */
   setBoundarySound: (on: boolean) => void;
+  /**
+   * Ask a Boundary computer to show another of its displays. False when there
+   * is no session to ask; the answer itself is the next `onBoundaryDisplays`.
+   */
+  showBoundaryDisplay: (display: number) => Promise<boolean>;
   /** Re-fetch the whole screen every second (manual staleness override). */
   setAlwaysRefresh: (enabled: boolean) => void;
   refreshScreen: () => void;
@@ -568,6 +581,7 @@ export function useSession(
             setBoundaryInputTrouble(null);
             setBoundarySecureDesktop(false);
             setBoundarySoundState(null);
+            bridgeRef.current.onBoundaryDisplays?.(0, []);
           }
           break;
         }
@@ -600,6 +614,9 @@ export function useSession(
           }
           break;
         }
+        case "boundary-displays":
+          bridgeRef.current.onBoundaryDisplays?.(ev.shown, readDisplays(ev.displays));
+          break;
         case "desktop-name":
           // A Boundary computer has no desktop name of its own: the driver
           // reports the generic "Boundary support". A saved host's tab keeps
@@ -1031,6 +1048,12 @@ export function useSession(
     void safeInvoke("boundary_sound", { sessionId: sid(), on }, null);
   }, []);
 
+  const showBoundaryDisplay = useCallback(
+    (display: number): Promise<boolean> =>
+      safeInvoke("boundary_show_display", { sessionId: sid(), display }, false),
+    [],
+  );
+
   const refreshScreen = useCallback((): void => {
     void safeInvoke("refresh_session", { sessionId: sid() }, null);
   }, []);
@@ -1203,6 +1226,7 @@ export function useSession(
     setMacSession(null);
     setStats(null);
     setScreens([]);
+    bridgeRef.current.onBoundaryDisplays?.(0, []);
     setSshAttached(null);
     setSshNotice(null);
     setState({ state: "connecting" });
@@ -1212,7 +1236,7 @@ export function useSession(
   return {
     state, desktopName, boundaryControl, boundaryClipboardWrite, boundaryRoute, boundaryInputTrouble, boundarySecureDesktop, boundarySound, screens, stats, certPrompt, sshHostKeyPrompt, credentialRequest, macSession, lastCredentialAnswer, remoteClipboard, bellTick,
     sshAttached, sshNotice,
-    sendInput, sendTerminalInput, sendTerminalResize, disconnect, reconnectNow, setQuality, setViewOnly, setBoundarySound, refreshScreen,
+    sendInput, sendTerminalInput, sendTerminalResize, disconnect, reconnectNow, setQuality, setViewOnly, setBoundarySound, showBoundaryDisplay, refreshScreen,
     requestResize, sendClipboard, releaseAllKeys, captureThumbnail, trustCertificate, setAlwaysRefresh,
     dismissCertPrompt, acceptSshHostKey, dismissSshHostKeyPrompt,
     submitCredentials, dismissCredentialPrompt, chooseMacSession, cancelMacSession, retryConnect,

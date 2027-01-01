@@ -796,6 +796,17 @@ export interface BoundarySound {
 }
 
 /**
+ * One display of a Boundary computer, which sends one of them at a time. `id`
+ * holds for one connection only. `name` is the other computer's own text.
+ * The place and size are on that computer's desktop, and the picture of it
+ * may be smaller.
+ */
+export interface BoundaryDisplay extends RemoteScreen {
+  name: string;
+  primary: boolean;
+}
+
+/**
  * JSON payload of `session://event`. The discriminator and `sessionId` are on
  * the SAME object, the payload is flat, there is no nested `event` field.
  * Cursor SHAPES are not here: they arrive as binary msg_type 2 on the channel.
@@ -808,6 +819,8 @@ export type SessionEvent =
   | { type: "boundary-input"; trouble: string | null }
   | { type: "boundary-desktop"; secure: boolean }
   | { type: "boundary-sound"; available: boolean; allowed: boolean; on: boolean }
+  /** Its displays, main one first, and the `id` of the one in the picture. Empty: taken back. */
+  | { type: "boundary-displays"; shown: number; displays: BoundaryDisplay[] }
   | { type: "state-changed"; state: SessionState }
   | { type: "desktop-resize"; width: number; height: number }
   | { type: "desktop-name"; name: string }

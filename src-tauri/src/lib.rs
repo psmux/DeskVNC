@@ -324,6 +324,7 @@ pub fn run() {
             commands::boundary::boundary_provider_status,
             commands::boundary::boundary_provider_cancel,
             commands::boundary::boundary_sound,
+            commands::boundary::boundary_show_display,
             // get help (this computer shared over Boundary)
             commands::support::support_state,
             commands::support::support_refresh_displays,
