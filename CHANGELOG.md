@@ -13,6 +13,8 @@ to stored data and to the IPC contract between the Rust core and the frontend.
 ### Added
 
 * Boundary: the Displays menu lists the displays of a computer with unattended access and two or more of them, and choosing one shows it. The computer sends one display at a time. The choice is remembered for that computer and put back on the next connection. Both computers need this version.
+* Phone app: a Boundary computer with several displays has a Display button in the session toolbar to choose which one to see. The choice is remembered.
+* DeskVNC Support: when the display being shown is unplugged, the session goes on with the main one. It used to end.
 
 ### Changed
 

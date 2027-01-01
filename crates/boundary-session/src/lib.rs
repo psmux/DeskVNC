@@ -148,7 +148,9 @@ pub trait Desktop {
     fn displays(&mut self) -> Option<HostDisplays> {
         None
     }
-    /// Show the display with this ID from now on, and put the pointer there.
+    /// Show the display with this ID from now on, and aim input at it. The
+    /// pointer itself stays where it is: a helper that may only watch can
+    /// switch too, and must not move it.
     /// Everything else stays as it was: what [`Desktop::limit`] set, the
     /// clipboard, and the session. On an error the display shown before goes
     /// on being shown. [`Desktop::capture_thread`] is asked for again after.

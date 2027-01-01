@@ -166,19 +166,7 @@ fn event_json(session_id: &str, event: &SessionEvent) -> Option<serde_json::Valu
             json!({ "type": "boundary-input", "trouble": trouble })
         }
         SessionEvent::Protocol(ProtocolEvent::BoundaryDisplays { displays, shown }) => {
-            json!({
-                "type": "boundary-displays",
-                "shown": shown,
-                "displays": displays.iter().map(|d| json!({
-                    "id": d.id,
-                    "name": d.name,
-                    "x": d.x,
-                    "y": d.y,
-                    "width": d.width,
-                    "height": d.height,
-                    "primary": d.primary,
-                })).collect::<Vec<_>>(),
-            })
+            displays_json(displays, *shown)
         }
         SessionEvent::Protocol(ProtocolEvent::BoundaryDesktop { secure }) => {
             json!({ "type": "boundary-desktop", "secure": secure })
@@ -785,6 +773,43 @@ fn state_tag(state: &SessionState) -> Option<String> {
 /// Forward a session's events until its event stream ends, then clean up the
 /// registry entry and tell the UI the session is over.
 #[allow(clippy::too_many_arguments)] // internal plumbing fan-out, not an API
+/// A Boundary computer's displays as the window reads them.
+fn displays_json(displays: &[remote_core::HostDisplay], shown: u32) -> serde_json::Value {
+    serde_json::json!({
+        "type": "boundary-displays",
+        "shown": shown,
+        "displays": displays.iter().map(|d| serde_json::json!({
+            "id": d.id,
+            "name": d.name,
+            "x": d.x,
+            "y": d.y,
+            "width": d.width,
+            "height": d.height,
+            "primary": d.primary,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// Keep what a Boundary computer said about its displays, and say whether
+/// another one is shown than before.
+fn note_displays(
+    facts: &mut crate::state::SessionFacts,
+    displays: &[remote_core::HostDisplay],
+    shown: u32,
+) -> bool {
+    // Taken back while the link is down. Which one was shown is kept, so the
+    // first list after it still tells whether the picture is of another.
+    if displays.is_empty() {
+        facts.displays = None;
+        return false;
+    }
+    facts.displays = Some(displays_json(displays, shown));
+    facts
+        .display
+        .replace(shown)
+        .is_some_and(|before| before != shown)
+}
+
 fn forward_events(
     app: AppHandle,
     sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
@@ -903,6 +928,22 @@ fn forward_events(
                     // agent does not, because it is waiting for a result.
                     if let Some(state) = app.try_state::<AppState>() {
                         state.agent.note_resize(&session_id, *width, *height);
+                    }
+                }
+                // Another display of the computer is shown. Two of the same
+                // size send no resize, and a coordinate read off the one
+                // before is as wrong on this one as after a resize.
+                SessionEvent::Protocol(ProtocolEvent::BoundaryDisplays { displays, shown }) => {
+                    let size = sessions.lock().get(&session_id).and_then(|entry| {
+                        let mut facts = entry.facts.lock();
+                        note_displays(&mut facts, displays, *shown)
+                            .then_some(facts.size)
+                            .flatten()
+                    });
+                    if let (Some((width, height)), Some(state)) =
+                        (size, app.try_state::<AppState>())
+                    {
+                        state.agent.note_resize(&session_id, width, height);
                     }
                 }
                 // A driver's answer to an agent intent. This pump is the only
@@ -2829,8 +2870,9 @@ pub fn pending_credential_request(
 }
 
 /// What the person at a Boundary computer last allowed: `{ control, tools,
-/// clipboard }`, where `clipboard` is `{ write, read }` or null from a
-/// computer that predates clipboard over Boundary,
+/// clipboard, displays }`, where `clipboard` is `{ write, read }` or null from
+/// a computer that predates clipboard over Boundary, and `displays` the last
+/// `boundary-displays` event or null from one that offers no choice;
 /// or `None` before the computer has answered or for another protocol.
 ///
 /// The window is told with a `boundary-control` event, once, when it changes.
@@ -2848,6 +2890,7 @@ pub fn boundary_permission(
         "control": control,
         "tools": facts.tools,
         "clipboard": facts.clipboard.map(|c| serde_json::json!({ "write": c.write, "read": c.read })),
+        "displays": facts.displays,
     }))
 }
 
@@ -3324,6 +3367,49 @@ pub async fn forget_certificate(
     let removed = super::blocking(move || store.delete_cert_pins(&host, port)).await?;
     tracing::info!(host = %host_for_log, port, removed, "forgot the stored key pins");
     Ok(())
+}
+
+#[cfg(test)]
+mod boundary_display_tests {
+    use super::*;
+    use crate::state::SessionFacts;
+
+    fn two() -> Vec<remote_core::HostDisplay> {
+        [(10, 0, true), (1, 1920, false)]
+            .map(|(id, x, primary)| remote_core::HostDisplay {
+                id,
+                name: format!("DISPLAY{id}"),
+                x,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                primary,
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn a_switch_is_told_from_a_list_that_only_changed() {
+        let mut facts = SessionFacts::default();
+        // The first list is no switch: nothing was read off another display.
+        assert!(!note_displays(&mut facts, &two(), 10));
+        assert!(!note_displays(&mut facts, &two()[..1], 10));
+        assert!(note_displays(&mut facts, &two(), 1));
+        // A link that went and came back to the main display is one.
+        assert!(!note_displays(&mut facts, &[], 0));
+        assert!(facts.displays.is_none());
+        assert!(note_displays(&mut facts, &two(), 10));
+    }
+
+    #[test]
+    fn a_window_that_asks_later_reads_what_the_event_said() {
+        let mut facts = SessionFacts::default();
+        note_displays(&mut facts, &two(), 1);
+        let told = displays_json(&two(), 1);
+        assert_eq!(facts.displays.as_ref(), Some(&told));
+        assert_eq!(told["type"], "boundary-displays");
+        assert_eq!(told["displays"][1]["x"], 1920);
+    }
 }
 
 #[cfg(test)]

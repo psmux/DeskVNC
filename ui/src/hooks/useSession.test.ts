@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The shell, faked at the IPC boundary.
+let permission: unknown = null;
 const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -11,6 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     calls.push({ cmd, args: args ?? {} });
     if (cmd === "boundary_show_display") return true;
     if (cmd === "connect_session") return { status: "connected", sessionId: "s1" };
+    if (cmd === "boundary_permission") return permission;
     return null;
   },
   Channel: class {
@@ -154,5 +156,42 @@ describe("a Boundary computer's displays", () => {
 
     expect(await api.showBoundaryDisplay(7)).toBe(true);
     expect(calls.at(-1)).toEqual({ cmd: "boundary_show_display", args: { sessionId: "s1", display: 7 } });
+  });
+});
+
+describe("a window that started listening late", () => {
+  const display = { id: 7, name: "Left", x: 0, y: 0, width: 1920, height: 1080, primary: true };
+  const late = { displays: { shown: 7, displays: [display] } };
+
+  async function open(heardFirst: boolean): Promise<[number, unknown[]][]> {
+    const told: [number, unknown[]][] = [];
+    const listening = { ...bridge, onBoundaryDisplays: (shown: number, list: unknown[]) => told.push([shown, list]) };
+    function Listening(): ReactNode {
+      api = useSession({ ...adHoc, protocol: "boundary" }, listening);
+      return null;
+    }
+    listeners.length = 0;
+    permission = {
+      get control() {
+        // The event lands while the question is on its way.
+        if (heardFirst)
+          listeners.forEach((l) => l({ payload: { sessionId: "s1", type: "boundary-displays", shown: 9, displays: [{ ...display, id: 9 }] } }));
+        heardFirst = false;
+        return true;
+      },
+      displays: late.displays,
+    };
+    act(() => root.render(createElement(Listening)));
+    await flush();
+    permission = null;
+    return told;
+  }
+
+  it("asks which displays there are", async () => {
+    expect(await open(false)).toEqual([[7, [display]]]);
+  });
+
+  it("keeps what it heard meanwhile, which is newer", async () => {
+    expect(await open(true)).toEqual([[9, [{ ...display, id: 9 }]]]);
   });
 });

@@ -427,6 +427,8 @@ export function useSession(
   // The preference to unmute at once is applied once a window, so a session
   // muted from the toolbar stays muted when its link drops and comes back.
   const soundDefaultApplied = useRef(false);
+  /** The computer said which displays it has since this connection began. */
+  const displaysHeard = useRef(false);
   const [screens, setScreens] = useState<RemoteScreen[]>([]);
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [certPrompt, setCertPrompt] = useState<CertPromptState | null>(null);
@@ -474,6 +476,7 @@ export function useSession(
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    displaysHeard.current = false;
 
     if (!inTauri()) {
       // Browser dev: run a small synthetic session so the screen is explorable.
@@ -615,6 +618,7 @@ export function useSession(
           break;
         }
         case "boundary-displays":
+          displaysHeard.current = true;
           bridgeRef.current.onBoundaryDisplays?.(ev.shown, readDisplays(ev.displays));
           break;
         case "desktop-name":
@@ -830,6 +834,7 @@ export function useSession(
           const permission = await safeInvoke<{
             control: boolean;
             clipboard?: { write: boolean; read: boolean } | null;
+            displays?: { shown: number; displays: unknown } | null;
           } | null>(
             "boundary_permission",
             { sessionId: sessionIdRef.current },
@@ -838,6 +843,10 @@ export function useSession(
           if (!cancelled && permission) {
             setBoundaryControl(permission.control);
             setBoundaryClipboardWrite(permission.clipboard?.write ?? false);
+            // Its displays too. An event heard meanwhile is newer.
+            if (permission.displays && !displaysHeard.current) {
+              bridgeRef.current.onBoundaryDisplays?.(permission.displays.shown, readDisplays(permission.displays.displays));
+            }
           }
         }
 

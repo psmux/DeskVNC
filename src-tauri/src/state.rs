@@ -322,6 +322,14 @@ pub struct SessionFacts {
     /// "not known", and a limb with `Grounding::Cells` carries no coordinate
     /// for the size to bound anyway.
     pub size: Option<(u16, u16)>,
+    /// A Boundary session only: the computer's displays and the one shown, as
+    /// the window was told (`boundary-displays`). `None` from a computer that
+    /// offers no choice, and while the link is down. Kept so a window that
+    /// started listening after it was said can ask.
+    pub displays: Option<serde_json::Value>,
+    /// The ID of the display last shown, to tell a switch from a list that
+    /// changed in some other way.
+    pub display: Option<u32>,
     /// A Boundary session only: whether the person at that computer lets the
     /// helper's tools run commands and copy files. It is also the consent an
     /// agent needs to attach to the session, because the person agreed to a
@@ -397,6 +405,8 @@ impl Default for SessionFacts {
             saved_connection_counted: false,
             state: SessionState::Idle,
             size: None,
+            displays: None,
+            display: None,
             tools: false,
             control: None,
             remote_clipboard: None,
