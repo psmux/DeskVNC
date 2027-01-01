@@ -165,6 +165,21 @@ fn event_json(session_id: &str, event: &SessionEvent) -> Option<serde_json::Valu
         SessionEvent::Protocol(ProtocolEvent::BoundaryInput { trouble }) => {
             json!({ "type": "boundary-input", "trouble": trouble })
         }
+        SessionEvent::Protocol(ProtocolEvent::BoundaryDisplays { displays, shown }) => {
+            json!({
+                "type": "boundary-displays",
+                "shown": shown,
+                "displays": displays.iter().map(|d| json!({
+                    "id": d.id,
+                    "name": d.name,
+                    "x": d.x,
+                    "y": d.y,
+                    "width": d.width,
+                    "height": d.height,
+                    "primary": d.primary,
+                })).collect::<Vec<_>>(),
+            })
+        }
         SessionEvent::Protocol(ProtocolEvent::BoundaryDesktop { secure }) => {
             json!({ "type": "boundary-desktop", "secure": secure })
         }

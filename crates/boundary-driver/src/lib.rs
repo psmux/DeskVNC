@@ -68,7 +68,11 @@ pub struct BoundaryDriver {
     video_area: std::sync::Arc<std::sync::atomic::AtomicBool>,
     book: Book,
     sound: sound::Registry,
+    displays: DisplayRegistry,
 }
+/// The display last asked for in each session.
+type DisplayRegistry =
+    std::sync::Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<Option<u32>>>>>;
 /// Where each computer last answered directly, shared by the sessions.
 type Book = std::sync::Arc<Mutex<Option<direct::Book>>>;
 impl BoundaryDriver {
@@ -164,6 +168,20 @@ impl BoundaryDriver {
             None => false,
         }
     }
+    /// Show another display of the computer behind `session_id`, by the ID
+    /// it gave it in [`remote_core::ProtocolEvent::BoundaryDisplays`]. The
+    /// next such event says what came of it. Not kept across reconnects,
+    /// where the same ID may name another display. False when there is no
+    /// such session.
+    pub fn show_display(&self, session_id: &str, display: u32) -> bool {
+        match self.displays.lock().get(session_id) {
+            Some(wanted) => {
+                wanted.send_replace(Some(display));
+                true
+            }
+            None => false,
+        }
+    }
 }
 impl ProtocolDriver for BoundaryDriver {
     fn kind(&self) -> ProtocolKind {
@@ -201,6 +219,9 @@ impl ProtocolDriver for BoundaryDriver {
         let (wanted, _) = tokio::sync::watch::channel(false);
         self.sound.lock().insert(id.clone(), wanted.clone());
         let sounds = self.sound.clone();
+        let (display, _) = tokio::sync::watch::channel(None);
+        self.displays.lock().insert(id.clone(), display.clone());
+        let displays = self.displays.clone();
         let (commands, mut receiver) = mpsc::channel(128);
         let cancel = CancellationToken::new();
         let token = cancel.clone();
@@ -267,6 +288,7 @@ impl ProtocolDriver for BoundaryDriver {
                         &events,
                         options.view_only,
                         wanted.subscribe(),
+                        display.subscribe(),
                         paired.clone(),
                         Tools {
                             registry: registry.clone(),
@@ -302,6 +324,8 @@ impl ProtocolDriver for BoundaryDriver {
                 // The rights went with the link. The computer says them again
                 // once it is back, and one that comes back older never does.
                 let _ = clipboard_rights(&events, ClipboardRights::default()).await;
+                // So did its displays, whose IDs may name others next time.
+                let _ = emit(&events, displays_event(None)).await;
                 attempts += 1;
                 if policy.max_attempts.is_some_and(|max| attempts > max) {
                     break Err(error);
@@ -322,6 +346,7 @@ impl ProtocolDriver for BoundaryDriver {
                 }
             };
             sounds.lock().remove(&session_id);
+            displays.lock().remove(&session_id);
             let reason = match result {
                 Ok(()) => "Support session ended".into(),
                 Err(error) => {
@@ -574,6 +599,26 @@ fn with_port(host: &str, port: u16) -> String {
         _ => format!("{id}[{rest}]:{port}"),
     }
 }
+/// What the window is told about the computer's displays. `None` takes back
+/// what it was told before.
+fn displays_event(now: Option<boundary_session::HostDisplays>) -> SessionEvent {
+    let (displays, shown) = now.map_or((Vec::new(), 0), |now| (now.displays, now.shown));
+    SessionEvent::Protocol(remote_core::ProtocolEvent::BoundaryDisplays {
+        displays: displays
+            .into_iter()
+            .map(|d| remote_core::HostDisplay {
+                id: d.id,
+                name: d.name,
+                x: d.x,
+                y: d.y,
+                width: d.width,
+                height: d.height,
+                primary: d.primary,
+            })
+            .collect(),
+        shown,
+    })
+}
 fn helper_name() -> String {
     std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
@@ -588,6 +633,7 @@ async fn drive(
     events: &mpsc::Sender<SessionEvent>,
     mut view_only: bool,
     wanted_sound: tokio::sync::watch::Receiver<bool>,
+    mut wanted_display: tokio::sync::watch::Receiver<Option<u32>>,
     paired: Option<OnPaired>,
     published: Tools,
     connected_at: &mut Option<Instant>,
@@ -613,6 +659,14 @@ async fn drive(
     loop {
         tokio::select! {
             () = sound.changed() => sound.apply(session, events).await?,
+            Ok(()) = wanted_display.changed() => {
+                let wanted = *wanted_display.borrow_and_update();
+                if let Some(id) = wanted {
+                    // Nothing stays pressed on the display being left.
+                    input = InputState::default();
+                    session.show_display(id);
+                }
+            }
             event = session.events.recv() => match event {
                 Some(Event::Status(status)) => emit(events, SessionEvent::StateChanged(SessionState::Authenticating { method: status })).await?,
                 Some(Event::Connected { control, computer, .. }) => {
@@ -653,6 +707,7 @@ async fn drive(
                     let secure = kind == boundary_session::DesktopKind::Secure;
                     emit(events, SessionEvent::Protocol(remote_core::ProtocolEvent::BoundaryDesktop { secure })).await?;
                 }
+                Some(Event::Displays(now)) => emit(events, displays_event(Some(now))).await?,
                 Some(Event::Notice(notice)) => emit(events, SessionEvent::Protocol(remote_core::ProtocolEvent::BoundaryInput { trouble: notice.text() })).await?,
                 Some(Event::Paired { machine, name }) => {
                     if let Some(paired) = paired.as_ref() { paired(machine, name); }

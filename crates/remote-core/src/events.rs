@@ -88,6 +88,26 @@ pub struct ScreenInfo {
     pub primary: bool,
 }
 
+/// One display of a computer that sends one at a time, as Boundary does.
+/// Unlike [`ScreenInfo`] it is no part of the picture on the window: asking
+/// for another replaces the whole picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostDisplay {
+    /// Good for this connection only. It can be another number after a
+    /// reconnect, so a remembered choice goes by `name` and the size.
+    pub id: u32,
+    /// What the computer calls it. May be empty.
+    pub name: String,
+    /// Where it is on that computer's whole desktop, negative left of or
+    /// above the main display.
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// That computer's main display.
+    pub primary: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
     StateChanged(SessionState),
@@ -255,6 +275,16 @@ pub enum ProtocolEvent {
     /// says.
     BoundaryDesktop {
         secure: bool,
+    },
+    /// The displays of an unattended computer and the ID of the one shown.
+    /// Sent when they are first known, whenever one comes, goes or moves,
+    /// and as the answer to every request for another. An empty list takes
+    /// back what was said: the link went, and the computer says it again if
+    /// it still can. A computer whose support app predates this never says,
+    /// and neither does one whose person chose the screen they share.
+    BoundaryDisplays {
+        displays: Vec<HostDisplay>,
+        shown: u32,
     },
     /// A support session's sound, sent when it is first known and on every
     /// change. `available`: the computer can send sound and this helper can

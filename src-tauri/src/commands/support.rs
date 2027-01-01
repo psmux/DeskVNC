@@ -1019,6 +1019,7 @@ impl Model {
                     | Event::Paired { .. }
                     | Event::ClipboardRights(_)
                     | Event::ClipboardText(_)
+                    | Event::Displays(_)
                     | Event::Notice(_) => {}
                     Event::Activity(line) => keep(&mut self.activity, line),
                     Event::Finished(result) => finished = Some(result),

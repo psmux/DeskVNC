@@ -851,6 +851,9 @@ impl App {
                     // On the helper's side. This app sends no commands of its
                     // own, so there is nothing to show.
                     Event::Tools(_) => {}
+                    // Nor is it offered other displays: it does not say it
+                    // can choose between them.
+                    Event::Displays(_) => {}
                     Event::ClipboardRights(rights) => self.rights = rights,
                     // Kept for a button, never put on this computer's
                     // clipboard unasked: that would replace what the helper
